@@ -3,6 +3,7 @@ import { downloadFeishuResourceRanges } from './resource-download.mjs';
 import { imageDownloadLimitMessage } from '../shared/image-prompt.mjs';
 import { ImagePromptError } from '../shared/image-prompt.mjs';
 import { t } from '../shared/i18n.mjs';
+import { formatFeishuMergeForward } from './merge-forward.mjs';
 
 const FEISHU_MISSING_MESSAGE_SCOPE_CODE = 99991672;
 const FEISHU_RESOURCE_SIZE_LIMIT_CODE = 234037;
@@ -342,7 +343,7 @@ async function readFeishuErrorBody(stream, signal) {
   }
 }
 
-async function feishuProviderCode(error, signal) {
+async function feishuProviderCode(error, signal, recognizedCodes = [FEISHU_MISSING_MESSAGE_SCOPE_CODE, FEISHU_RESOURCE_SIZE_LIMIT_CODE]) {
   const pending = [error];
   const seen = new Set();
   while (pending.length > 0 && seen.size < 8) {
@@ -353,7 +354,7 @@ async function feishuProviderCode(error, signal) {
     seen.add(value);
     const directCode = providerCode(value);
     const data = value.response?.data ?? value.data;
-    if (directCode === FEISHU_MISSING_MESSAGE_SCOPE_CODE || directCode === FEISHU_RESOURCE_SIZE_LIMIT_CODE) {
+    if (recognizedCodes.includes(directCode)) {
       data?.destroy?.();
       return directCode;
     }
@@ -361,13 +362,13 @@ async function feishuProviderCode(error, signal) {
       const body = await readFeishuErrorBody(data, signal);
       try {
         const parsedCode = providerCode(JSON.parse(body));
-        if (parsedCode === FEISHU_MISSING_MESSAGE_SCOPE_CODE || parsedCode === FEISHU_RESOURCE_SIZE_LIMIT_CODE) return parsedCode;
+        if (recognizedCodes.includes(parsedCode)) return parsedCode;
       } catch {
         // Non-JSON provider failures keep the generic image download message.
       }
     } else {
       const dataCode = providerCode(data);
-      if (dataCode === FEISHU_MISSING_MESSAGE_SCOPE_CODE || dataCode === FEISHU_RESOURCE_SIZE_LIMIT_CODE) return dataCode;
+      if (recognizedCodes.includes(dataCode)) return dataCode;
     }
     pending.push(value.cause);
   }
@@ -484,6 +485,14 @@ function feishuReplyAttachments(messageType, parsed, post) {
   return [];
 }
 
+const MESSAGE_LOOKUP_CODES = [FEISHU_MISSING_MESSAGE_SCOPE_CODE, 230027, 230050, 230110];
+
+function messageLookupUnavailableReason(code) {
+  if (code === 230110) return 'deleted';
+  if (MESSAGE_LOOKUP_CODES.includes(code)) return 'permission-denied';
+  return null;
+}
+
 /**
  * A card can reach the bot in two shapes:
  *  - a quoted card, whose payload is re-read when the reply is resolved;
@@ -493,7 +502,7 @@ function feishuReplyAttachments(messageType, parsed, post) {
  * Reading with `card_msg_content_type: raw_card_content` yields the full card
  * for both, so the two paths share one implementation.
  */
-async function loadCardMessage(messageId, client, { signal } = {}) {
+async function loadFeishuMessage(messageId, client, { signal } = {}) {
   signal?.throwIfAborted();
   let response;
   try {
@@ -506,36 +515,36 @@ async function loadCardMessage(messageId, client, { signal } = {}) {
     });
   } catch (error) {
     signal?.throwIfAborted();
-    if (await feishuProviderCode(error, signal) === FEISHU_MISSING_MESSAGE_SCOPE_CODE) {
-      return { unavailableReason: 'permission-denied' };
-    }
+    const reason = messageLookupUnavailableReason(await feishuProviderCode(error, signal, MESSAGE_LOOKUP_CODES));
+    if (reason) return { unavailableReason: reason };
     throw error;
   }
   signal?.throwIfAborted();
-  if (providerCode(response) === FEISHU_MISSING_MESSAGE_SCOPE_CODE) {
-    return { unavailableReason: 'permission-denied' };
-  }
-  if (providerCode(response) !== null && providerCode(response) !== 0) {
+  const code = providerCode(response);
+  const reason = messageLookupUnavailableReason(code);
+  if (reason) return { unavailableReason: reason };
+  if (code !== null && code !== 0) {
     return { unavailableReason: 'not-delivered' };
   }
-  const item = response?.data?.items?.find?.(
+  const items = Array.isArray(response?.data?.items) ? response.data.items : [];
+  const item = items.find(
     (candidate) => nonEmptyString(candidate?.message_id) === messageId,
   );
   if (!item) return { unavailableReason: 'not-found' };
   if (item.deleted) return { unavailableReason: 'deleted' };
-  return { item, messageType: nonEmptyString(item.msg_type) ?? '' };
+  return { item, items, messageType: nonEmptyString(item.msg_type) ?? '' };
 }
 
-function feishuReplyReference(event, client) {
-  const messageId = feishuReplyTargetId(event);
+function feishuReplyReference(event, client, targetId = feishuReplyTargetId(event)) {
+  const messageId = targetId;
   if (!messageId) return null;
   const chatId = nonEmptyString(event?.message?.chat_id);
   return {
     messageId,
     async load({ signal } = {}) {
-      const loaded = await loadCardMessage(messageId, client, { signal });
+      const loaded = await loadFeishuMessage(messageId, client, { signal });
       if (!loaded.item) return { messageId, unavailableReason: loaded.unavailableReason };
-      const { item, messageType } = loaded;
+      const { item, items, messageType } = loaded;
       const itemChatId = nonEmptyString(item.chat_id);
       if (!chatId || !itemChatId || itemChatId !== chatId) {
         return { messageId, unavailableReason: 'not-found' };
@@ -552,9 +561,11 @@ function feishuReplyReference(event, client) {
       const parsed = parsedMessageContent(quotedEvent);
       const post = postContent(quotedEvent, parsed);
       const quoted = extractInboundMessage(quotedEvent, client);
-      const content = messageType === 'interactive'
-        ? interactiveCardText(parsed)
-        : quoted.content;
+      const content = messageType === 'merge_forward'
+        ? formatFeishuMergeForward(items, messageId)
+        : messageType === 'interactive'
+          ? interactiveCardText(parsed)
+          : quoted.content;
       const attachments = feishuReplyAttachments(messageType, parsed, post);
       return {
         messageId,
@@ -589,7 +600,12 @@ export function extractInboundMessage(event, client) {
     : null;
   const imageKeys = standaloneImageKey ? [standaloneImageKey] : post?.imageKeys ?? [];
   const file = messageType === 'file' ? feishuFileSource(event, client, parsed) : null;
-  const replyTo = feishuReplyReference(event, client);
+  // A merged record is reference material, not command text. Resolve it lazily
+  // through the same permission-checked message lookup as a quoted record;
+  // never download its child resources (Feishu rejects those with 234043).
+  const replyTo = messageType === 'merge_forward'
+    ? feishuReplyReference(event, client, nonEmptyString(event?.message?.message_id))
+    : feishuReplyReference(event, client);
   // A forwarded card arrives as `interactive`. Without this branch its text was
   // dropped entirely, so the message looked empty and the reader got the
   // "text, image and file only" notice — even though the same extraction is
@@ -600,7 +616,7 @@ export function extractInboundMessage(event, client) {
     ? {
       messageId,
       async load({ signal } = {}) {
-        const loaded = await loadCardMessage(messageId, client, { signal });
+        const loaded = await loadFeishuMessage(messageId, client, { signal });
         if (!loaded.item) return { messageId, unavailableReason: loaded.unavailableReason };
         return {
           messageId,
