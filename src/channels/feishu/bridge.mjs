@@ -5760,6 +5760,7 @@ export class FeishuHarnessBridge {
   async #preparePrompt(event, key, message) {
     const snapshot = this.#acceptedMessageIds.get(event.message.message_id);
     const originalFiles = Array.isArray(message.files) ? [...message.files] : [];
+    const originalImages = Array.isArray(message.images) ? [...message.images] : [];
     const build = async (input) => {
       const rich = hasInboundImages(input) || hasReplyReference(input);
       const original = rich
@@ -5767,6 +5768,7 @@ export class FeishuHarnessBridge {
           signal: this.#signal,
           deferImages: true,
           originalFiles,
+          originalImages,
         })
         : input.content;
       const enhanced = enhanceContextContent(original, snapshot, () => ({

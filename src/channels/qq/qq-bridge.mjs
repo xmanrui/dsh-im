@@ -281,24 +281,30 @@ function qqAttachmentSources(attachments, { fetchImpl } = {}) {
 
 // Only quoted attachments that still carry a download URL can be fetched; the
 // rest stay visible by name in <dsh_im_reply_to> and never reach a download path.
+// Quoted audio/video stay text-only too: a voice quote already contributes its
+// ASR transcript, and staging the raw .silk would give the model nothing to read.
 const QUOTED_MEDIA_LIMIT = 4;
+const QUOTED_MEDIA_KINDS = new Set(['image', 'file']);
 
 function qqQuotedMediaSources(attachments, { fetchImpl } = {}) {
   const usable = (attachments ?? [])
-    .filter((attachment) => nonEmptyString(attachment?.url))
+    .filter((attachment) => nonEmptyString(attachment?.url)
+      && QUOTED_MEDIA_KINDS.has(qqAttachmentKind(attachment)))
     .slice(0, QUOTED_MEDIA_LIMIT);
   return qqAttachmentSources(usable, { fetchImpl });
 }
 
 // A quoted file's download URL is signed for the quote snapshot, and a queued
-// turn can outlive it. Start that download when the message is accepted, the
-// same way directly attached files are prefetched.
-function prefetchQuotedMedia(message, signal) {
+// turn can outlive it, so start that download when the message is accepted.
+// Quoted images deliberately stay lazy: the Host fetches them while building the
+// ask, where it applies the model's image budget and the non-vision fallback —
+// downloading them at enqueue time would defeat both.
+function prefetchQuotedMedia(message, { signal } = {}) {
   const files = message?.replyTo?.files;
   if (!Array.isArray(files) || files.length === 0) return message;
   return {
     ...message,
-    replyTo: { ...message.replyTo, files: prefetchInboundFiles({ files }, signal).files },
+    replyTo: { ...message.replyTo, files: prefetchInboundFiles({ files }, { signal }).files },
   };
 }
 
@@ -824,7 +830,7 @@ export class QqHarnessBridge {
             qqInboundMessage(message, { fetchImpl: this.#fetchImpl }),
             { signal: this.#signal },
           ),
-          this.#signal,
+          { signal: this.#signal },
         )
       : undefined;
     const previous = this.#queues.get(key) ?? Promise.resolve();

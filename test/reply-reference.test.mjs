@@ -72,6 +72,24 @@ test('rebuilding a quoted prompt restores original files before appending quote 
   assert.strictEqual(message.files, files);
 });
 
+test('a lazily resolved reference may contribute images as well as files', async () => {
+  const quotedImage = { name: 'lazy.png', mediaType: 'image/png', load: async () => Buffer.from('iVBORw0KGgo=', 'base64') };
+  const quotedFile = { name: 'lazy.txt', load: async () => ({ data: Buffer.from('lazy') }) };
+  const message = {
+    content: 'current',
+    images: [],
+    files: [],
+    replyTo: {
+      messageId: 'lazy-reference',
+      load: async () => ({ content: 'quoted text', files: [quotedFile], images: [quotedImage] }),
+    },
+  };
+
+  await promptContentForInboundMessage(message, { deferImages: true });
+  assert.deepEqual(message.images, [quotedImage], 'lazy references must be able to contribute images');
+  assert.deepEqual(message.files, [quotedFile]);
+});
+
 test('quoted images join the current message images and stay out of the reply block', async () => {
   const fetched = [];
   const quotedImage = {

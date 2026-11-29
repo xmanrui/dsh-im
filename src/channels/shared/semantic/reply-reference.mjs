@@ -79,7 +79,8 @@ function errorUnavailableReason(error) {
 function mergeDefined(base, loaded) {
   const merged = { ...base };
   for (const key of [
-    'messageId', 'authorId', 'authorName', 'content', 'attachments', 'files', 'unavailableReason',
+    'messageId', 'authorId', 'authorName', 'content', 'attachments', 'files', 'images',
+    'unavailableReason',
   ]) {
     if (loaded[key] !== undefined) merged[key] = loaded[key];
   }
