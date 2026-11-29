@@ -5,12 +5,17 @@ import { TelegramRuntime } from '../../../../src/channels/telegram/telegram-runt
 import { TelegramStateStore } from '../../../../src/channels/telegram/state-store.mjs';
 import { createTelegramVoiceTranscriber } from '../../../../src/channels/telegram/voice.mjs';
 import { createTokenProductionController } from '../shared/production.mjs';
+import { initialAccessPolicyFor, newBotAccessPolicyFor } from '../shared/access-policy-production.mjs';
 
 export { normalizeTelegramAllowedUsers } from '../../../../src/channels/telegram/config-store.mjs';
 
 export function createProductionController(ctx, config = {}, internals = {}) {
   return createTokenProductionController(ctx, config, internals, {
     channel: 'telegram',
+    initialAccessPolicyForBot: (bot) => bot.senderAccessDefault === 'allowlist'
+      ? newBotAccessPolicyFor('telegram', bot)
+      : initialAccessPolicyFor('telegram', bot),
+    newBotAccessPolicyForBot: (bot) => newBotAccessPolicyFor('telegram', bot),
     ConfigStore: TelegramConfigStore,
     StateStore: TelegramStateStore,
     HarnessClient: TelegramHarnessClient,

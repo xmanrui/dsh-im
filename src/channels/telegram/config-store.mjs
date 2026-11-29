@@ -70,6 +70,8 @@ export function normalizeTelegramAccessPolicy(value = {}) {
 }
 
 function normalizeTelegramBotExtension(value) {
+  // Written only for newly saved identities; absent on legacy disk records.
+  const senderAccessDefault = value.senderAccessDefault === 'allowlist' ? 'allowlist' : undefined;
   const hasAccessMode = Object.hasOwn(value, 'accessMode');
   const hasAllowedUsers = Object.hasOwn(value, 'allowedUsers');
   const hasThinkingTraces = Object.hasOwn(value, 'thinkingTraces');
@@ -78,10 +80,11 @@ function normalizeTelegramBotExtension(value) {
   const hasThinkingInterval = Object.hasOwn(value, 'thinkingIntervalSeconds');
   const hasSendLimit = Object.hasOwn(value, 'sendLimitPerMinute');
   if (!hasAccessMode && !hasAllowedUsers && !hasThinkingTraces && !hasGroupTriggers
-    && !hasThinkingNumbering && !hasThinkingInterval && !hasSendLimit) return {};
+    && !hasThinkingNumbering && !hasThinkingInterval && !hasSendLimit && !senderAccessDefault) return {};
   try {
     const policy = normalizeTelegramAccessPolicy(value);
     return {
+      ...(senderAccessDefault ? { senderAccessDefault } : {}),
       ...(hasAccessMode ? { accessMode: policy.accessMode } : {}),
       ...(hasAllowedUsers || hasAccessMode ? { allowedUsers: policy.allowedUsers } : {}),
       // Explicit field is kept; an absent field stays absent.
@@ -121,6 +124,11 @@ export class TelegramConfigStore extends TokenBotConfigStore {
 
   async save(value) {
     const previous = value?.platformId ? this.getByPlatformId(String(value.platformId)) : null;
-    return super.save({ ...previous, ...value });
+    return super.save({
+      ...previous, ...value,
+      // Persist before runtime/workspace initialization so an interrupted bind
+      // cannot be mistaken for a legacy bot at the next startup.
+      ...(!previous ? { senderAccessDefault: 'allowlist' } : {}),
+    });
   }
 }
