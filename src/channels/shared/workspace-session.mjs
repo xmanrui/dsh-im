@@ -3,6 +3,7 @@ import { withSessionBindingLock } from './session-binding-lock.mjs';
 import { initialSessionTitle } from './session-title.mjs';
 import { extractConnectionEvidence, messageDiagnosticError } from './connection-error.mjs';
 import { t } from './i18n.mjs';
+import { replyContentFinalAnswerOnly } from './reply-content.mjs';
 
 export const WORKSPACE_SESSION_STALE = 'workspace-session-stale';
 
@@ -169,9 +170,15 @@ export async function askInWorkspaceSession({
           // against a conversation switch that only commits after the bind.
           const conversationGeneration = readConversationGeneration(harness, key);
           session = workspaceSession(harness, sessionId, key);
-          if (initialTitle && typeof session.renameTitle === 'function') {
+          // A title the user set with /title before any Session existed wins over
+          // the one derived from the first message, and is consumed exactly once.
+          const pendingTitle = typeof state.takePendingTitle === 'function'
+            ? await state.takePendingTitle(key).catch(() => null)
+            : null;
+          const effectiveTitle = pendingTitle || initialTitle;
+          if (effectiveTitle && typeof session.renameTitle === 'function') {
             try {
-              await session.renameTitle(initialTitle, renameOptions);
+              await session.renameTitle(effectiveTitle, renameOptions);
             } catch (error) {
               if (error?.code === WORKSPACE_SESSION_STALE || renameOptions?.signal?.aborted) {
                 throw error;
@@ -183,6 +190,17 @@ export async function askInWorkspaceSession({
           // cleared the mapping and must not receive this prompt.
           if (conversationGenerationMoved(harness, key, conversationGeneration)) {
             throw workspaceSessionStaleError();
+          }
+          // Record the newly bound Session in the conversation's navigation ring
+          // so /ls, /go, /prev and /next can find it later. Optional: a state
+          // store without ring support simply skips this.
+          try {
+            const registered = await state.ensureSessionRing?.(key, sessionId, {
+              title: typeof effectiveTitle === 'string' && effectiveTitle ? effectiveTitle : undefined,
+            });
+            if (registered?.entry) await state.appendRing?.(key, registered.entry.n);
+          } catch (error) {
+            console.warn('[dsh-im] unable to record the session in the navigation ring:', error?.message ?? error);
           }
           return { sessionId, session, recovered: replacingUnreadable };
         }
@@ -202,6 +220,17 @@ export async function askInWorkspaceSession({
       const artifactOptions = typeof askOptions === 'number'
         ? { timeoutMs: askOptions }
         : { ...askOptions };
+      // One Harness-side filter serves every channel: the bot's content
+      // switches travel with the ask instead of being re-implemented per
+      // bridge. The answer itself is never switched off, but a bot that hides
+      // the process prose is asking for the text after the last tool call.
+      const replyContent = typeof harness?.currentReplyContent === 'function'
+        ? harness.currentReplyContent()
+        : null;
+      const finalAnswerOnly = replyContent !== null
+        && replyContentFinalAnswerOnly(replyContent);
+      if (replyContent !== null) artifactOptions.replyContent = replyContent;
+      if (finalAnswerOnly) artifactOptions.finalAnswerOnly = true;
       // The guidance the channel's captured settings applied, carried out of
       // band so the Host never has to read configuration out of the prompt.
       artifactOptions.sourceGuidance = sourceGuidance;
@@ -224,7 +253,14 @@ export async function askInWorkspaceSession({
         if (error?.code === 'harness-reply-timeout' && deferredDelivery) {
           try {
             const { coordinator, ...destination } = deferredDelivery();
-            await coordinator.trackTimeout(error, { ...destination, key, sessionId: binding.sessionId });
+            // The background path must deliver what this turn would have
+            // delivered: a hidden process prose keeps the answer alone there too.
+            await coordinator.trackTimeout(error, {
+              ...destination,
+              key,
+              sessionId: binding.sessionId,
+              ...(finalAnswerOnly ? { finalAnswerOnly: true } : {}),
+            });
           } catch (registrationError) {
             console.warn('[dsh-im] unable to persist deferred delivery:', registrationError.message);
           }

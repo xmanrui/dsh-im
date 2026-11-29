@@ -3,9 +3,9 @@ import { BusyMessageDispatcher, canAutomaticallySteer } from '../shared/busy-mes
 import { isPermissionCommand, runPermissionCommand } from '../shared/permission-command.mjs';
 import { randomUUID } from 'node:crypto';
 import { chunkMarkdownText } from '../shared/markdown-chunks.mjs';
-import QRCode from 'qrcode';
+import QRCode from '../shared/qrcode.mjs';
 import { waitForFeishuOperation } from './feishu-channel.mjs';
-import { startNewConversation } from '../shared/new-command.mjs';
+import { startNewConversation, isNewCommand, newCommandTitle } from '../shared/new-command.mjs';
 import {
   conversationKey,
   conversationScope,
@@ -17,6 +17,7 @@ import {
   managedTopicKey,
   managedTopicRoot,
   splitText,
+  stripLocalImageMarkdown,
 } from './message-utils.mjs';
 import {
   hasInboundImages,
@@ -48,6 +49,7 @@ import {
 } from '../shared/batch-input.mjs';
 import { runCompactCommand } from '../shared/compact-command.mjs';
 import { isClearCommand, runClearCommand } from '../shared/clear-command.mjs';
+import { isResetCommand, runResetCommand } from '../shared/reset-command.mjs';
 import { isHistoryCommand, runHistoryCommand } from '../shared/history-command.mjs';
 import {
   isControlCommand,
@@ -63,12 +65,17 @@ import {
   runPresetCommand,
 } from '../shared/preset-command.mjs';
 import {
+  boundSessionIdFor,
   parseSessionListArgument,
   resolveSessionListWorkspace,
   runWorkspaceCommand,
   workspacePathSnapshot,
 } from '../shared/workspace-command.mjs';
 import { askInWorkspaceSession } from '../shared/workspace-session.mjs';
+import {
+  isSessionNavCommand,
+  runSessionNavTextCommand,
+} from '../shared/session-nav-command.mjs';
 import { createDeferredDeliveryCoordinator, deferredOutcomeText } from '../shared/deferred-delivery-coordinator.mjs';
 import {
   captureContextEnhancement,
@@ -128,6 +135,7 @@ import {
   normalizeFeishuStepPushMode,
   normalizeFeishuStepCardPanels,
 } from './step-push-mode.mjs';
+import { normalizeReplyContent } from '../shared/reply-content.mjs';
 import { FeishuLiveCot } from './live-cot.mjs';
 
 // Lazily evaluated: t() must run after setImHostLanguage, not at import time.
@@ -251,51 +259,25 @@ const STEP_STREAM_PANEL_MAX_BYTES = 12_000;
 /** One thinking note is excerpted to this many characters inside its panel. */
 const STEP_STREAM_NOTE_MAX_CHARS = 500;
 
-/** Split one markdown answer into post-sized chunks at paragraph bounds,
- *  budgeted by the encoded rich-text content rather than the source string.
- *  This accounts for both CJK bytes and JSON escape expansion. */
+/** Split independently rendered posts with the shared structure-aware splitter.
+ * Budget the serialized payload, including reopened fences and JSON escapes.
+ * Retry from the original source when lowering the character bound so that
+ * generated fences are never mistaken for source content on a second split. */
 function splitStepPostMarkdown(text, limit = STEP_PUSH_POST_CHUNK_MAX_BYTES) {
   const source = String(text ?? '');
   const encodedBytes = (markdown) => Buffer.byteLength(JSON.stringify({
     zh_cn: { content: [[{ tag: 'md', text: markdown }]] },
   }), 'utf8');
   if (encodedBytes(source) <= limit) return [source];
-  const chunks = [];
-  let remaining = source;
-  while (encodedBytes(remaining) > limit) {
-    let lo = 0;
-    let hi = remaining.length;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (encodedBytes(remaining.slice(0, mid)) <= limit) lo = mid;
-      else hi = mid - 1;
-    }
-    let cut = lo;
-    const preferFrom = Math.floor(cut * 0.6);
-    const softCut = remaining.lastIndexOf('\n\n', cut);
-    if (softCut >= preferFrom) {
-      cut = softCut;
-    } else {
-      const lineCut = remaining.lastIndexOf('\n', cut);
-      if (lineCut >= preferFrom) cut = lineCut;
-    }
-    if (cut <= 0) cut = lo;
-    // JavaScript indexes strings by UTF-16 code unit. Never split between a
-    // high and low surrogate, which would turn one emoji into two replacement
-    // characters across adjacent messages.
-    const before = remaining.charCodeAt(cut - 1);
-    const after = remaining.charCodeAt(cut);
-    if (before >= 0xD800 && before <= 0xDBFF && after >= 0xDC00 && after <= 0xDFFF) {
-      cut -= 1;
-    }
-    if (cut <= 0) {
-      throw new RangeError('Feishu step push post byte limit is too small');
-    }
-    chunks.push(remaining.slice(0, cut));
-    remaining = remaining.slice(cut).trimStart();
+  const overhead = encodedBytes('');
+  let bound = limit - overhead;
+  while (bound > 0) {
+    const chunks = chunkMarkdownText(source, bound);
+    const largest = chunks.reduce((size, chunk) => Math.max(size, encodedBytes(chunk)), 0);
+    if (largest <= limit) return chunks;
+    bound = Math.min(bound - 1, Math.floor(bound * (limit - overhead) / (largest - overhead)));
   }
-  if (remaining) chunks.push(remaining);
-  return chunks;
+  throw new RangeError('Feishu step push post byte limit is too small');
 }
 /** Salient tool-argument fields for the intent summary, in priority order. */
 const STEP_PUSH_INTENT_FIELDS = [
@@ -397,9 +379,10 @@ function isBareMentionMessage(event) {
 /** Canonical workspace/session help advertised by every bridge family. */
 const WORKSPACE_HELP_LINES = [
   '/workspace 工作区序号或绝对路径  切换工作区',
-  '/session Session ID 或当前工作区序号  将当前聊天绑定到指定会话',
+  '/session Session ID、当前工作区序号或标题关键词  将当前聊天绑定到指定会话',
   '/workspacelist  列出工作区绝对路径',
   '/sessionlist 或 /sessions [工作区序号或绝对路径]  列出会话 ID 和标题',
+  '/sessionlist --all  跨工作区汇总会话（每个工作区默认显示 10 个，可用 --limit N 调整）',
   '/sessionlist --limit N  仅列出当前工作区前 N 个会话',
 ];
 
@@ -1800,6 +1783,22 @@ export class FeishuHarnessBridge {
     const message = extractInboundMessage(event, this.#client);
     let text = message.content;
     let voiceTurnReplyTo = null;
+    // 入站卡片(interactive)在事件里只带卡片标题,正文要靠 raw_card_content
+    // 再读一次——与引用卡片走同一条路径(feishuReplyReference)。把读到的正文
+    // 并回 message.content 后,后续命令识别、访问判定与 #answerWithStream
+    // 都从 content 取文本,与文字消息完全一致。
+    if (message.card) {
+      try {
+        const loaded = await message.card.load({ signal: this.#signal });
+        const cardBody = nonEmptyString(loaded?.content);
+        if (cardBody && cardBody.length > (text?.length ?? 0)) {
+          text = cardBody;
+          message.content = cardBody;
+        }
+      } catch (error) {
+        this.#logger.warn?.('[dsh-feishu-card] 卡片正文读取失败:', error?.message ?? String(error));
+      }
+    }
     // 语音输入(渠道能力):音频消息先转写成文字并写回 message.content——
     // 下方命令识别与 #answerWithStream 都从 content 取文本。转写失败(或返回
     // 空文本)时保持原语义,走"仅支持文字、图片和文件"的明确降级提示。
@@ -1889,7 +1888,7 @@ export class FeishuHarnessBridge {
       await this.#sendMenuCard(key, event.message.chat_id, { replyTo: event.message.message_id });
       return;
     }
-    if (commandText === '/new') {
+    if (isNewCommand(commandText)) {
       if (this.#queues.has(key) || this.#hasPendingInteraction(key)) {
         await this.#send(
           event.message.chat_id,
@@ -1900,12 +1899,43 @@ export class FeishuHarnessBridge {
       }
       await this.#send(event.message.chat_id, await startNewConversation({
         state: this.#state, harness: this.#harness, key,
+        title: newCommandTitle(commandText),
       }), { replyTo: event.message.message_id });
       await this.#sendMenuCard(key, event.message.chat_id, { replyTo: event.message.message_id });
       return;
     }
     if (commandText === '/status') {
       await this.#showStatusText(key, event.message.chat_id, event.message.message_id);
+      return;
+    }
+    if (isSessionNavCommand(commandText)) {
+      const nav = await runSessionNavTextCommand(commandText, this.#harness, this.#state, key, {
+        signal: this.#signal,
+      });
+      if (nav) {
+        for (const reply of nav.messages ?? [nav.message]) {
+          await this.#send(event.message.chat_id, reply, { replyTo: event.message.message_id });
+        }
+        if (nav.askText) {
+          const followUp = this.#enqueueMessage(
+            {
+              ...event,
+              message: {
+                ...event.message,
+                message_type: 'text',
+                content: JSON.stringify({ text: nav.askText }),
+              },
+            },
+            `${messageId}-ask`,
+            key,
+            null,
+          );
+          followUp.catch((error) => {
+            this.#logger.warn?.(`[dsh-im:feishu] follow-up ask after a nav command failed:`, error?.message ?? error);
+            this.#send(event.message.chat_id, t('切换后的提问发送失败，请重试。'), { replyTo: event.message.message_id }).catch(() => undefined);
+          });
+        }
+      }
       return;
     }
     if (commandText === '/compact') {
@@ -1928,11 +1958,31 @@ export class FeishuHarnessBridge {
       }
       return;
     }
+    if (isResetCommand(rawCommandText)) {
+      const resetCommand = await runResetCommand(rawCommandText, this.#harness, this.#state, key, {
+        signal: this.#signal,
+        hasImages,
+        hasFiles,
+        pendingInteraction: this.#hasPendingInteraction(key),
+        busy: this.#queues.has(key),
+      });
+      if (resetCommand) {
+        await this.#send(event.message.chat_id, resetCommand.message, { replyTo: event.message.message_id });
+      }
+      return;
+    }
     if (SESSION_LIST_PREFIX.test(commandText)) {
       const argument = commandText.replace(/^\/(?:sessionlist|sessions)/i, '').trim();
       const request = parseSessionListArgument(argument);
       if (request.error) {
         await this.#send(event.message.chat_id, request.error, { replyTo: event.message.message_id });
+        return;
+      }
+      if (request.all) {
+        const result = await runWorkspaceCommand(text, this.#harness, key);
+        for (const reply of result.messages ?? [result.message]) {
+          await this.#send(event.message.chat_id, reply, { replyTo: event.message.message_id });
+        }
         return;
       }
       await this.#showSessions(
@@ -3224,7 +3274,7 @@ export class FeishuHarnessBridge {
       });
       await this.#sendCard(
         chatId,
-        sessionListCard(workspace, sessions, safePage, sessions.length, watchedSet),
+        sessionListCard(workspace, sessions, safePage, sessions.length, watchedSet, boundSessionIdFor(this.#state, key)),
         {
           key,
           updateMessageId,
@@ -4681,10 +4731,21 @@ export class FeishuHarnessBridge {
     if (round.finished) return;
     round.finished = true;
     this.#goalRounds.delete(round.key);
-    await this.#finishStepCard(round.key, {
+    const sealed = await this.#finishStepCard(round.key, {
       stopped: reason === 'stopped' || reason === 'aborted' || reason === 'cancelled',
       answerText: round.assistant.text,
     });
+    // Unlike an IM turn, a continuation round has no second delivery path:
+    // when the card cannot be sealed (broken render, lost message) the result
+    // would vanish, so post it as a plain reply instead.
+    if (sealed?.ok) return;
+    const answer = stripLocalImageMarkdown(String(round.assistant.text ?? '')).trim();
+    if (!answer) return;
+    this.#logger.warn?.(
+      '[dsh-feishu] goal round card seal failed; replying with the result:',
+      mirrorErrorText(sealed?.error),
+    );
+    await this.#send(round.chatId, answer, { replyTo: round.replyToMessageId }).catch(() => undefined);
   }
 
   #onHarnessEvent({ sessionId, event }) {
@@ -4879,6 +4940,18 @@ export class FeishuHarnessBridge {
       presentation,
       providerMessageIds,
     });
+  }
+
+  async #sendAnswerMarkdown(chatId, answer, { deliveryId, presentation, replyTo }) {
+    const providerMessageIds = [];
+    // 最终答案保留 Markdown；复用富文本投递的限流重试、话题路由与纯文本兜底。
+    for (const chunk of splitStepPostMarkdown(answer)) {
+      this.#signal?.throwIfAborted();
+      const result = await this.#sendStepPost(chatId, replyTo, [[{ tag: 'md', text: chunk }]], chunk);
+      if (!result.ok) throw result.error ?? new Error('Feishu final answer delivery failed');
+      if (result.messageId) providerMessageIds.push(result.messageId);
+    }
+    return createDeliveryReceipt({ deliveryId, presentation, providerMessageIds });
   }
 
   // 语音回复(渠道能力):同回合转写过语音消息的会话,在完整答案投递后追加
@@ -5170,12 +5243,17 @@ export class FeishuHarnessBridge {
 
   /** Replace the draft interval with `text` chunked into splitter-safe blocks. */
   #writeStepCardAnswer(card, text) {
+    // Feishu rejects the whole card update when a Markdown image points at a
+    // local file (`![x](/tmp/x.png)` -> 230099 / 200570), which freezes the
+    // card mid-turn. Images the reader must see are uploaded separately; the
+    // text keeps their caption instead.
+    const safeText = stripLocalImageMarkdown(text);
     // JSON can expand one UTF-16 unit to six bytes (for example a control
     // character). Leave room for the element wrapper, and let the existing
     // Markdown splitter reopen fences in each independently rendered block.
-    const chunks = Buffer.byteLength(JSON.stringify(text), 'utf8') + 128 <= STEP_STREAM_ANSWER_CHUNK_MAX_BYTES
-      ? [text]
-      : chunkMarkdownText(text, Math.floor((STEP_STREAM_ANSWER_CHUNK_MAX_BYTES - 128) / 6));
+    const chunks = Buffer.byteLength(JSON.stringify(safeText), 'utf8') + 128 <= STEP_STREAM_ANSWER_CHUNK_MAX_BYTES
+      ? [safeText]
+      : chunkMarkdownText(safeText, Math.floor((STEP_STREAM_ANSWER_CHUNK_MAX_BYTES - 128) / 6));
     const blocks = chunks
       .map((chunk) => ({ kind: 'message', text: chunk }));
     if (card.answerStart !== null) {
@@ -5330,7 +5408,14 @@ export class FeishuHarnessBridge {
     try {
       await card.renderChain?.catch?.(() => {});
     } catch { /* the seal below decides what the user sees */ }
-    if (card.broken) return { ok: false, error: card.lastError };
+    if (card.broken) {
+      // The card froze on an earlier failed render; callers must fall back.
+      this.#logger.warn?.(
+        '[dsh-feishu] step streaming card is broken; the seal was skipped:',
+        mirrorErrorText(card.lastError),
+      );
+      return { ok: false, error: card.lastError };
+    }
     const status = stopped ? 'stopped' : 'completed';
     const body = typeof answerText === 'string' ? answerText : '';
     // Whether the answer was already visible from a streamed draft render —
@@ -5795,11 +5880,16 @@ export class FeishuHarnessBridge {
     // post 模式维持逐条直推。先预建卡片状态，纯问答回合也能在收尾时开卡。
     // 飞书原生思考过程按 chat_id 创建，不会落进话题（#244）；话题内的回合改用
     // 实时过程卡（以 reply_in_thread 回复留在话题内），避免过程出现在话题外。
+    // 只发最终回答的回合（三项内容全关）不能留下任何过程呈现：原生思考过程、
+    // 实时过程卡与"思考中"心跳都是过程内容，答案出现即是唯一消息。
+    const replyContent = normalizeReplyContent(this.#harness.currentReplyContent?.());
+    const answerOnly = !replyContent.narration && !replyContent.tools && !replyContent.thinking;
     const liveCotInTopic = this.#stepPushMode === FEISHU_STEP_PUSH_MODES.LIVE_COT
       && this.#replyInThreadFor(messageId);
-    const streamingCard = this.#stepPushMode === FEISHU_STEP_PUSH_MODES.STREAMING_CARD
-      || liveCotInTopic;
-    const liveCot = this.#stepPushMode === FEISHU_STEP_PUSH_MODES.LIVE_COT
+    const streamingCard = !answerOnly
+      && (this.#stepPushMode === FEISHU_STEP_PUSH_MODES.STREAMING_CARD || liveCotInTopic);
+    const liveCot = !answerOnly
+      && this.#stepPushMode === FEISHU_STEP_PUSH_MODES.LIVE_COT
       && !liveCotInTopic
       && typeof this.#channel?.createCot === 'function'
       && typeof this.#channel?.writeCotEvents === 'function';
@@ -5827,7 +5917,8 @@ export class FeishuHarnessBridge {
 
     // 上下文注入动作在详细级别下也体现为一条步骤（注入细节可忽略）。
     // 不计入工具/助手消息的熔断计数（规格口径：熔断只管「工具 + 助手」）。
-    if (contextEnhanced || content) {
+    // 只发最终回答的回合连这条过程提示也不发。
+    if (!answerOnly && (contextEnhanced || content)) {
       if (streamingCard) {
         await this.#appendStepCardUpdate(
           key, chatId, messageId,
@@ -5865,7 +5956,7 @@ export class FeishuHarnessBridge {
         messageId,
       );
     };
-    const watchdog = streamingCard || liveCot
+    const watchdog = streamingCard || liveCot || answerOnly
       ? null
       : this.#startThinkingStatusWatchdog(key, chatId, messageId);
     let completed;
@@ -6141,7 +6232,7 @@ export class FeishuHarnessBridge {
       let textReceipt;
       let textSendError = null;
       try {
-        textReceipt = await this.#sendAnswerText(
+        textReceipt = await this.#sendAnswerMarkdown(
           chatId,
           answerTextForDelivery(answer, artifacts),
           {
@@ -6243,7 +6334,7 @@ export class FeishuHarnessBridge {
         let textReceipt;
         let textSendError = null;
         try {
-          textReceipt = await this.#sendAnswerText(
+          textReceipt = await this.#sendAnswerMarkdown(
             chatId,
             answerTextForDelivery(completedAnswer, completedArtifacts),
             {
@@ -6301,7 +6392,7 @@ export class FeishuHarnessBridge {
       let textReceipt;
       let textSendError = null;
       try {
-        textReceipt = await this.#sendAnswerText(
+        textReceipt = await this.#sendAnswerMarkdown(
           chatId,
           answerTextForDelivery(answer, artifacts),
           {

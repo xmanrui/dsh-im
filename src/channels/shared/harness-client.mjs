@@ -25,6 +25,7 @@ import { t } from './i18n.mjs';
 import { watchHarnessMux } from './harness-mux.mjs';
 import { extractConnectionEvidence, messageDiagnosticError } from './connection-error.mjs';
 import { PromptFailureTracker } from './prompt-failure-tracker.mjs';
+import { allowsReplyContent, normalizeReplyContent } from './reply-content.mjs';
 import { isSessionLogCorrupt, isSessionNotFound } from './session-error.mjs';
 
 // Every channel plugin runs in the same Host process. Sharing ownership by
@@ -486,6 +487,48 @@ export function accumulateFinalAssistantText(accumulator, event) {
     if (!text || content.some((part) => part?.type === 'tool-call')) accumulator.clear();
     else accumulator.setCanonical(event.data.step, text);
   }
+}
+
+/**
+ * The switch that owns a progress update. Text updates are the assistant's own
+ * prose, tool traffic is the step itself, and reasoning is the trace; anything
+ * else (turn boundaries) is always delivered because the consumer needs it to
+ * end the turn correctly.
+ */
+function replyContentKindOf(update) {
+  switch (update?.type) {
+    case 'tool':
+    case 'tool-result':
+    case 'status':
+      return 'tools';
+    case 'reasoning':
+      return 'thinking';
+    case 'assistant-message':
+    case 'text':
+      return 'narration';
+    default:
+      return null;
+  }
+}
+
+function allowsUpdate(replyContent, update) {
+  const kind = replyContentKindOf(update);
+  return kind === null || allowsReplyContent(replyContent, kind);
+}
+
+/**
+ * The updates a channel may forward for this batch.
+ *
+ * The bot's switches are applied before the `latest` reduction: a hidden
+ * update must not take the single slot and swallow an allowed update that
+ * arrived in the same poll.
+ */
+export function selectProgressUpdates(updates, { mode = 'latest', replyContent } = {}) {
+  const allowed = updates.filter((update) => allowsUpdate(replyContent, update));
+  if (mode === 'all' || mode === 'live') return allowed;
+  return allowed
+    .filter((update) => update.type !== 'assistant-message' && update.type !== 'reasoning')
+    .slice(-1);
 }
 
 function nonEmptyText(value) {
@@ -1201,6 +1244,33 @@ export class HarnessClient {
     return workspaceEntries(await this.rpc('workspace.list', {}, 30_000, options));
   }
 
+  /**
+   * Hide one known Session from the Workspace grouping surfaces. Archiving is a
+   * Harness capability: this only carries the request, so an older Host that
+   * does not expose it fails loudly instead of silently doing nothing.
+   *
+   * @param {string} sessionId - Session to archive.
+   * @param {object} [options] - `stopActivity` lets the Host stop running work.
+   */
+  async archiveWorkspaceSession(sessionId, options = {}) {
+    const { stopActivity = false, ...rpcOptions } = options;
+    await this.ensureRunning(rpcOptions);
+    const value = await this.rpc('workspace.archiveSession', {
+      sessionId,
+      ...(stopActivity === true ? { stopActivity: true } : {}),
+    }, 30_000, rpcOptions);
+    if (value === null || typeof value !== 'object') {
+      throw new Error('Harness returned an invalid response for workspace.archiveSession');
+    }
+    const archivedSessionIds = value.archivedSessionIds;
+    if (archivedSessionIds !== undefined
+      && (!Array.isArray(archivedSessionIds)
+        || archivedSessionIds.some((id) => typeof id !== 'string' || !id))) {
+      throw new Error('Harness returned invalid archived ids for workspace.archiveSession');
+    }
+    return { archivedSessionIds: archivedSessionIds ?? null };
+  }
+
   async listWorkspaceSessions(workspacePath, options = {}) {
     await this.ensureRunning(options);
     const workspaceList = await this.rpc('workspace.list', {}, 30_000, options);
@@ -1403,6 +1473,31 @@ export class HarnessClient {
     if (typeof sessionId !== 'string' || !sessionId) throw new TypeError('sessionId is required');
     if (typeof title !== 'string' || !title.trim()) throw new TypeError('session title is required');
     return this.rpc('session.rename', { sessionId, title }, 30_000, options);
+  }
+
+  /**
+   * Branch a Session at the latest completed turn (or atSeq when given). The
+   * Host answers with the child session id; a Session with no completed turn is
+   * reported as fork-unavailable. Throws harness-api-not-found when the Host
+   * has no session.fork primitive.
+   */
+  async forkSession(sessionId, options = {}) {
+    if (typeof sessionId !== 'string' || !sessionId) throw new TypeError('sessionId is required');
+    const { atSeq, timeoutMs = 30_000, ...rpcOptions } = options;
+    return this.rpc('session.fork', {
+      sessionId,
+      ...(atSeq === undefined ? {} : { atSeq }),
+    }, timeoutMs, rpcOptions);
+  }
+
+  /**
+   * Whether the connected Host can fork sessions. With the host-api transport
+   * this is the facade's sessions.fork member; the http transport reaches the
+   * Host endpoint directly, so a missing member here is not observable.
+   */
+  supportsSessionFork() {
+    if (this.#apiProxy) return typeof this.#apiProxy?.sessions?.fork === 'function';
+    return true;
   }
 
   async executeCommand(sessionId, line, options = {}) {
@@ -1947,6 +2042,9 @@ export class HarnessClient {
     // Reasoning updates only exist for consumers that opt in (thinking-trace
     // mode); default ask() consumers keep the pre-thinking-traces stream.
     const reasoning = options.reasoning === true;
+    // Per-bot content switches: a bot may hide the assistant's process prose,
+    // its tool traffic or the reasoning trace while still receiving the answer.
+    const replyContent = normalizeReplyContent(options.replyContent);
     const onArtifact = typeof options.onArtifact === 'function' ? options.onArtifact : null;
     const onInteraction = typeof options.onInteraction === 'function'
       ? options.onInteraction
@@ -1970,7 +2068,12 @@ export class HarnessClient {
     diagnostic.promptRpcId = promptRpcId;
     const releasePromptInputOrigin = registerImInputOrigin(this.#interactionRegistry, promptRpcId);
     const tracker = new HarnessReplyTracker({
-      promptRpcId, afterSeq: baselineSeq, reasoning, finalAnswerOnly: options.finalAnswerOnly,
+      promptRpcId,
+      afterSeq: baselineSeq,
+      reasoning,
+      // Hiding the assistant's process prose also means the delivered answer
+      // must not carry it: keep only the text after the last tool call.
+      finalAnswerOnly: options.finalAnswerOnly === true || replyContent.narration === false,
     });
     let checkedBlockedSeq = baselineSeq;
     let lastProgressAt = Date.now();
@@ -1985,11 +2088,10 @@ export class HarnessClient {
       lastPollSeq = tracker.lastSeq;
       if (seqAdvanced) lastProgressAt = Date.now();
       if (!onUpdate) return progressTail;
-      const visibleUpdates = progressMode === 'all' || progressMode === 'live'
-        ? updates
-        : updates
-            .filter((update) => update.type !== 'assistant-message' && update.type !== 'reasoning')
-            .slice(-1);
+      const visibleUpdates = selectProgressUpdates(updates, {
+        mode: progressMode,
+        replyContent,
+      });
       for (const update of visibleUpdates) {
         progressTail = progressTail
           .then(() => onUpdate(update))
@@ -2052,6 +2154,9 @@ export class HarnessClient {
         return deliveredArtifactCount;
       }
       artifactsDelivered = true;
+      // Files the host `present` tool recorded live on the Session, not in the
+      // registry: adopt them before claiming, or they are dropped silently.
+      await outboundArtifactRegistry.adoptionsSettled(sessionId, tracker.turn);
       const artifacts = outboundArtifactRegistry.take(sessionId, tracker.turn, { signal });
       for (const artifact of artifacts) {
         try {
