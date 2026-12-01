@@ -174,7 +174,9 @@ export const larkSdkHandshakePatch = {
   name: 'dsh-lark-sdk-websocket-lifecycle-fix',
   setup(build) {
     build.onLoad({ filter: /@larksuiteoapi[\\/]node-sdk[\\/](es|lib)[\\/]index\.js$/ }, async ({ path }) => ({
-      contents: patchLarkSdkHandshakeSource(await readFile(path, 'utf8'), path),
+      // Empty, unused vendor namespaces do not belong in the published bundle.
+      contents: patchLarkSdkHandshakeSource(await readFile(path, 'utf8'), path)
+        .replace(/this\.people_[a-z]+\s*=\s*\{\};/g, ''),
       loader: 'js',
     }));
   },

@@ -4903,6 +4903,19 @@ export class FeishuHarnessBridge {
       timeoutMs: this.#replyTimeoutMs,
       signal: this.#signal,
       control: { owner: this, key },
+      onGoalQuestion: (interaction, options) => this.presentSessionSyncQuestion(interaction, {
+        key,
+        actor: senderOpenId(event),
+        chatId: event.message.chat_id,
+        requiresMention: event.message.chat_type !== 'p2p',
+        conversationType: event.message.chat_type === 'p2p' ? 'direct' : 'group',
+        replyToMessageId: event.message.message_id,
+        validate: () => {
+          if (this.#state.sessionFor?.(key) !== interaction.sessionId) {
+            throw new Error('Goal conversation binding changed');
+          }
+        },
+      }, options),
       onInteraction: (interaction) => this.#handleInteraction(interaction, {
         key,
         actor: senderOpenId(event),
@@ -6724,7 +6737,7 @@ export class FeishuHarnessBridge {
           || (!this.#accessPolicy && !this.#allowedSenderOpenIds.has('*')
             && !this.#allowedSenderOpenIds.has(context.actor))
           || !context.actor || !evaluateInboundAccess(this.#accessPolicy, {
-            conversationType: 'direct', senderIds: [context.actor], text: 'yes',
+            conversationType: context.conversationType ?? 'direct', senderIds: [context.actor], text: 'yes',
           }).allowed) throw new Error('Question recipient is no longer available');
       } catch (cause) {
         await withdraw();

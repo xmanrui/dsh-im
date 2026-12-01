@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { activeHarnessInteractionOwner, clearModelCatalogCache, hasActiveHarnessInteractionOwner, harnessToolCallFromEvent, HarnessInteractionError } from '../../src/channels/shared/harness-client.mjs';
+import { activeHarnessInteractionOwner, clearModelCatalogCache, clearHarnessGoalQuestionOrigins, hasActiveHarnessInteractionOwner, harnessGoalQuestionPresenter, harnessToolCallFromEvent, HarnessInteractionError } from '../../src/channels/shared/harness-client.mjs';
 import { extractConnectionEvidence } from '../../src/channels/shared/connection-error.mjs';
 import { harnessPeer } from './harness-peer.mjs';
 import { sameWorkspacePath } from '../../src/channels/shared/default-workspace.mjs';
@@ -556,8 +556,11 @@ class ModernHarnessApi {
   #requestQuestion(request, next) {
     const owner = this.#claimableAgent(request?.agent);
     const sessionId = owner?.sessionId ?? request?.agent?.session?.id ?? request?.agent?.id;
+    const presentGoalQuestion = !owner && harnessGoalQuestionPresenter(
+      this.#scope, sessionId, sessionEvents(request?.agent?.session) ?? [],
+    );
     if (typeof sessionId !== 'string'
-      || (!owner && typeof this.#deliveryService?.presentSessionSyncQuestion !== 'function')) return next();
+      || (!owner && !presentGoalQuestion && typeof this.#deliveryService?.presentSessionSyncQuestion !== 'function')) return next();
     const turnSignal = request.signal;
     if (turnSignal?.aborted) {
       return Promise.reject(questionError(
@@ -655,9 +658,11 @@ class ModernHarnessApi {
     if (!owner) {
       Promise.resolve().then(() => {
         if (question.signal.aborted) return false;
-        return this.#deliveryService.presentSessionSyncQuestion(sessionId, {
-          ...im.interaction, withdraw,
-        }, { signal: question.signal, completion: result });
+        const interaction = { ...im.interaction, withdraw };
+        const options = { signal: question.signal, completion: result };
+        return presentGoalQuestion
+          ? presentGoalQuestion(interaction, options)
+          : this.#deliveryService.presentSessionSyncQuestion(sessionId, interaction, options);
       }).then((available) => {
         if (!available) withdraw();
       }, (error) => {
@@ -948,6 +953,7 @@ class ModernHarnessApi {
     if (this.#disposed) return;
     this.#disposed = true;
     clearModelCatalogCache(this);
+    clearHarnessGoalQuestionOrigins(this.#scope);
     for (const subscription of [...this.#mux]) subscription.close();
     this.#assistantStreams.clear();
     for (const pending of [...this.#pendingApprovals.values()]) pending.settle('cancelled');

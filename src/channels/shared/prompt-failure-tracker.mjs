@@ -9,15 +9,20 @@ export class PromptFailureTracker {
   #openTurn = null;
   #claimedTurn = null;
   #failedTurn = null;
+  #canceled = false;
 
   constructor(rpcId, afterSeq = -1) {
     this.#rpcId = rpcId;
     this.#seq = afterSeq;
   }
 
+  get canceled() {
+    return this.#canceled;
+  }
+
   consume(event) {
     const { seq, type, data = {} } = event;
-    if (!Number.isSafeInteger(seq) || seq <= this.#seq || this.#failedTurn !== null) {
+    if (!Number.isSafeInteger(seq) || seq <= this.#seq || this.#failedTurn !== null || this.#canceled) {
       return this.#failedTurn;
     }
     // Missing splices could have changed queue positions or canceled the input.
@@ -43,7 +48,9 @@ export class PromptFailureTracker {
       for (const index of positions) {
         if (index < start) next.push(index);
         else if (index >= start + count) next.push(index + inserted.length - count);
-        else if (outcome === undefined && inserted.length === 0 && Number.isSafeInteger(this.#openTurn)) {
+        else if (outcome === 'canceled') {
+          this.#canceled = true;
+        } else if (outcome === undefined && inserted.length === 0 && Number.isSafeInteger(this.#openTurn)) {
           this.#claimedTurn = this.#openTurn;
         }
       }

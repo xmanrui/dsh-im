@@ -135,6 +135,7 @@ function interactionRegistry(scope) {
       claims: new Map(),
       controls: new WeakMap(),
       imInputOrigins: new Map(),
+      goalQuestionOrigins: new Map(),
       nextOrder: 0,
     };
     registries.set(scope, registry);
@@ -527,7 +528,7 @@ function toolResultCallId(data) {
     ?? nonEmptyText(data?.subCallId);
 }
 
-function consumeInteractionOwnership(ownership, entries) {
+function consumeInteractionOwnership(ownership, entries, { durable = true } = {}) {
   const ordered = [...entries]
     .map((entry) => entry?.event ?? entry)
     .filter(Boolean)
@@ -535,6 +536,37 @@ function consumeInteractionOwnership(ownership, entries) {
 
   for (const event of ordered) {
     const seq = event.seq ?? -1;
+    if (durable && typeof ownership.onGoalQuestion === 'function'
+      && Number.isSafeInteger(seq) && seq > ownership.goalSeq) {
+      if (seq !== ownership.goalSeq + 1) {
+        ownership.goalTurn = null;
+        ownership.goalActive = false;
+      }
+      ownership.goalSeq = seq;
+      if (event.type === 'turn/start') {
+        ownership.goalTurn = event.data?.turn ?? null;
+        ownership.goalActive = false;
+      } else if (event.type === 'user/message') {
+        ownership.goalActive = event.data?.source?.rpcId === ownership.promptRpcId
+          && Number.isSafeInteger(ownership.goalTurn)
+          && (event.data?.turn === undefined || event.data.turn === ownership.goalTurn);
+      } else if (event.type === 'turn/end') {
+        ownership.goalActive = false;
+        ownership.goalTurn = null;
+      } else if (event.type === 'goal/change' && ownership.goalActive && !ownership.stopRequested
+        && ['create', 'edit', 'resume'].includes(event.data?.operation)) {
+        const goal = event.data?.goal;
+        const origins = ownership.goalQuestionOrigins;
+        if (typeof goal?.id === 'string' && goal.id && Number.isSafeInteger(goal.revision)
+          && goal.phase === 'active' && seq > (origins.get(ownership.sessionId)?.seq ?? -1)) {
+          origins.delete(ownership.sessionId);
+          origins.set(ownership.sessionId, {
+            goalId: goal.id, revision: goal.revision, seq, present: ownership.onGoalQuestion,
+          });
+          while (origins.size > MAX_IM_INPUT_ORIGINS) origins.delete(origins.keys().next().value);
+        }
+      }
+    }
     if (seq <= ownership.lastSeq) continue;
     ownership.lastSeq = seq;
 
@@ -585,6 +617,46 @@ export function activeHarnessInteractionOwner(scope, sessionId, entries = []) {
 /** Whether a live IM consumer owns this turn. */
 export function hasActiveHarnessInteractionOwner(scope, sessionId, entries = []) {
   return activeHarnessInteractionOwner(scope, sessionId, entries) !== null;
+}
+
+/** A goal inherits only the question route that created its exact revision. */
+export function harnessGoalQuestionPresenter(scope, sessionId, entries = []) {
+  if (!scope || !['object', 'function', 'string'].includes(typeof scope)
+    || typeof sessionId !== 'string' || !sessionId) return null;
+  const origins = interactionRegistry(scope).goalQuestionOrigins;
+  const origin = origins.get(sessionId);
+  if (!origin) return null;
+  let turn = null;
+  let source = null;
+  let lastSeq = origin.seq;
+  for (const event of entries.map(entry => entry?.event ?? entry).filter(Boolean)
+    .sort((a, b) => (a.seq ?? -1) - (b.seq ?? -1))) {
+    if (!Number.isSafeInteger(event.seq) || event.seq <= lastSeq) continue;
+    if (event.seq !== lastSeq + 1) return null;
+    lastSeq = event.seq;
+    // A mutation outside a proven IM turn must not inherit its authorization.
+    if (event.type === 'goal/change') {
+      origins.delete(sessionId);
+      return null;
+    }
+    if (event.type === 'turn/start') {
+      turn = event.data?.turn ?? null;
+      source = null;
+    } else if (event.type === 'user/message') {
+      if (event.data?.turn !== undefined && event.data.turn !== turn) return null;
+      source = event.data?.source;
+    } else if (event.type === 'turn/end' && event.data?.turn === turn) {
+      turn = null;
+      source = null;
+    }
+  }
+  return Number.isSafeInteger(turn) && source?.kind === 'goal'
+    && source.goalId === origin.goalId && source.revision === origin.revision
+    ? origin.present : null;
+}
+
+export function clearHarnessGoalQuestionOrigins(scope) {
+  interactionRegistry(scope).goalQuestionOrigins.clear();
 }
 
 /** Read the operation attached to a normal or PTC tool-call event. */
@@ -727,6 +799,12 @@ export class HarnessReplyTracker {
       // durable cursor or finish the reply; the mux supplements reasoning.
       if (fromMux && !isReasoning) continue;
       const failedTurn = fromMux ? null : this.#promptFailure.consume(event);
+      if (this.#targetTurn === null && this.#promptFailure.canceled) {
+        this.#lastSeq = seq;
+        this.#finished = true;
+        this.#reason = { kind: 'canceled' };
+        break;
+      }
       if (isReasoning) {
         if (!live || !Number.isFinite(seq)) continue;
         if (this.#targetTurn === null) this.#bufferReasoning(event);
@@ -1890,9 +1968,9 @@ export class HarnessClient {
     }
   }
 
-  #consumeInteractionOwnerships(sessionId, entries) {
+  #consumeInteractionOwnerships(sessionId, entries, options) {
     for (const ownership of this.#interactionOwnerships.get(sessionId) ?? []) {
-      consumeInteractionOwnership(ownership, entries);
+      consumeInteractionOwnership(ownership, entries, options);
     }
   }
 
@@ -2104,6 +2182,11 @@ export class HarnessClient {
           order: -1,
           competitiveApprovals: this.#competitiveApprovals,
           toolCalls: new Map(),
+          goalQuestionOrigins: this.#interactionRegistry.goalQuestionOrigins,
+          onGoalQuestion: options.onGoalQuestion,
+          goalSeq: baselineSeq,
+          goalTurn: null,
+          goalActive: false,
           control,
         }
       : null;
@@ -2472,7 +2555,7 @@ export class HarnessClient {
     const processEnvelope = (envelope) => {
       const payload = envelope.payload;
       if (payload.type === 'session/event') {
-        if (ownership) this.#consumeInteractionOwnerships(sessionId, [payload.event]);
+        if (ownership) this.#consumeInteractionOwnerships(sessionId, [payload.event], { durable: false });
         dispatch(onSessionEvent, payload.event);
         return;
       }

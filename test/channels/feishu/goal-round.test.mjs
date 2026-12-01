@@ -42,12 +42,14 @@ async function fixture(t, {
   resolver = async () => [],
   keys = [[TOPIC, 'chat-1', 'om-topic-1']],
   failPatchWhen = null,
+  allowedSenderOpenIds = new Set(['ou_owner']),
 } = {}) {
   let listener;
   const controller = new AbortController();
   const creates = [];
   const replies = [];
   const patches = [];
+  const prompts = [];
   const visible = new Map();
   const bindings = new Map(keys.map(([key, , , sessionId]) => [key, sessionId ?? SESSION]));
   const state = {
@@ -68,6 +70,7 @@ async function fixture(t, {
     rpc: async () => ({ events: [], hasMore: false }),
     ensureRunning: async () => true,
     sessionExists: async () => true,
+    ask: async (...args) => { prompts.push(args); return 'ordinary answer'; },
   };
   const bridge = new FeishuHarnessBridge({
     botId: 'bot-a',
@@ -76,7 +79,7 @@ async function fixture(t, {
     status: {},
     channel: {},
     signal: controller.signal,
-    allowedSenderOpenIds: new Set(['ou_owner']),
+    allowedSenderOpenIds,
     logger: { warn() {}, debug() {}, error() {} },
     sessionSyncTargetsFor: resolver,
     stepPushClock: { now: () => Date.now(), delay: async () => {} },
@@ -121,9 +124,60 @@ async function fixture(t, {
   };
   const cardFor = id => visible.get(id) ?? '';
   return {
-    bridge, emit, drain, creates, replies, patches, visible, cardFor,
+    bridge, emit, drain, creates, replies, patches, visible, cardFor, prompts,
     bind: (key, sessionId) => bindings.set(key, sessionId),
   };
+}
+
+for (const outcome of ['answer', 'rebind', 'cancel']) {
+  test(`an IM goal question uses the original conversation without sync targets (${outcome})`, async t => {
+    const f = await fixture(t, { keys: [[DM, 'chat-dm', 'om-original']],
+      allowedSenderOpenIds: new Set(['ou_owner', 'ou_other']) });
+    const incoming = (text, id) => ({
+      sender: { sender_type: 'user', sender_id: { open_id: 'ou_owner' } },
+      message: { message_id: id, chat_type: 'p2p', chat_id: 'chat-dm',
+        message_type: 'text', content: JSON.stringify({ text }) },
+    });
+    await f.bridge.accept(incoming('create a goal', 'om-original'));
+    await f.drain();
+    assert.equal(f.prompts.length, 1);
+    const present = f.prompts[0][2].onGoalQuestion;
+    assert.equal(typeof present, 'function');
+    const responses = [];
+    const controller = new AbortController();
+    let finish;
+    const completion = new Promise(resolve => { finish = resolve; });
+    t.after(finish);
+    const interaction = {
+      kind: 'question', sessionId: SESSION, interactionId: 'goal-question', rpcId: 'goal-question',
+      payload: { questions: [{ id: 'choice', question: 'Continue the goal?',
+        options: [{ label: 'Yes' }, { label: 'No' }] }] },
+      respond: async value => { responses.push(value); finish(); },
+      withdraw: () => {},
+    };
+    assert.equal(await present(interaction, { signal: controller.signal, completion }), true);
+    assert.ok(f.replies.some(request => request.path.message_id === 'om-original'
+      && request.data.content.includes('Continue the goal?')));
+    const questionIndex = f.replies.findIndex(request => request.data.content.includes('Continue the goal?'));
+    await f.bridge.onCardAction({
+      operator: { open_id: 'ou_other' },
+      context: { open_message_id: `reply-${questionIndex + 1}`, open_chat_id: 'chat-dm' },
+      action: { value: { action: 'answer:goal-question:0:Yes' } },
+    });
+    await f.drain();
+    assert.deepEqual(responses, [], 'another allowed sender cannot answer the original actor question');
+    if (outcome === 'rebind') f.bind(DM, OTHER_SESSION);
+    if (outcome === 'cancel') controller.abort();
+    await f.bridge.accept(incoming('1', 'om-answer'));
+    await f.drain();
+    if (outcome === 'answer') {
+      assert.deepEqual(responses, [{ ok: true, value: { sessionId: SESSION,
+        answer: { answers: [{ id: 'choice', selected: ['Yes'] }] } } }]);
+      assert.equal(f.prompts.length, 1, 'answering never resubmits the goal prompt');
+    } else {
+      assert.deepEqual(responses, [], 'a retired route cannot answer the goal');
+    }
+  });
 }
 
 const syncedTarget = { channel: 'feishu', botId: 'bot-a', openId: 'ou_owner', targetId: 'owner' };

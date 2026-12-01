@@ -71,6 +71,110 @@ function fakeContext(gateway) {
   };
 }
 
+for (const proof of ['im', 'desktop', 'gap', 'before-prompt', 'clear', 'complete', 'pause']) {
+test(`goal question routing requires durable IM provenance (${proof})`, async (t) => {
+  const fixture = fakeContext({ invoke() {}, stream() {} });
+  const api = modernHarnessApi(fixture.ctx);
+  t.after(() => api.dispose());
+  const client = new HarnessClient({ ...harnessConnection(fixture.ctx), workspace: '/workspace' });
+  const events = [];
+  const offers = [];
+  client.rpc = async (method, _payload, _timeout, options) => {
+    if (method === 'host.describe') return {};
+    if (method === 'workspace.list') return { archivedSessionIds: [] };
+    if (method === 'session.history') return { events: events.map(event => ({ event })) };
+    if (method === 'session.prompt') {
+      events.push(
+        { seq: 0, type: 'turn/start', data: { turn: 1 } },
+        { seq: 1, type: 'user/message', data: { source: { kind: 'user', rpcId: options.rpcId } } },
+        { seq: proof === 'gap' ? 3 : 2, type: 'goal/change', data: { operation: 'create', goal: { id: 'goal-im', revision: 1, phase: 'active' } } },
+        { seq: proof === 'gap' ? 4 : 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+      );
+      if (proof === 'before-prompt') {
+        [events[1], events[2]] = [events[2], events[1]];
+        events[1].seq = 1;
+        events[2].seq = 2;
+      }
+      if (proof === 'desktop') {
+        // A second caller starts a turn and creates the goal after our reply.
+        events.push({ seq: 4, type: 'turn/start', data: { turn: 2 } },
+          { seq: 5, type: 'user/message', data: { source: { kind: 'user', rpcId: 'desktop' } } },
+          { seq: 6, type: 'goal/change', data: { operation: 'create', goal: { id: 'goal-external', revision: 1, phase: 'active' } } },
+          { seq: 7, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } });
+      }
+      if (['clear', 'complete', 'pause'].includes(proof)) {
+        events.push({ seq: 4, type: 'goal/change', data: { operation: proof,
+          ...(proof === 'clear' ? { cleared: { id: 'goal-im', revision: 2 } }
+            : { goal: { id: 'goal-im', revision: 2, phase: proof === 'pause' ? 'paused' : 'complete' } }) } });
+      }
+      return { accepted: true };
+    }
+    assert.fail(`unexpected RPC ${method}`);
+  };
+  client.watchInteractions = async (_sessionId, { signal, onOpen }) => {
+    onOpen?.();
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  };
+  const expected = { answers: [{ id: 'choice', selected: ['Yes'] }] };
+  await client.ask('session', 'create a goal', {
+    onInteraction() {},
+    onGoalQuestion: async (interaction, options) => {
+      offers.push({ interaction, options });
+      await interaction.respond({ ok: true, value: { sessionId: 'session', answer: expected } });
+      return true;
+    },
+    signal: AbortSignal.timeout(2_000),
+  });
+  const ask = (rows, sessionId = 'session', native = () => Promise.resolve('native answer')) => {
+    const request = {
+      agent: { session: { id: sessionId, snapshotEvents: () => rows } },
+      questions: [{ id: 'choice', question: 'Continue?', options: [{ label: 'Yes' }] }],
+      signal: new AbortController().signal,
+    };
+    return fixture.waterfall('user-questions/request', request, () => native(request));
+  };
+  const continuation = [
+    ...events,
+    { seq: events.at(-1).seq + 1, type: 'turn/start', data: { turn: 4 } },
+    { seq: events.at(-1).seq + 2, type: 'user/message', data: { source: { kind: 'goal', goalId: proof === 'desktop' ? 'goal-external' : 'goal-im', revision: 1, round: 1 } } },
+  ];
+  if (proof !== 'im') {
+    assert.equal(await ask(continuation), 'native answer');
+    assert.equal(offers.length, 0);
+    return;
+  }
+  let retired = 0;
+  assert.deepEqual(await ask(continuation, 'session', request => {
+    request.signal.addEventListener('abort', () => { retired++; });
+    return Promise.reject(Object.assign(new Error('no client'), { code: 'NO_PROVIDER' }));
+  }), expected);
+  assert.equal(offers.length, 1);
+  assert.equal(retired, 1, 'the private question lifetime retires the native card');
+
+  const later = [...continuation,
+    { seq: 6, type: 'turn/end', data: { turn: 4, reason: { kind: 'completed' } } },
+    { seq: 7, type: 'turn/start', data: { turn: 5 } },
+    { seq: 8, type: 'user/message', data: { source: { kind: 'goal', goalId: 'goal-im', revision: 1, round: 2 } } },
+  ];
+  assert.deepEqual(await ask(later, 'session', () => new Promise(() => {})), expected);
+  assert.equal(offers.length, 2, 'later rounds retain the same route');
+  for (const [label, rows, sessionId] of [
+    ['other session', continuation, 'other-session'],
+    ['other goal', [...continuation.slice(0, -1), { seq: 5, type: 'user/message', data: { source: { kind: 'goal', goalId: 'other', revision: 1 } } }]],
+    ['desktop turn', [...continuation, { seq: 6, type: 'turn/start', data: { turn: 3 } },
+      { seq: 7, type: 'user/message', data: { source: { kind: 'user', rpcId: 'desktop' } } }]],
+    ['ended turn', [...continuation, { seq: 6, type: 'turn/end', data: { turn: 4 } }]],
+    ['event gap', [...continuation.slice(0, -1), { ...continuation.at(-1), seq: 6 }]],
+    ['wrong turn', [...continuation.slice(0, -1), { ...continuation.at(-1), data: { ...continuation.at(-1).data, turn: 99 } }]],
+    ['wrong revision', [...continuation.slice(0, -1), { seq: 5, type: 'user/message', data: { source: { kind: 'goal', goalId: 'goal-im', revision: 2 } } }]],
+    ['external edit', [...continuation, { seq: 6, type: 'goal/change', data: { operation: 'edit', goal: { id: 'goal-im', revision: 2, phase: 'active' } } }]],
+  ]) {
+    assert.equal(await ask(rows, sessionId), 'native answer', label);
+    assert.equal(offers.length, 2, `${label} must not acquire the goal route`);
+  }
+});
+}
+
 function catalogFixture() {
   const reads = [];
   let catalog = {

@@ -57,7 +57,7 @@ for (const target of ['next-turn', 'next-step']) {
   });
 }
 
-for (const variant of ['canceled', 'replaced', 'gap', 'unrelated', 'completed']) {
+for (const variant of ['gap', 'unrelated', 'completed']) {
   test(`${variant} inbox history cannot establish an early failure for this prompt`, () => {
     const tracker = new HarnessReplyTracker({ promptRpcId: 'im' });
     const rows = [insert(0, variant === 'unrelated' ? 'desktop' : 'im'), start(1, 1)];
@@ -70,6 +70,61 @@ for (const variant of ['canceled', 'replaced', 'gap', 'unrelated', 'completed'])
     assert.equal(tracker.turn, null);
   });
 }
+
+for (const target of ['next-turn', 'next-step']) {
+  for (const replaced of [false, true]) {
+    test(`canceling a queued ${target} prompt settles without owning the surrounding turn (${replaced})`, () => {
+      const tracker = new HarnessReplyTracker({ promptRpcId: 'im' });
+      const rows = [insert(0, 'desktop', 0, target), insert(1, 'im', 1, target),
+        start(2, 7), claim(3, 0, target), end(4, 7),
+        claim(5, 0, target, { outcome: 'canceled',
+          inserted: replaced ? [{ source: { rpcId: 'desktop-next' } }] : [] })];
+      tracker.consumeAll(rows.slice(0, 5), { live: true });
+      assert.equal(tracker.finished, false);
+      assert.deepEqual(tracker.consumeAll(rows, { live: true }), []);
+      assert.equal(tracker.finished, true);
+      assert.equal(tracker.turn, null);
+      assert.deepEqual(tracker.reason, { kind: 'canceled' });
+      tracker.consumeAll([start(6, 8), end(7, 8)]);
+      assert.equal(tracker.turn, null, 'cancellation never borrows a later turn');
+    });
+  }
+}
+
+for (const variant of ['gap', 'other-target', 'other-position', 'invalid-splice']) {
+  test(`an unproven cancellation (${variant}) leaves this prompt pending`, () => {
+    const tracker = new HarnessReplyTracker({ promptRpcId: 'im' });
+    tracker.consumeAll([insert(0, 'im'), claim(variant === 'gap' ? 2 : 1,
+      variant === 'other-position' ? 1 : 0,
+      variant === 'other-target' ? 'next-step' : 'next-turn',
+      { outcome: 'canceled', ...(variant === 'invalid-splice' ? { removedCount: -1 } : {}) })]);
+    assert.equal(tracker.finished, false);
+    assert.equal(tracker.turn, null);
+  });
+}
+
+test('Feishu promptly releases a canceled queued prompt without resubmitting it', async () => {
+  const { HarnessClient } = await import('../src/channels/feishu/harness-client.mjs');
+  const client = new HarnessClient({ workspace: '/tmp', baseUrl: 'http://127.0.0.1:3080' });
+  const events = [];
+  let submissions = 0;
+  client.rpc = async (method, _payload, _timeout, options) => {
+    if (method === 'host.describe') return {};
+    if (method === 'workspace.list') return { archivedSessionIds: [] };
+    if (method === 'session.history') return { events: events.map(event => ({ event })) };
+    if (method === 'session.prompt') {
+      submissions++;
+      events.push(insert(0, options.rpcId), start(1, 4), end(2, 4),
+        claim(3, 0, 'next-turn', { outcome: 'canceled' }));
+      return { accepted: true };
+    }
+    assert.fail(`unexpected RPC ${method}`);
+  };
+  await assert.rejects(client.ask('session', 'hello', {
+    timeoutMs: 600_000, signal: AbortSignal.timeout(2_000),
+  }), error => error.code === 'turn-interrupted' && error.details.turn === null);
+  assert.equal(submissions, 1);
+});
 
 const clients = [
   ['weixin', 'HarnessClient'], ['qq', 'QqHarnessClient'], ['feishu', 'HarnessClient'],
