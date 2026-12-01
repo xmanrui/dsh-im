@@ -62,6 +62,10 @@ const required = [
   'src/channels/matrix/matrix-runtime.mjs',
   'src/channels/matrix/matrix-api.mjs',
   'src/channels/shared/context-enhancement.mjs',
+  'plugin-src/host/channels/tuitui/index.mjs',
+  'plugin-src/client/channels/tuitui/index.js',
+  'src/channels/tuitui/tuitui-runtime.mjs',
+  'src/channels/tuitui/tuitui-api.mjs',
 ];
 await Promise.all(required.map((path) => access(resolve(root, path))));
 
@@ -168,6 +172,7 @@ const deliverySyncSettingsSource = await readFile(
   resolve(root, 'plugin-src/client/delivery-sync-settings.js'),
   'utf8',
 );
+const tuituiSettingsSource = await readFile(resolve(root, 'plugin-src/client/channels/tuitui/index.js'), 'utf8');
 const otherClientSources = clientSources
   .replace(contextEditorSource, '')
   .replace(deliverySettingsSource, '')
@@ -175,7 +180,8 @@ const otherClientSources = clientSources
   .replace(thinkingTracesSource, '')
   .replace(botGeneralSettingsSource, '')
   .replace(conversationDirectorySettingsSource, '')
-  .replace(deliverySyncSettingsSource, '');
+  .replace(deliverySyncSettingsSource, '')
+  .replace(tuituiSettingsSource, '');
 if (/role:\s*["']switch|type:\s*["']checkbox/.test(otherClientSources)
   || (deliverySettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
   || /role:\s*["']switch["']/u.test(deliverySettingsSource)
@@ -187,9 +193,11 @@ if (/role:\s*["']switch|type:\s*["']checkbox/.test(otherClientSources)
   || (conversationDirectorySettingsSource.match(/role:\s*["']switch["']/g) ?? []).length !== 1
   || (deliverySyncSettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
   || /role:\s*["']switch["']/u.test(deliverySyncSettingsSource)
+  || (tuituiSettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
+  || /role:\s*["']switch["']/u.test(tuituiSettingsSource)
   || (client.match(/role:\s*["']switch["']/g) ?? []).length !== 3
-  || (client.match(/type:\s*["']checkbox["']/g) ?? []).length !== 8) {
-  throw new Error('checkable inputs must be limited to context enhancement, Session sync, email settings, Telegram thinking traces, Feishu panel settings, conversation-directory settings, and the Delivery tab');
+  || (client.match(/type:\s*["']checkbox["']/g) ?? []).length !== 9) {
+  throw new Error('checkable inputs must be limited to context enhancement, Session sync, email settings, Telegram thinking traces, Feishu panel settings, conversation-directory settings, Tuitui agent reporting, and the Delivery tab');
 }
 for (const marker of ['bot.conversation-directory.set', 'bot.conversation-directory.default.set']) {
   if (!host.includes(marker) || !client.includes(marker)) {
@@ -205,7 +213,7 @@ if (!client.includes('container-type: inline-size')
   || !client.includes('@container (max-width: 680px)')) {
   throw new Error('client bundle does not contain the narrow-panel DingTalk QR layout');
 }
-for (const marker of ['/feishu', '/weixin', '/dingtalk', '/wecom', '/qq', '/slack', '/telegram', '/discord', '/whatsapp', '/matrix']) {
+for (const marker of ['/feishu', '/weixin', '/dingtalk', '/wecom', '/qq', '/slack', '/telegram', '/discord', '/whatsapp', '/matrix', '/tuitui']) {
   if (!host.includes(marker)) {
     throw new Error(`host bundle does not contain the internal ${marker} RPC provider`);
   }

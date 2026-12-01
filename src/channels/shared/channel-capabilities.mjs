@@ -23,6 +23,9 @@ export const CHANNEL_CAPABILITIES = Object.freeze({
   // advertised here until it is actually wired.
   feishu: Object.freeze({ buttons: false, fileSend: false }),
   dingtalk: Object.freeze({ buttons: false, fileSend: false }),
+  // Tuitui interactive cards carry button actions, and files go through the
+  // SDK's 100MB upload path.
+  tuitui: Object.freeze({ buttons: true, fileSend: true }),
   // whatsapp, matrix, email, office, qq, wecom, wecom-app, weixin, imessage:
   // no native message buttons and no document attachment path today.
 });

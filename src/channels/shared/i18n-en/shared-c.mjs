@@ -7,6 +7,7 @@ export default {
   '飞书': 'Feishu',
   '钉钉': 'DingTalk',
   '企业微信': 'Enterprise WeChat',
+  '推推': 'Tuitui',
   '{channel}正在初始化，请稍后重新读取。': '{channel} is initializing. Please reload shortly.',
   '{channel}配置格式错误。请检查其数据目录中的 config.json 和 workspaces.json，修复后重启 DSH。详细原因请查看启动日志。': 'The {channel} configuration is invalid. Check config.json and workspaces.json in its data directory, then restart DSH. See the startup log for details.',
   '{channel}配置格式错误。请检查其数据目录中的 config.json，修复后重启 DSH。详细原因请查看启动日志。': 'The {channel} configuration is invalid. Check config.json in its data directory, then restart DSH. See the startup log for details.',

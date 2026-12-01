@@ -19,6 +19,7 @@ const channels = await Promise.all([
   ['telegram', 'TelegramConfigStore'], ['discord', 'DiscordConfigStore'],
   ['whatsapp', 'WhatsappConfigStore'],
   ['matrix', 'MatrixConfigStore', 'matrix-config-store'],
+  ['tuitui', 'TuituiConfigStore'],
   ['email', 'EmailConfigStore'], ['office', 'OfficeConfigStore'],
 ].map(async ([id, storeName, storeFile = 'config-store']) => ({
   id,

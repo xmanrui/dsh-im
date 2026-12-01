@@ -4,7 +4,7 @@
 
 主动投递让应用在没有用户新消息的情况下，通过已经接入 DSH-IM 的机器人发送文字消息。调用方只需保存一组稳定的 `botId + targetId`，不需要保存 Harness `sessionId`、聊天引用、消息 ID 或临时 Webhook。
 
-九个内置渠道均支持主动投递：微信、飞书、钉钉、企业微信、QQ、Slack、Telegram、Discord 和 WhatsApp。
+十个内置渠道均支持主动投递：微信、飞书、钉钉、企业微信、QQ、推推、Slack、Telegram、Discord 和 WhatsApp。
 
 ## 快速开始
 
@@ -115,7 +115,7 @@
 
 同机设置页通过 `settings.delivery-sync.get` / `settings.delivery-sync.set` 读写这份设置（`set` 只应用传入的字段，四个字段都可选）。消息语言通过 `settings.language.set` 在「跟随 DSH 界面语言」与 `zh`／`en`／`ru` 之间切换：显式选择优先于 DSH 界面语言，插件 `language` 选项仍然优先于两者。
 
-## 九渠道手动填写字段
+## 十渠道手动填写字段
 
 优先从已聊会话中选择。只有目标未出现在候选中时，才需要手动取得以下平台原生 ID。
 
@@ -130,6 +130,8 @@
 | 企业微信 | `group` | 群 Chat ID（`chatId`） | 群聊填写群 `chatid` |
 | QQ | `user` | 用户 Open ID（`userOpenId`） | 平台提供的 `user_openid` |
 | QQ | `group` | 群 Open ID（`groupOpenId`） | 平台提供的 `group_openid` |
+| 推推 | `user` | 用户 UID（`target`） | 私聊填写推推用户 UID |
+| 推推 | `group` | 群 ID（`target`） | 群聊填写推推群 ID；`botId` 由外层携带，不在 route 内重复 |
 | Slack | `conversation` | Channel ID（`channelId`） | 例如 `C0123456789` |
 | Slack | `thread` | Channel ID + Thread 时间戳（`channelId`, `threadTs`） | 例如 `1712345678.123456` |
 | Telegram | `chat` | Chat ID（`chatId`） | 十进制字符串，例如 `-1001234567890` |
@@ -206,6 +208,7 @@ await ctx.dshIm.send(botId, targetId, '# 每日报告\n\n**检查完成**', {
 | 飞书/Lark | 原生 Markdown 卡片 |
 | Telegram | Rich Markdown，复用既有文本回退 |
 | QQ | Markdown 消息；已知格式拒绝时仅当前分段回退文本 |
+| 推推 | 原生 Markdown 文本；长文本按渠道限制分段 |
 | 钉钉 | 主动 Markdown 消息；明确格式拒绝时回退文本 |
 | Slack | 标准 Markdown block，保留通知文本；明确 block 拒绝时使用原有文本发送 |
 | 企业微信机器人 | 现有 Markdown 消息类型 |
@@ -236,7 +239,7 @@ await ctx.dshIm.createTarget(botId, {
 });
 ```
 
-`kind` 和 `route` 必须匹配机器人的渠道，参见[九渠道手动填写字段](#九渠道手动填写字段)。例如飞书群聊使用 `kind: 'group'` 和 `route: { chatId: 'oc_xxx' }`；Telegram 私聊或群聊使用 `kind: 'chat'` 和 `route: { chatId: '123456789' }`，Chat ID 必须是十进制字符串。
+`kind` 和 `route` 必须匹配机器人的渠道，参见[十渠道手动填写字段](#十渠道手动填写字段)。例如飞书群聊使用 `kind: 'group'` 和 `route: { chatId: 'oc_xxx' }`；Telegram 私聊或群聊使用 `kind: 'chat'` 和 `route: { chatId: '123456789' }`，Chat ID 必须是十进制字符串。
 
 `targetId` 已存在时以 `target-conflict` 拒绝；修改或删除已有目标仍走管理 RPC 的 `target.update` / `target.delete`。
 
@@ -404,7 +407,7 @@ Connection RPC 默认只允许当前 Host 的回环调用。若 Web profile 明�
 
 ### 为什么不用 sessionId
 
-`sessionId` 标识 Harness 会话，不是九个平台统一、稳定的消息投递地址。主动投递只使用机器人和已保存目标的稳定组合。
+`sessionId` 标识 Harness 会话，不是十个平台统一、稳定的消息投递地址。主动投递只使用机器人和已保存目标的稳定组合。
 
 ### 测试成功但对方没有看到消息
 

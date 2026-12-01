@@ -139,6 +139,15 @@ const CHANNEL_DEFINITIONS = Object.freeze({
     kinds: [{ value: 'user', label: '私聊' }],
     fields: { user: [{ key: 'chatGuid', label: 'Chat GUID', placeholder: 'iMessage;+;chat123' }] },
   },
+  // 推推的 route 只有 target；Host 侧按 kind 派生 targetType，机器人身份由外层 botId 承载。
+  tuitui: {
+    label: '推推',
+    kinds: [{ value: 'user', label: '用户' }, { value: 'group', label: '群聊' }],
+    fields: {
+      user: [{ key: 'target', label: '用户 UID', placeholder: '填写推推用户 UID' }],
+      group: [{ key: 'target', label: '群 ID', placeholder: '填写推推群 ID' }],
+    },
+  },
   // 邮箱渠道在 Host 侧（delivery-adapter 的 case 'email'）早于投递设置页面支持，
   // route 只有 address 一个字段，kind 固定为 user，这里补齐表单定义让投递目标可选。
   email: {

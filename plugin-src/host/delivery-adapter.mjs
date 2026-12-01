@@ -25,6 +25,7 @@ const CHANNELS = new Set([
   'imessage',
   'email',
   'matrix',
+  'tuitui',
 ]);
 
 export function supportsDeliveryChannel(channel) {
@@ -161,6 +162,18 @@ function normalizeRoute(channel, kind, route) {
         throw invalidTarget('route.threadId must be a Matrix event id');
       }
       return normalized;
+    }
+    case 'tuitui': {
+      oneOf(kind, ['user', 'group']);
+      exactKeys(route, ['targetType', 'target'], 'route');
+      // The bot identity is carried by the delivery adapter's outer botId, so
+      // the route stays account-free. The settings form only collects `target`;
+      // targetType is derived from the kind, and a caller that supplies it must
+      // agree.
+      if (route.targetType !== undefined && route.targetType !== kind) {
+        throw invalidTarget('route.targetType must match the target kind');
+      }
+      return { targetType: kind, target: requiredString(route.target, 'route.target') };
     }
     default:
       throw new TypeError(`Unsupported delivery channel: ${channel}`);

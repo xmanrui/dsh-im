@@ -11,7 +11,7 @@ const clients = [
   ['dingtalk', 'HarnessClient'], ['wecom', 'WecomHarnessClient'], ['wecom-app', 'WecomAppHarnessClient'],
   ['telegram', 'TelegramHarnessClient'], ['discord', 'DiscordHarnessClient'], ['slack', 'SlackHarnessClient'],
   ['whatsapp', 'WhatsappHarnessClient'], ['imessage', 'IMessageHarnessClient'], ['email', 'EmailHarnessClient'],
-  ['matrix', 'MatrixHarnessClient'], ['office', 'HarnessClient'],
+  ['matrix', 'MatrixHarnessClient'], ['tuitui', 'TuituiHarnessClient'], ['office', 'HarnessClient'],
 ];
 
 function fixture() {

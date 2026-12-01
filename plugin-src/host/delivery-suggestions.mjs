@@ -13,6 +13,7 @@ const CHANNELS = new Set([
   'whatsapp',
   'imessage',
   'matrix',
+  'tuitui',
 ]);
 
 function isRecord(value) {
@@ -86,6 +87,22 @@ function whatsappSuggestion(key) {
   return group ? { kind: 'group', route: { jid: group[1] } } : null;
 }
 
+// Tuitui private chats persist `direct:<uid>` (the bridge builds
+// `${kind}:${conversationId}`); groups persist `group:<groupId>:<uid>` because
+// the bot answers one member at a time. The delivery route keeps only the
+// group, so the sender segment is dropped. `p2p:<uid>` stays accepted for
+// state files written before that shape settled.
+function tuituiSuggestion(key) {
+  const direct = afterPrefix(key, 'p2p') ?? afterPrefix(key, 'direct');
+  if (direct) {
+    return { kind: 'user', route: { targetType: 'user', target: direct } };
+  }
+  if (!key.startsWith('group:')) return null;
+  const parts = key.slice('group:'.length).split(':');
+  if (parts.length > 2 || !parts.every((part) => opaqueId(part))) return null;
+  return { kind: 'group', route: { targetType: 'group', target: parts[0] } };
+}
+
 function matrixSuggestion(key) {
   const dm = /^dm:(@[A-Za-z0-9._=\-\/+]+:[A-Za-z0-9.-]+(?::\d{1,5})?)$/.exec(key);
   if (dm) return { kind: 'dm', route: { userId: dm[1] } };
@@ -137,6 +154,8 @@ export function deliverySuggestionFromConversationKey(channel, key) {
         && !/[\u0000-\u001f\u007f]/u.test(chatGuid)
         ? { kind: 'user', route: { chatGuid } } : null;
     }
+    case 'tuitui':
+      return tuituiSuggestion(key);
     case 'matrix':
       return matrixSuggestion(key.replace(/^(direct|group):/, ''));
     default:
@@ -162,6 +181,9 @@ export function privateDeliverySuggestionFromConversationKey(channel, key) {
     whatsapp: 'direct',
     imessage: 'direct',
     matrix: 'dm',
+    // The core bridge builds `${kind}:${conversationId}`, so a private chat is
+    // `direct:<uid>`; `p2p:<uid>` remains accepted for older state files.
+    tuitui: 'direct',
   }[channel];
   if (!privatePrefix || prefix !== privatePrefix) return null;
   return deliverySuggestionFromConversationKey(channel, key);

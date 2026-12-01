@@ -72,6 +72,21 @@ test('a matrix direct chat keeps the whole user id, colons included', () => {
   });
 });
 
+test('a tuitui direct chat carries the sender uid', () => {
+  assert.deepEqual(parseConversationKey('direct:u_123', { channel: 'tuitui' }), {
+    chatType: 'dm', chatId: 'u_123', threadId: null, senderId: 'u_123',
+  });
+});
+
+test('a tuitui group key names the group and the member who spoke', () => {
+  assert.deepEqual(parseConversationKey('group:g_9:u_123', { channel: 'tuitui' }), {
+    chatType: 'group', chatId: 'g_9', threadId: null, senderId: 'u_123',
+  });
+  assert.deepEqual(parseConversationKey('group:g_9', { channel: 'tuitui' }), {
+    chatType: 'group', chatId: 'g_9', threadId: null, senderId: null,
+  });
+});
+
 test('p2p and c2c private keys name the sender', () => {
   for (const [key, channel, id] of [
     ['p2p:ou_abc', 'feishu', 'ou_abc'],

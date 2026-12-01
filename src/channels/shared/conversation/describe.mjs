@@ -47,7 +47,7 @@ function restOf(key) {
  * Discord, WhatsApp, iMessage, email, ...) it names the DM channel or chat,
  * so reporting it as a sender would point a consumer at the wrong user.
  */
-const SENDER_DIRECT_CHANNELS = new Set(['telegram', 'wecom']);
+const SENDER_DIRECT_CHANNELS = new Set(['telegram', 'wecom', 'tuitui']);
 
 function dm(chatId, senderId) {
   return { chatType: 'dm', chatId: chatId || null, threadId: null, senderId: senderId || null };
@@ -98,6 +98,21 @@ function parseGroup(rest) {
 }
 
 /**
+ * Tuitui groups answer one member at a time and persist `group:<groupId>:<uid>`:
+ * the second segment is the sender, not a thread.
+ */
+function parseTuituiGroup(rest) {
+  const parts = rest.split(SEP);
+  const chatId = parts[0];
+  if (!chatId) return null;
+  if (parts.length === 1) return { chatType: 'group', chatId, threadId: null, senderId: null };
+  if (parts.length === 2 && parts[1]) {
+    return { chatType: 'group', chatId, threadId: null, senderId: parts[1] };
+  }
+  return null;
+}
+
+/**
  * Decode one conversation key.
  * @param {unknown} key stored conversation key
  * @param {{channel?: string}} [options] channel that stored the key; decides
@@ -111,6 +126,6 @@ export function parseConversationKey(key, { channel } = {}) {
   if (rest === '') return null;
   if (scope === 'direct') return parseDirect(rest, channel);
   if (scope === 'p2p' || scope === 'c2c') return parsePeer(rest);
-  if (scope === 'group') return parseGroup(rest);
+  if (scope === 'group') return channel === 'tuitui' ? parseTuituiGroup(rest) : parseGroup(rest);
   return null;
 }

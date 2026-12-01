@@ -4,7 +4,7 @@
 
 Proactive delivery lets an application send a text message through a bot connected to DSH-IM without waiting for a new user message. The caller stores only a stable `botId + targetId` pair—never a Harness `sessionId`, chat reference, message ID, or temporary webhook.
 
-All nine built-in channels support proactive delivery: Weixin, Feishu, DingTalk, WeCom, QQ, Slack, Telegram, Discord, and WhatsApp.
+All ten built-in channels support proactive delivery: Weixin, Feishu, DingTalk, WeCom, QQ, Tuitui, Slack, Telegram, Discord, and WhatsApp.
 
 ## Quick start
 
@@ -115,7 +115,7 @@ The **Two-way Session sync** switch on a delivery target now only affects the ca
 
 The settings page reads and writes this document through `settings.delivery-sync.get` / `settings.delivery-sync.set` (`set` applies only the fields it carries, and all four are optional). `settings.language.set` switches the message language between "same as the DSH interface" and `zh`/`en`/`ru`: the explicit choice outranks the DSH interface language, and the plugin `language` option still outranks both.
 
-## Native fields for all nine channels
+## Native fields for all ten channels
 
 Choose a known conversation whenever possible. Obtain and enter a platform-native ID manually only when the target is missing from the suggestions.
 
@@ -130,6 +130,8 @@ Choose a known conversation whenever possible. Obtain and enter a platform-nativ
 | WeCom | `group` | Group Chat ID (`chatId`) | Enter the group's `chatid` |
 | QQ | `user` | User Open ID (`userOpenId`) | The platform's `user_openid` |
 | QQ | `group` | Group Open ID (`groupOpenId`) | The platform's `group_openid` |
+| Tuitui | `user` | User UID (`target`) | The Tuitui user UID for a direct message |
+| Tuitui | `group` | Group ID (`target`) | The Tuitui group ID; `botId` is carried at the outer level, not repeated in the route |
 | Slack | `conversation` | Channel ID (`channelId`) | For example, `C0123456789` |
 | Slack | `thread` | Channel ID + thread timestamp (`channelId`, `threadTs`) | For example, `1712345678.123456` |
 | Telegram | `chat` | Chat ID (`chatId`) | A decimal string, such as `-1001234567890` |
@@ -206,6 +208,7 @@ await ctx.dshIm.send(botId, targetId, '# Daily report\n\n**Checks complete**', {
 | Feishu/Lark | Native Markdown card |
 | Telegram | Rich Markdown, with the existing text fallback |
 | QQ | Markdown message; known format rejection falls back for the current chunk |
+| Tuitui | Native Markdown text, chunked to the channel limits |
 | DingTalk | Proactive Markdown message; definite format rejection falls back to text |
 | Slack | Standard Markdown block with top-level notification text; explicit block rejection falls back to the existing text sender |
 | WeCom bot | Existing Markdown message type |
@@ -236,7 +239,7 @@ await ctx.dshIm.createTarget(botId, {
 });
 ```
 
-Both `kind` and `route` must match the bot's channel; see [Native fields for all nine channels](#native-fields-for-all-nine-channels). For example, a Feishu group uses `kind: 'group'` with `route: { chatId: 'oc_xxx' }`. A Telegram direct message or group uses `kind: 'chat'` with `route: { chatId: '123456789' }`, where the Chat ID must be a decimal string.
+Both `kind` and `route` must match the bot's channel; see [Native fields for all ten channels](#native-fields-for-all-ten-channels). For example, a Feishu group uses `kind: 'group'` with `route: { chatId: 'oc_xxx' }`. A Telegram direct message or group uses `kind: 'chat'` with `route: { chatId: '123456789' }`, where the Chat ID must be a decimal string.
 
 An existing `targetId` is rejected with `target-conflict`; updating or deleting a saved target still goes through the management RPC's `target.update` / `target.delete`.
 
@@ -404,7 +407,7 @@ No. You can edit its name, type, and native route without changing call paramete
 
 ### Why not use sessionId?
 
-A `sessionId` identifies a Harness Session. It is not a uniform, stable message address across the nine platforms. Proactive delivery uses the stable bot and saved-target pair instead.
+A `sessionId` identifies a Harness Session. It is not a uniform, stable message address across the ten platforms. Proactive delivery uses the stable bot and saved-target pair instead.
 
 ### The test succeeded, but the recipient cannot see the message
 

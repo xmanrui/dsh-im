@@ -16,6 +16,7 @@ import {
   IMessageLogoGlyph,
   EmailLogoGlyph,
   MatrixLogoGlyph,
+  TuituiLogoGlyph,
 } from './channel-logos.js';
 import { DINGTALK_RPC_CHANNEL } from './channels/dingtalk/api.js';
 import { DingtalkSettingsTab } from './channels/dingtalk/index.js';
@@ -58,6 +59,9 @@ import { installEmailStyles } from './channels/email/styles.js';
 import { MATRIX_RPC_CHANNEL } from './channels/matrix/api.js';
 import { MatrixSettingsTab } from './channels/matrix/index.js';
 import { installMatrixStyles } from './channels/matrix/styles.js';
+import { TUITUI_RPC_CHANNEL } from './channels/tuitui/api.js';
+import { TuituiSettingsTab } from './channels/tuitui/index.js';
+import { installTuituiStyles } from './channels/tuitui/styles.js';
 import { en, h, IM_LOCALE_NAMESPACE, installImRussianLocale, setImTranslator, zh } from './i18n.js';
 import {
   HOST_LANGUAGE_RPC_CHANNEL,
@@ -104,6 +108,7 @@ function callWorkspaceDirectoryApi(ctx, method, ...args) {
 }
 
 const CHANNELS = Object.freeze([
+  { id: 'tuitui', label: '推推' },
   { id: 'weixin', label: '微信' },
   { id: 'feishu', label: '飞书' },
   { id: 'dingtalk', label: '钉钉' },
@@ -182,6 +187,11 @@ function MatrixLogo() {
     h(MatrixLogoGlyph));
 }
 
+function TuituiLogo() {
+  return h('span', { className: 'dim-logo dim-logoTuitui', 'aria-hidden': 'true' },
+    h(TuituiLogoGlyph));
+}
+
 function OfficeLogo() {
   return h('span', { className: 'dim-logo dim-logoOffice', 'aria-hidden': 'true' },
     h(OfficeLogoGlyph));
@@ -201,6 +211,7 @@ function ChannelLogo({ channel }) {
   if (channel === 'imessage') return h(IMessageLogo);
   if (channel === 'email') return h(EmailLogo);
   if (channel === 'matrix') return h(MatrixLogo);
+  if (channel === 'tuitui') return h(TuituiLogo);
   return h(OfficeLogo);
 }
 
@@ -227,6 +238,7 @@ export function IMSettingsTab({
   imessageRpcCall,
   emailRpcCall,
   matrixRpcCall,
+  tuituiRpcCall,
   qqRpcCall,
   slackRpcCall,
   telegramRpcCall,
@@ -299,6 +311,7 @@ export function IMSettingsTab({
     imessageRpcCall,
     emailRpcCall,
     matrixRpcCall,
+    tuituiRpcCall,
   }, {
     location: browserLocation,
     onRecovery: reportLoopbackRecovery,
@@ -313,6 +326,7 @@ export function IMSettingsTab({
     imessageRpcCall,
     emailRpcCall,
     matrixRpcCall,
+    tuituiRpcCall,
     officeRpcCall,
     qqRpcCall,
     reportLoopbackRecovery,
@@ -478,6 +492,8 @@ export function IMSettingsTab({
                             ? h(EmailSettingsTab, { rpcCall: rpcCalls.emailRpcCall })
                           : active.id === 'matrix'
                             ? h(MatrixSettingsTab, { rpcCall: rpcCalls.matrixRpcCall })
+                          : active.id === 'tuitui'
+                            ? h(TuituiSettingsTab, { rpcCall: rpcCalls.tuituiRpcCall })
                           : h(OfficeSettingsTab, { rpcCall: rpcCalls.officeRpcCall }))),
     ),
   ));
@@ -533,6 +549,7 @@ export function apply(ctx) {
       installIMessageStyles(),
       installEmailStyles(),
       installMatrixStyles(),
+      installTuituiStyles(),
       installOfficeStyles(),
       installImStyles(),
     ];
@@ -576,6 +593,8 @@ export function apply(ctx) {
     managementRpc(ctx.connection, EMAIL_RPC_CHANNEL, endpoint, payload, signal);
   const matrixRpcCall = (endpoint, payload, signal) =>
     managementRpc(ctx.connection, MATRIX_RPC_CHANNEL, endpoint, payload, signal);
+  const tuituiRpcCall = (endpoint, payload, signal) =>
+    managementRpc(ctx.connection, TUITUI_RPC_CHANNEL, endpoint, payload, signal);
   const slackRpcCall = (endpoint, payload, signal) =>
     managementRpc(ctx.connection, SLACK_RPC_CHANNEL, endpoint, payload, signal);
   const officeRpcCall = (endpoint, payload, signal) =>
@@ -614,6 +633,7 @@ export function apply(ctx) {
     officeRpcCall,
     emailRpcCall,
     matrixRpcCall,
+    tuituiRpcCall,
     updateRpcCall,
     deliveryRpcCall,
     globalSettingsRpcCall,

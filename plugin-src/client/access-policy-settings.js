@@ -75,6 +75,12 @@ export const ACCESS_CHANNEL_DEFINITIONS = Object.freeze({
     directPlaceholder: 'iMessage;+;chat123',
     groupSupported: false,
   }),
+  tuitui: Object.freeze({
+    directUserLabel: '推推用户 UID',
+    directPlaceholder: '填写推推用户 UID',
+    groupUserLabel: '群成员 UID',
+    groupPlaceholder: '填写推推用户 UID',
+  }),
 });
 
 function clonePolicy(policy) {

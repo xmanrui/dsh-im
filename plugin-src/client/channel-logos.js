@@ -178,6 +178,17 @@ export function OfficeLogoGlyph({ size } = {}) {
   h('path', { fill: 'currentColor', d: 'M18.3 8.2h1.5v3h3v1.5h-3v3h-1.5v-3h-3v-1.5h3v-3Z' }));
 }
 
+export function TuituiLogoGlyph({ size } = {}) {
+  return h('svg', {
+    ...dimensions(size),
+    viewBox: '0 0 24 24',
+    focusable: 'false',
+    'aria-hidden': 'true',
+    'data-im-channel-logo': 'tuitui',
+  },
+  h('path', { fill: 'currentColor', d: 'M12 3.2c4.86 0 8.8 3.44 8.8 7.68 0 4.24-3.94 7.68-8.8 7.68-.94 0-1.85-.13-2.7-.37l-3.4 1.86a.62.62 0 0 1-.92-.55v-3.1c-1.62-1.4-2.58-3.34-2.58-5.52C2.4 6.64 6.34 3.2 11.2 3.2H12Zm0 1.8h-.8C7.34 5 4.2 7.55 4.2 10.88c0 3.33 3.14 5.88 7 5.88h.8c3.86 0 7-2.55 7-5.88 0-3.33-3.14-5.88-7-5.88Zm-3.5 3.3a1.3 1.3 0 1 1 0 2.6 1.3 1.3 0 0 1 0-2.6Zm7 0a1.3 1.3 0 1 1 0 2.6 1.3 1.3 0 0 1 0-2.6Z' }));
+}
+
 export function EmailLogoGlyph({ size } = {}) {
   return h('svg', {
     ...dimensions(size),
