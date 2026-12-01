@@ -1,8 +1,9 @@
 const peers = new WeakMap();
+import { rootContext } from './root-context.mjs';
 
 /** One caller identity shared by the Host's session and command gateways. */
 export function harnessPeer(ctx) {
-  const scope = ctx?.root ?? ctx;
+  const scope = rootContext(ctx);
   const cached = peers.get(scope);
   if (cached) return cached;
   const connection = ctx?.connection;

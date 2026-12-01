@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- 兼容 Cordis 4.1（DSH 0.2.6 起）：根上下文改为通过 `Symbol.for('cordis.root')` 解析，旧版的 `ctx.root` 属性读取仍作为回退。4.1 上直接读取 `ctx.root` 会抛 `cannot get property "root" without inject`，导致全部渠道在 `startup.load` 阶段初始化失败（飞书/微信显示“初始化失败”）。
+  Cordis 4.1 compatibility (DSH 0.2.6 and later): the root context is resolved through `Symbol.for('cordis.root')` with the legacy `ctx.root` read kept as a fallback. On 4.1 a plain `ctx.root` read throws `cannot get property "root" without inject`, which failed every channel during `startup.load` (Feishu/WeChat showed an initialization failure).
+
 ## [5.11.0] - 2026-11-26
 
 ### Added / 新增
