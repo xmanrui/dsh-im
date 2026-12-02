@@ -1351,7 +1351,7 @@ export class FeishuHarnessBridge {
     }
     // Card commands (/m, /help, /status, etc.) bypass the queue so they
     // respond immediately even when a harness task is still streaming.
-    if (CARD_COMMAND.test(commandText)) {
+    if (CARD_COMMAND.test(commandText) || isNewCommand(commandText)) {
       const processing = Promise.resolve()
         .then(() => this.#handle(event, key, { alreadyRecorded: false }))
         .then(() => this.#finishReaction(messageId, processingReaction, 'DONE'))

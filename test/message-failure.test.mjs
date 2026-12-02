@@ -11,6 +11,13 @@ import {
 
 const options = { referenceId: 'MF-TEST01', at: 123 };
 
+test('bound DS Bot session switches explain the required unbind without leaking error details', () => {
+  const failure = classifyMessageFailure({ code: 'ds-bot-bound', message: 'private binding details' }, options);
+  assert.equal(failure.code, 'DS_BOT_BOUND');
+  assert.match(failure.message, /绑定 DS Bot.*解除绑定/);
+  assert.doesNotMatch(JSON.stringify(publicMessageFailure(failure)), /private binding details/);
+});
+
 test('missing Sessions accept both RPC codes without changing the original error', () => {
   for (const code of ['session-not-found', 'session/not-found']) {
     const error = Object.freeze({ code, message: 'private session path' });

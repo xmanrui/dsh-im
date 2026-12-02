@@ -43,6 +43,8 @@ const PROMPT_SUBMIT_UNCONFIRMED_MESSAGE =
   '消息提交请求超时，未能确认消息是否已送达 DSH。请稍后到 DSH 查看该会话状态，不要立即重复提交；若持续发生，请将参考号提供给管理员。';
 
 const FAILURE_MESSAGES = Object.freeze({
+  DS_BOT_BOUND:
+    '请先在“绑定 DS Bot”中解除绑定，再切换会话或工作目录。',
   HARNESS_INTERACTION_TIMEOUT:
     '与 DSH 的交互通道在 30 秒内未就绪，本条消息尚未提交执行。请稍后重试。',
   HARNESS_CONNECT:
@@ -140,6 +142,7 @@ function providerFailureCode(error) {
 
 function failureCode(error, details) {
   const code = typeof error?.code === 'string' ? error.code : '';
+  if (code === 'ds-bot-bound') return 'DS_BOT_BOUND';
   const providerCode = providerFailureCode(error);
   if (providerCode) return providerCode;
   if (code === 'harness-interaction-timeout') return 'HARNESS_INTERACTION_TIMEOUT';

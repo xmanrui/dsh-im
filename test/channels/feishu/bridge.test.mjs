@@ -170,39 +170,41 @@ test('English Feishu status responses contain no bridge-level Chinese fallbacks'
   }
 });
 
-test('text new-session waits until the active turn is finished before clearing the binding', async () => {
-  const fixture = stateFixture([['p2p:ou_owner', 'session-active']]);
-  const started = deferred();
-  const release = deferred();
-  const sent = [];
-  const { harness } = activeTurnHarness();
-  harness.ask = async () => {
-    started.resolve();
-    await release.promise;
-    return 'task finished';
-  };
-  const bridge = new FeishuHarnessBridge({
-    client: textClient(async (outgoing) => sent.push(outgoing.text)),
-    channel: {},
-    harness,
-    state: fixture.state,
-    status: bridgeStatus(),
-    allowedSenderOpenIds: new Set(['ou_owner']),
+for (const command of ['/new', '/new 桌面兼容测试', '/NEW multiline\ntitle']) {
+  test(`${JSON.stringify(command)} refuses an active turn and resets an idle conversation`, async () => {
+    const fixture = stateFixture([['p2p:ou_owner', 'session-active']]);
+    const started = deferred();
+    const release = deferred();
+    const sent = [];
+    const { harness } = activeTurnHarness();
+    harness.ask = async () => {
+      started.resolve();
+      await release.promise;
+      return 'task finished';
+    };
+    const bridge = new FeishuHarnessBridge({
+      client: textClient(async (outgoing) => sent.push(outgoing.text)),
+      channel: {},
+      harness,
+      state: fixture.state,
+      status: bridgeStatus(),
+      allowedSenderOpenIds: new Set(['ou_owner']),
+    });
+
+    const turn = bridge.accept(event('new-active-turn', 'run a task', {
+      senderOpenId: 'ou_owner',
+    }));
+    await started.promise;
+    await bridge.accept(event('new-while-active', command, { senderOpenId: 'ou_owner' }));
+    assert.equal(fixture.sessions.get('p2p:ou_owner'), 'session-active');
+    assert.match(sent.at(-1), /当前任务仍在运行/);
+
+    release.resolve();
+    await turn;
+    await bridge.accept(event('new-after-active', command, { senderOpenId: 'ou_owner' }));
+    assert.equal(fixture.sessions.has('p2p:ou_owner'), false);
   });
-
-  const turn = bridge.accept(event('new-active-turn', 'run a task', {
-    senderOpenId: 'ou_owner',
-  }));
-  await started.promise;
-  await bridge.accept(event('new-while-active', '/new', { senderOpenId: 'ou_owner' }));
-  assert.equal(fixture.sessions.get('p2p:ou_owner'), 'session-active');
-  assert.match(sent.at(-1), /当前任务仍在运行/);
-
-  release.resolve();
-  await turn;
-  await bridge.accept(event('new-after-active', '/new', { senderOpenId: 'ou_owner' }));
-  assert.equal(fixture.sessions.has('p2p:ou_owner'), false);
-});
+}
 
 async function committedArtifact(t, fileName, content, suffix = '') {
   const workspace = await mkdtemp(join(tmpdir(), `dsh-im-feishu-artifact-${suffix}`));
