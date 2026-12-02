@@ -1,3 +1,6 @@
+import { keepEventLoopAlive } from '../../helpers/loop-keeper.mjs';
+keepEventLoopAlive();
+
 import { loadDeferredImages } from '../../helpers/deferred-images.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

@@ -6,7 +6,7 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
-## [5.11.0] - 2026-11-26
+## [5.11.0] - 2026-12-03
 
 ### Added / 新增
 
@@ -43,6 +43,20 @@ This file records the notable changes in each dsh-im release. Its format follows
   The nine channels that assemble their own production controller and read bot state directly — DingTalk, Feishu, Matrix, QQ, Slack, WeCom, WeCom app, Weixin and WhatsApp — now announce `dsh-im/session-pre-bind` synchronously the moment a conversation binds and warm the bot state for `describeConversationSync`. Previously every Session on those channels resolved as `unknown`, so conversation-dependent rules (persona, virtual user, per-user memory, permissions) were missing on the very first turn; Telegram, Discord, email and iMessage already used the shared path and are unchanged.（[#539](https://github.com/xmanrui/dsh-im/pull/539)）
 
 ### Fixed / 修复
+
+- 锁文件中的 `ws` 更新至 8.23.1，修复自动 pong 响应导致的内存耗尽风险（GHSA-37g9-w4hg-h9qr）。
+  Update the locked `ws` dependency to 8.23.1 to fix memory exhaustion from automatic pong responses (GHSA-37g9-w4hg-h9qr).
+
+- 修复 DSH 0.2.3 / Cordis 4.2 的根上下文访问：优先通过 `Symbol.for('cordis.root')` 解析，并保留旧版兼容路径，恢复渠道启动及会话同步；管理 RPC 正确读取受保护的服务 getter。
+  Resolve the root context through the Cordis symbol with a guarded legacy fallback, restoring channel startup and session sync on DSH 0.2.3 / Cordis 4.2; management RPC now reads guarded service getters correctly.
+- 新建 Telegram 机器人默认使用私聊和群聊发送者白名单，绑定中断后也能恢复安全默认值；已有保存策略保持不变。修复私聊话题的会话投递，并显式传递忙碌时的 steer/queue 设置。
+  New Telegram bots default to sender allowlists for private chats and groups, including interrupted onboarding recovery; saved policies remain intact. Session delivery now supports private topics and explicitly forwards the configured busy-message mode.
+- 钉钉群聊持久化最近发送者身份；企微引用文件可作为附件下载；飞书实时思考模式不再额外发送上下文注入提示。
+  Persist the latest sender identity in DingTalk groups, download quoted WeCom files as reply attachments, and suppress standalone context-injection notices in Feishu live-thinking mode.
+- 安装与卸载前检查 pnpm 主版本和已有模块布局，兼容 JSON/YAML 清单及 Windows 命令垫片，遇到不匹配时提供对应修复提示。
+  Installation and removal check the pnpm major version against the existing module layout, supporting JSON/YAML manifests and Windows command shims with actionable mismatch guidance.
+- 修复 Discord、Slack、Matrix 重试及 `/status` 超时等待在事件循环空闲时提前结束的问题；CI 现在检查已提交构建产物与源码一致。
+  Keep awaited retry and status-deadline timers active when the event loop is otherwise idle; CI now checks committed bundles against source.
 
 - 每次失败的回合都会在 `<DSH_HOME>/.dsh-im/failures.jsonl` 追加一行，带用户能引用的参考号与分类详情（错误码、原因、渠道、provider 错误码如 `STREAM_CLOSED`/`MALFORMED_RESPONSE`）。此前参考号只出现在控制台日志里，从桌面图标启动、没有捕获 stdout 时，用户回报的 `MF-…` 号在磁盘上查不到任何对应记录；文件按 2 MB 轮换保留一代，写入失败不影响向用户上报失败。
   Every failed turn now appends one line to `<DSH_HOME>/.dsh-im/failures.jsonl`, carrying the reference id the user can quote back plus the classified detail (code, reason, channel, provider code such as `STREAM_CLOSED`/`MALFORMED_RESPONSE`). Previously the id only existed on the console, so a desktop app with no captured stdout had nothing on disk to match a reported `MF-…` id against; the file rotates at 2 MB keeping one previous generation, and a failed write never masks the failure being reported.
