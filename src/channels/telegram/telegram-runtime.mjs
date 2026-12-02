@@ -1139,6 +1139,17 @@ export class TelegramBotClient {
     });
   }
 
+  /** A Telegram voice note: no caption is possible on this kind of message. */
+  sendVoice(target, file) {
+    return this.#api.sendVoice({
+      chatId: target.chatId,
+      file,
+      replyToMessageId: target.replyToMessageId,
+      messageThreadId: target.messageThreadId,
+      signal: this.#signal,
+    });
+  }
+
   async #sendPlain(target, text) {
     const chunks = splitTelegramRegularText(text);
     const providerMessageIds = [];
