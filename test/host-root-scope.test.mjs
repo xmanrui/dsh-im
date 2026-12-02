@@ -5,9 +5,9 @@ import { harnessConnection } from '../plugin-src/host/harness-connection.mjs';
 
 test('Cordis symbol root wins without accessing the guarded legacy getter', () => {
   const root = {};
-  const ctx = { [Symbol.for('cordis.root')]: root, get root() { throw new Error('without inject'); } };
+  const ctx = { typertGateway: { invoke() {}, stream() {} }, [Symbol.for('cordis.root')]: root, get root() { throw new Error('without inject'); } };
   assert.equal(rootScope(ctx), root);
-  assert.equal(harnessConnection(ctx, { harnessUrl: 'http://localhost:1' }).interactionScope, root);
+  assert.equal(harnessConnection(ctx).interactionScope, root);
 });
 
 test('root scope preserves legacy and bare contexts when proxy reads fail', () => {
