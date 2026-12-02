@@ -22,6 +22,9 @@ This file records the notable changes in each dsh-im release. Its format follows
 - 同一个文件既由 `dsh_im_return_file` 上报、又被 host 的 `present` 记录时，过去会发两次；现在 `present` 的采纳会让位给本回合已经排队的同内容（摘要）文件，多余的那份按普通废弃产物释放。注册表本身仍然不做去重，只改采纳路径。
   A file that was both returned through `dsh_im_return_file` and recorded by the host `present` tool used to arrive twice; an adoption now yields to a file of the same content that is already queued for the Turn, and the extra artifact is released like any other discarded one. The registry itself still does no deduplication — only the adoption path yields.
 
+- 以 `rich_message` 块形式到达的文本过去被当成未知服务事件，正文被丢弃：消息没有 `text` 字段，于是话根本没送到。现在 `rich_message` 是内容字段，其块按普通服务文本读取，这类消息在提及判断里也算纯文本。
+  Text that arrived as `rich_message` blocks was reported as an unknown service event and its words were dropped: with no `text` field there was nothing to read, so the message simply never arrived. `rich_message` is now a content field, its blocks are read like other service text, and such a message counts as plain text for mention purposes.
+
 ## [5.11.0] - 2026-12-03
 
 ### Added / 新增
