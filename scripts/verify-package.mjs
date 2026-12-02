@@ -142,12 +142,12 @@ for (const name of clientInject) {
     throw new Error(`dsh.client.inject must name DSH client packages: ${name}`);
   }
 }
-// Neither package is a Web client row on DSH 0.2.2-rc.5: the runtime package
+// Neither package is a Web client row on DSH 0.2.3-alpha.2: the runtime package
 // stopped publishing after 0.1.1-rc.2 and ui-slots is the registry core without
 // a client entry. Injecting them waits for rows that never arrive.
 for (const retired of ['@deepseek-ai/dsh-client-runtime', '@deepseek-ai/dsh-client-ui-slots']) {
   if (clientInject.includes(retired)) {
-    throw new Error(`${retired} is not a loadable DSH 0.2.2-rc.5 client row`);
+    throw new Error(`${retired} is not a loadable DSH 0.2.3-alpha.2 client row`);
   }
 }
 

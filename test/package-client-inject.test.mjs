@@ -6,7 +6,7 @@ import test from 'node:test';
 const root = resolve(import.meta.dirname, '..');
 const manifest = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
 
-// Rows composed by the Web profile of DSH 0.2.2-rc.5, read from the boot
+// Rows composed by the Web profile of DSH 0.2.3-alpha.2, read from the boot
 // manifest the Host serves at `/` (`globalThis.__DSH_BOOT__.entries`). The
 // client loader only waits for inject names that exist as rows, so an obsolete
 // name costs ordering without ordering anything, and a renamed service package
@@ -20,7 +20,7 @@ const EXPECTED_CLIENT_INJECT = Object.freeze([
   '@deepseek-ai/dsh-client-ui-workspace',
 ]);
 
-// Packages that never appear as a Web client row on 0.2.2-rc.5: the runtime
+// Packages that never appear as a Web client row on 0.2.3-alpha.2: the runtime
 // package stopped publishing after 0.1.1-rc.2, and ui-slots is the pure slot
 // registry core without a client entry.
 const RETIRED_CLIENT_INJECT = Object.freeze([
@@ -28,7 +28,7 @@ const RETIRED_CLIENT_INJECT = Object.freeze([
   '@deepseek-ai/dsh-client-ui-slots',
 ]);
 
-test('client inject list names loadable DSH 0.2.2-rc.5 client rows', () => {
+test('client inject list names loadable DSH 0.2.3-alpha.2 client rows', () => {
   assert.deepEqual(manifest.dsh.client.inject, [...EXPECTED_CLIENT_INJECT]);
   for (const retired of RETIRED_CLIENT_INJECT) {
     assert.ok(
@@ -42,7 +42,7 @@ test('client inject list names loadable DSH 0.2.2-rc.5 client rows', () => {
 
 test('the declared compatibility baseline is a released host this client targets', () => {
   const { compatibility } = manifest.dsh;
-  assert.equal(compatibility.dsh, '0.2.2-rc.5');
+  assert.equal(compatibility.dsh, '0.2.3-alpha.2');
   assert.equal(compatibility.dshReleases[compatibility.dsh], 'compatible');
   assert.deepEqual(compatibility.profiles, ['web']);
   for (const [release, state] of Object.entries(compatibility.dshReleases)) {
@@ -53,12 +53,12 @@ test('the declared compatibility baseline is a released host this client targets
 
 test('the update panel documents the current compatibility baseline', async () => {
   const panel = await readFile(resolve(root, 'plugin-src/client/update-panel.js'), 'utf8');
-  assert.match(panel, /dsh-im 5\.10\.0 起支持 DSH 0\.2\.2-rc\.5。/u);
+  assert.match(panel, /dsh-im 5\.12\.0 起支持 DSH 0\.2\.3-alpha\.2。/u);
   for (const file of ['plugin-src/client/i18n.js', 'plugin-src/client/i18n-ru.js']) {
     const source = await readFile(resolve(root, file), 'utf8');
     assert.match(
       source,
-      /'dsh-im 5\.10\.0 起支持 DSH 0\.2\.2-rc\.5。'/u,
+      /'dsh-im 5\.12\.0 起支持 DSH 0\.2\.3-alpha\.2。'/u,
       `${file} must translate the compatibility hint`,
     );
   }

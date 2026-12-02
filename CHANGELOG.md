@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Changed / 变更
+
+- 适配 DSH `0.2.3-alpha.2`（Cordis 4.2）：宿主的根上下文从字符串属性 `ctx.root` 改为 `ctx[Symbol.for('cordis.root')]`，在 fiber 承载的插件上下文上读取 `ctx.root` 直接抛出 `cannot get property "root" without inject`，全部 IM 渠道都在「加载渠道配置」阶段启动失败。新增 `plugin-src/host/cordis-compat.mjs` 的 `hostRootContext(ctx)`，先探测 Cordis 4.2 的符号属性、再回退旧版 `ctx.root`，新旧宿主均可工作；`harness-connection`、`harness-peer`、`session-sync-coordinator`、`modern-harness-api`、`index` 五处根上下文读取全部改走该函数。`dsh.compatibility` 基线改到本次验证的宿主版本 `0.2.3-alpha.2` 并登记为兼容，`dsh.client.inject` 保持不变，设置页的版本兼容说明补上当前基线，`test/package-client-inject.test.mjs` 断言同步更新。微信渠道已在 0.2.3-alpha.2 真机验证恢复正常。
+  Adapt to DSH `0.2.3-alpha.2` (Cordis 4.2): the host's root context moved from the string property `ctx.root` to `ctx[Symbol.for('cordis.root')]`, and reading `ctx.root` on a fiber-backed plugin context throws `cannot get property "root" without inject`, which failed every IM channel at the config-loading startup stage. A new `hostRootContext(ctx)` in `plugin-src/host/cordis-compat.mjs` probes the Cordis 4.2 symbol first and falls back to the legacy `ctx.root`, working on old and new hosts alike; all five root-context readers in `harness-connection`, `harness-peer`, `session-sync-coordinator`, `modern-harness-api`, and `index` now go through it. The `dsh.compatibility` baseline moves to the host version this build was verified against (`0.2.3-alpha.2`) and is listed as compatible, `dsh.client.inject` is unchanged, the settings update panel documents the current baseline, and `test/package-client-inject.test.mjs` assertions were updated. The Weixin channel was verified live on 0.2.3-alpha.2 and reads status normally again.
+
 ## [5.11.0] - 2026-11-26
 
 ### Added / 新增

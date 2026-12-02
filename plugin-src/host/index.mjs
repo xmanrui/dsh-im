@@ -31,6 +31,7 @@ import { getDeliverySyncSettingsStore } from '../../src/channels/shared/delivery
 import { installSessionTitlePrefix } from './session-title-prefix.mjs';
 import { installUpdateRpc } from './update-rpc.mjs';
 import { installChannelListRpc } from './channel-list-rpc.mjs';
+import { hostRootContext } from './cordis-compat.mjs';
 
 export const name = 'dsh-im-host';
 export const inject = [
@@ -267,7 +268,7 @@ export function createImHostPlugin(internals = {}) {
       try {
         startSessionSync(ctx, deliveryService, {
           logger,
-          inputScope: ctx.root ?? ctx,
+          inputScope: hostRootContext(ctx),
           config,
         });
         installDsBotQuestionSync(ctx, deliveryService, { logger });
