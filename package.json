@@ -93,7 +93,8 @@
       "dshReleases": {
         "0.2.0-rc.2": "compatible",
         "0.2.1-rc.2": "compatible",
-        "0.2.2-rc.5": "compatible"
+        "0.2.2-rc.5": "compatible",
+        "0.2.3-alpha.3": "compatible"
       },
       "profiles": [
         "web"

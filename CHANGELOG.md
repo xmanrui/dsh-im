@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Changed / 变更
+
+- 补登 DSH `0.2.3-alpha.3` 兼容性，保留 `0.2.2-rc.5` 支持基线，并同步中英文文档。依据 dsh-im `5.11.0` 的 Host 集成、866 项针对性回归测试及飞书两轮真实对话验证；其他渠道尚未逐一完成该宿主版本的真实收发验证。
+  Registered compatibility with DSH `0.2.3-alpha.3`, retained the `0.2.2-rc.5` baseline, and synchronized both READMEs. Evidence comes from dsh-im `5.11.0` Host integration, 866 focused regression tests, and two real Feishu conversation turns; other channels have not individually undergone live send/receive validation on this host version.
+
 ### Added / 新增
 
 - 新增构建期渠道选择：`DSH_IM_CHANNELS`（逗号分隔）或 `--channels=` 只把指定渠道打进 Host／Client 产物，其余渠道在构建期替换为空模块、不进入渠道列表与设置页；`npm run build:lite` 等价于只保留飞书。未设置时行为与体积不变。实测 `--channels=feishu`：Host 10.15 MB → 4.32 MB，Client 1.89 MB → 1.48 MB。
