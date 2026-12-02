@@ -5760,6 +5760,7 @@ export class FeishuHarnessBridge {
   async #preparePrompt(event, key, message) {
     const snapshot = this.#acceptedMessageIds.get(event.message.message_id);
     const originalFiles = Array.isArray(message.files) ? [...message.files] : [];
+    const originalImages = Array.isArray(message.images) ? [...message.images] : [];
     const build = async (input) => {
       const rich = hasInboundImages(input) || hasReplyReference(input);
       const original = rich
@@ -5767,6 +5768,7 @@ export class FeishuHarnessBridge {
           signal: this.#signal,
           deferImages: true,
           originalFiles,
+          originalImages,
         })
         : input.content;
       const enhanced = enhanceContextContent(original, snapshot, () => ({
@@ -5925,7 +5927,10 @@ export class FeishuHarnessBridge {
           { kind: 'message', text: t('📎 已注入会话上下文') },
           { billable: false },
         );
-      } else {
+      } else if (!liveCot) {
+        // 实时直播模式下过程由飞书原生思考面板承载,而该面板要等本轮第一个
+        // 进度事件才创建,此刻还没有可写入的容器;单独发一条 post 会落在
+        // 直播面板之外,用户看到孤零零一句「已注入会话上下文」。
         await this.#sendStepMessage(
           chatId, key,
           [[{ tag: 'text', text: t('📎 已注入会话上下文') }]],

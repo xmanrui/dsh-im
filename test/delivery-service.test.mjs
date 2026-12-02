@@ -246,20 +246,19 @@ test('a Session delivery follows the binding instead of a configured target', as
     sent: false,
     reason: 'unroutable',
   });
-  // A legacy `direct:<chatId>:<threadId>` key is reported, never reinterpreted
-  // as a chat: guessing a recipient would drop the thread and message the wrong
-  // place.
-  assert.deepEqual(await service.deliverSessionText('session-legacy', body), {
-    sent: false,
-    reason: 'unroutable',
-  });
-  assert.equal(sends.length, 2, 'no legacy key reached a chat');
+  // Preserve the private topic rather than dropping its thread.
+  assert.deepEqual(await service.deliverSessionText('session-legacy', body), { sent: true });
+  assert.deepEqual(sends[2], [
+    'bot_one',
+    { targetId: '__test__', kind: 'topic', route: { chatId: '777', messageThreadId: 42 } },
+    body,
+    { signal: undefined },
+  ]);
+  assert.equal(sends.length, 3);
   assert.deepEqual(warnings, [
     '[dsh-im] Session text was not delivered [unbound] session=session-unbound',
     '[dsh-im] Session text was not delivered [unroutable] session=session-unroutable'
       + ' channel=telegram conversationKey=unroutable-key',
-    '[dsh-im] Session text was not delivered [unroutable] session=session-legacy'
-      + ' channel=telegram conversationKey=direct:777:42',
   ]);
   assert.doesNotMatch(warnings.join('\n'), /body that must not be logged/);
 
@@ -273,7 +272,7 @@ test('a Session delivery follows the binding instead of a configured target', as
   await assert.rejects(service.deliverSessionText('session-topic', 'text', { signal: abort.signal }), {
     code: 'cancelled',
   });
-  assert.equal(sends.length, 2);
+  assert.equal(sends.length, 3);
 });
 
 test('deliverSessionText resolves a rolled-over DS Bot session through dsBot.status()', async () => {
