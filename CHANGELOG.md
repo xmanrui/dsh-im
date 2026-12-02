@@ -19,6 +19,9 @@ This file records the notable changes in each dsh-im release. Its format follows
 - 群历史工具从来没有看到 Session 事件：`session/event` 与 `session/disposed` 注册时漏了 `{ global: true }`，而 dsh-session 通过 `scopeTarget()` 的 carrier 派发，作用域标签不同的监听器会被过滤掉，于是群请求授予的归档访问从未被记录，Session 结束时也不会被清除。新增回归测试用真实 cordis carrier 复现该过滤。
   Group history tools never observed Session events: `session/event` and `session/disposed` were registered without `{ global: true }`, while dsh-session dispatches them through the carrier from `scopeTarget()`, which drops a listener carrying a different scope tag — so the archive access a group request grants was never recorded and was never dropped when the Session went away. A regression test reproduces the filter with a real cordis carrier.
 
+- 同一个文件既由 `dsh_im_return_file` 上报、又被 host 的 `present` 记录时，过去会发两次；现在 `present` 的采纳会让位给本回合已经排队的同内容（摘要）文件，多余的那份按普通废弃产物释放。注册表本身仍然不做去重，只改采纳路径。
+  A file that was both returned through `dsh_im_return_file` and recorded by the host `present` tool used to arrive twice; an adoption now yields to a file of the same content that is already queued for the Turn, and the extra artifact is released like any other discarded one. The registry itself still does no deduplication — only the adoption path yields.
+
 ## [5.11.0] - 2026-12-03
 
 ### Added / 新增
