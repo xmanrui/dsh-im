@@ -249,3 +249,31 @@ test('management callers preserve business failures and original cancellation er
       error => error === cause);
   }
 });
+
+test('management registration reads the fetch getter once and preserves its receiver', () => {
+  let reads = 0;
+  let registered;
+  const dispose = () => {};
+  const registry = { register(route) { assert.equal(this, registry); registered = route; return dispose; } };
+  const ctx = { connection: { get fetch() {
+    reads += 1;
+    if (reads > 1) throw new Error('getter resolved twice');
+    return registry;
+  } } };
+  assert.equal(registerManagementRpc(ctx, '/feishu', async () => ({})), dispose);
+  assert.equal(reads, 1);
+  assert.equal(registered.path, '/api/dsh-im/feishu');
+});
+
+test('management registration falls back to a resolved service when the proxy is unavailable', () => {
+  let registered = false;
+  const ctx = {
+    get connection() { throw new Error('not injected'); },
+    get(name) {
+      assert.equal(name, 'connection');
+      return { fetch: { register() { registered = true; } } };
+    },
+  };
+  registerManagementRpc(ctx, '/feishu', async () => ({}));
+  assert.equal(registered, true);
+});
