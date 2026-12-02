@@ -68,6 +68,11 @@ export async function createTokenProductionController(ctx, config, internals, de
     // Telegram is the only token channel with a legacy access model. Other
     // current token channels preserve their fully-open baseline.
     : (bot) => initialAccessPolicyFor(channel === 'telegram' ? 'telegram' : 'discord', bot);
+  // Startup must retain the channel's migration/recovery seed for configured bots.
+  // Only a workspace first created after startup uses the onboarding default.
+  const newBotAccessPolicy = typeof definitions.newBotAccessPolicyForBot === 'function'
+    ? definitions.newBotAccessPolicyForBot
+    : seedAccessPolicy;
   const logger = typeof ctx.logger === 'function'
     ? ctx.logger(`dsh-im:${channel}`) : (ctx.logger ?? console);
   const agentPresetCatalog = () => listAgentPresetCatalog(ctx);
@@ -94,7 +99,7 @@ export async function createTokenProductionController(ctx, config, internals, de
   // repeat: ensure() only seeds the policy when the bot has none yet.
   const ensureWorkspace = (botId, botConfig) => workspaces.ensure(botId, {
     defaultAgentPreset: config.agentPreset,
-    initialAccessPolicy: seedAccessPolicy(botConfig),
+    initialAccessPolicy: newBotAccessPolicy(botConfig),
   });
   const stateStores = new Map();
   const statePath = (botId) => resolve(paths.bots, botId, 'state.json');
