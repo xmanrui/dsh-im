@@ -144,6 +144,157 @@ test('QQ maps msgElements quote snapshots and prefers voice ASR text', () => {
   });
 });
 
+test('QQ keeps quoted images as lazy reply sources the Harness can download', async () => {
+  const requested = [];
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  const inbound = qqInboundMessage(message({
+    refMsgIdx: 'quoted-image',
+    msgElements: [{
+      attachments: [{
+        content_type: 'image/jpeg',
+        filename: '8EC232ED.png',
+        size: 329959,
+        url: 'https://multimedia.nt.qq.com.cn/download?fileid=quoted&rkey=r1',
+      }],
+    }],
+  }), {
+    fetchImpl: async (target) => {
+      requested.push(String(target));
+      return new Response(png, { status: 200 });
+    },
+  });
+
+  // Quoted media never joins the message's own attachments: local command
+  // routing must keep seeing only what the user sent just now.
+  assert.deepEqual(inbound.images, []);
+  assert.deepEqual(inbound.files, []);
+
+  assert.equal(inbound.replyTo.images.length, 1);
+  const quotedImage = inbound.replyTo.images[0];
+  assert.equal(quotedImage.name, '8EC232ED.png');
+  assert.equal(quotedImage.mediaType, 'image/jpeg');
+  assert.equal(quotedImage.size, 329959);
+  assert.deepEqual(await quotedImage.load({ maxBytes: 1024 * 1024 }), png);
+  assert.match(requested[0], /multimedia\.nt\.qq\.com\.cn/);
+  // The model-facing quote block still shows the name, never the URL.
+  assert.deepEqual(inbound.replyTo.attachments, [{ kind: 'image', name: '8EC232ED.png' }]);
+});
+
+test('QQ keeps quoted files as lazy reply sources the Harness can stage', async () => {
+  const pdf = Buffer.from('%PDF-1.7 quoted attachment');
+  const inbound = qqInboundMessage(message({
+    refMsgIdx: 'quoted-file',
+    msgElements: [{
+      attachments: [{
+        content_type: 'application/pdf',
+        filename: '说明.pdf',
+        size: pdf.length,
+        url: 'https://multimedia.nt.qq.com.cn/download?fileid=quoted-pdf',
+      }],
+    }],
+  }), { fetchImpl: async () => new Response(pdf, { status: 200 }) });
+
+  assert.deepEqual(inbound.files, []);
+  assert.equal(inbound.replyTo.files.length, 1);
+  assert.equal(inbound.replyTo.files[0].name, '说明.pdf');
+  assert.equal(inbound.replyTo.files[0].mediaType, 'application/pdf');
+  assert.deepEqual(await inbound.replyTo.files[0].load({}), pdf);
+});
+
+test('QQ leaves quoted attachments without a download URL name-only', () => {
+  const inbound = qqInboundMessage(message({
+    refMsgIdx: 'quoted-expired',
+    msgElements: [{ attachments: [{ content_type: 'image/png', filename: 'expired.png', size: 10 }] }],
+  }));
+
+  assert.equal(inbound.replyTo.images, undefined);
+  assert.equal(inbound.replyTo.files, undefined);
+  assert.deepEqual(inbound.replyTo.attachments, [{ kind: 'image', name: 'expired.png' }]);
+});
+
+test('QQ keeps quoted audio and video out of the staged-file path', () => {
+  const inbound = qqInboundMessage(message({
+    refMsgIdx: 'quoted-voice',
+    msgElements: [{
+      attachments: [
+        {
+          content_type: 'audio/silk',
+          filename: 'voice.silk',
+          asr_refer_text: '引用语音的识别文字',
+          url: 'https://multimedia.nt.qq.com.cn/download?fileid=voice',
+        },
+        {
+          content_type: 'video/mp4',
+          filename: 'clip.mp4',
+          url: 'https://multimedia.nt.qq.com.cn/download?fileid=video',
+        },
+      ],
+    }],
+  }));
+
+  // Only the names reach the quote block; nothing is staged for the model.
+  assert.equal(inbound.replyTo.images, undefined);
+  assert.equal(inbound.replyTo.files, undefined);
+  assert.deepEqual(inbound.replyTo.content, '引用语音的识别文字');
+  assert.deepEqual(inbound.replyTo.attachments, [
+    { kind: 'audio', name: 'voice.silk' },
+    { kind: 'video', name: 'clip.mp4' },
+  ]);
+});
+
+test('QQ prefetches quoted files with the bridge signal so it stays cancellable', async () => {
+  const fixture = stateFixture([['c2c:owner-openid', 'session-quoted-file']]);
+  const controller = new AbortController();
+  const signals = [];
+  const pdf = Buffer.from('%PDF-1.7');
+  const bridge = new QqHarnessBridge({
+    bot: { sendText: async () => ({ id: 'quoted-file-answer' }) },
+    ownerUserOpenid: 'owner-openid',
+    harness: {
+      sessionExists: async () => true,
+      ask: async () => '已处理',
+    },
+    state: fixture.state,
+    signal: controller.signal,
+    fetchImpl: async (_target, init) => {
+      signals.push(init?.signal);
+      return new Response(pdf, { status: 200 });
+    },
+  });
+
+  await bridge.accept(message({
+    messageId: 'qq-quoted-file',
+    content: '总结一下这个文件',
+    refMsgIdx: 'quoted-file',
+    msgElements: [{
+      attachments: [{
+        content_type: 'application/pdf',
+        filename: '说明.pdf',
+        size: pdf.length,
+        url: 'https://multimedia.nt.qq.com.cn/download?fileid=quoted-file',
+      }],
+    }],
+  }));
+
+  assert.equal(signals.length, 1, 'the quoted file should be prefetched once at accept time');
+  assert.equal(signals[0], controller.signal, 'prefetch must forward the bridge AbortSignal');
+});
+
+test('QQ caps how many quoted attachments it exposes as sources', () => {
+  const attachments = Array.from({ length: 7 }, (_, index) => ({
+    content_type: 'image/png',
+    filename: `q-${index}.png`,
+    size: 5,
+    url: `https://multimedia.nt.qq.com.cn/download?fileid=q${index}`,
+  }));
+  const inbound = qqInboundMessage(message({
+    refMsgIdx: 'quoted-many',
+    msgElements: [{ attachments }],
+  }));
+
+  assert.equal(inbound.replyTo.images.length, 4);
+});
+
 test('QQ sends quote context to Harness but does not execute quoted commands', async () => {
   const fixture = stateFixture([['c2c:owner-openid', 'session-quote']]);
   let clears = 0;
