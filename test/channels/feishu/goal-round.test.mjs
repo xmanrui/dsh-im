@@ -131,6 +131,42 @@ async function fixture(t, {
 
 const syncedTarget = { channel: 'feishu', botId: 'bot-a', openId: 'ou_owner', targetId: 'owner' };
 
+test('a tool-jobs completion delivers its answer despite injected context snapshots', async t => {
+  const f = await fixture(t);
+  f.emit(start());
+  f.emit({ type: 'user/message', seq: 100, surfaceOp: 'append', data: {
+    source: { kind: 'plugin', plugin: 'tool-jobs', form: 'notice' },
+    content: [{ type: 'text', text: 'Background job completed' }],
+  } });
+  f.emit({ type: 'user/message', seq: 101, surfaceOp: 'append', data: {
+    source: { kind: 'plugin', plugin: '@deepseek-ai/dsh-system-prompt', form: 'snapshot' },
+    content: [],
+  } });
+  f.emit(answer('后台任务结果：42'));
+  f.emit(end());
+  await f.drain();
+  assert.match([...f.visible.values()].join('\n'), /后台任务结果：42/);
+  assert.doesNotMatch([...f.visible.values()].join('\n'), /目标自动续跑/);
+  const delivered = f.replies.length;
+  f.emit(end());
+  await f.drain();
+  assert.equal(f.replies.length, delivered, 'replayed completion must not duplicate the answer');
+});
+
+test('a tool-jobs completion does not deliver into a rebound conversation', async t => {
+  const f = await fixture(t);
+  f.emit(start());
+  f.emit({ type: 'user/message', seq: 100, data: {
+    source: { kind: 'plugin', plugin: 'tool-jobs', form: 'notice' },
+  } });
+  await f.drain();
+  f.bind(TOPIC, OTHER_SESSION);
+  f.emit(answer('old session background result'));
+  f.emit(end());
+  await f.drain();
+  assert.doesNotMatch([...f.visible.values()].join('\n'), /old session background result/);
+});
+
 test('a goal round opened outside the IM shows its progress and result in the bound conversation', async t => {
   const f = await fixture(t);
 

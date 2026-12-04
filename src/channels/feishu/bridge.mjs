@@ -4579,7 +4579,12 @@ export class FeishuHarnessBridge {
     }
     if (type === 'user/message') {
       const source = event.data?.source;
-      if (source?.kind !== 'goal') {
+      const backgroundNotice = source?.kind === 'plugin'
+        && source.plugin === 'tool-jobs' && source.form === 'notice';
+      if (source?.kind !== 'goal' && !backgroundNotice) {
+        // Context snapshots injected alongside a completion notice do not
+        // transfer ownership back to a human ask.
+        if (source?.kind !== 'user') return;
         // A human turn took the conversation back: that turn's ask owns this
         // conversation's card, so hand the open rounds over without sealing.
         this.#releaseGoalRounds(sessionId);
@@ -4587,7 +4592,7 @@ export class FeishuHarnessBridge {
       }
       const turn = this.#goalRoundTurn(sessionId, event);
       if (!Number.isSafeInteger(turn) || this.#goalRoundsFor(sessionId, turn).length > 0) return;
-      await this.#openGoalRounds(sessionId, turn, source.round);
+      await this.#openGoalRounds(sessionId, turn, source.round, { announce: !backgroundNotice });
       return;
     }
     if (type !== 'tool/call' && type !== 'assistant/message' && type !== 'turn/end') return;
@@ -4683,7 +4688,7 @@ export class FeishuHarnessBridge {
     return rounds;
   }
 
-  async #openGoalRounds(sessionId, turn, roundNumber) {
+  async #openGoalRounds(sessionId, turn, roundNumber, { announce = true } = {}) {
     const syncedOpenIds = await this.#sessionSyncOpenIds(sessionId);
     for (const [key, route] of this.#conversationRoutes) {
       // Only this session's own conversations take part. A key bound to some
@@ -4726,8 +4731,10 @@ export class FeishuHarnessBridge {
         lastSeq: -1,
         finished: false,
       });
-      await this.#appendStepCardUpdate(key, route.chatId, route.replyToMessageId,
-        { kind: 'message', text: goalRoundLabel(roundNumber) }, { billable: false });
+      if (announce) {
+        await this.#appendStepCardUpdate(key, route.chatId, route.replyToMessageId,
+          { kind: 'message', text: goalRoundLabel(roundNumber) }, { billable: false });
+      }
     }
   }
 
