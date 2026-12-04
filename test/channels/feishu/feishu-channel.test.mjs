@@ -1138,3 +1138,52 @@ test('recallMessage deletes through the message delete API and swallows failures
   await channel.recallMessage('om_gone');
   assert.equal(calls.recalls.length, 1);
 });
+
+for (const [stage, install] of [
+  ['card.create', client => { client.cardkit.v1.card.create = () => new Promise(() => {}); }],
+  ['card message send', client => { client.im.v1.message.create = () => new Promise(() => {}); }],
+  ['cardElement.content', client => { client.cardkit.v1.cardElement.content = () => new Promise(() => {}); }],
+  ['card.settings', client => { client.cardkit.v1.card.settings = () => new Promise(() => {}); }],
+]) {
+  test(`silent ${stage} is bounded so the caller can fall back`, { timeout: 2_000 }, async () => {
+    const { client } = fakeClient();
+    install(client);
+    const channel = new VerifiedFeishuChannel({ client, cardOperationTimeoutMs: 20 });
+    await assert.rejects(channel.stream('test-chat', {
+      markdown: controller => controller.setContent('final answer'),
+    }), error => error.code === 'provider-timeout' && error.message.includes(stage));
+  });
+}
+
+test('a timed-out progress write does not block subsequent final content', { timeout: 2_000 }, async () => {
+  const { client, calls } = fakeClient();
+  const write = client.cardkit.v1.cardElement.content;
+  let first = true;
+  let lateResponse;
+  client.cardkit.v1.cardElement.content = request => {
+    if (!first) return write(request);
+    first = false;
+    return new Promise(resolve => { lateResponse = resolve; });
+  };
+  const channel = new VerifiedFeishuChannel({ client, cardOperationTimeoutMs: 20 });
+  await channel.stream('test-chat', { markdown: async controller => {
+    // Harness ignores a failed progress callback, then continues reading results.
+    await assert.rejects(controller.setContent('progress'), { code: 'provider-timeout' });
+    await controller.setContent('final answer');
+  }});
+  lateResponse({ code: 0 });
+  await Promise.resolve();
+  assert.equal(calls.updates.at(-1).data.content, 'final answer');
+  assert.equal(calls.updates.at(-1).data.sequence, 2);
+  assert.equal(calls.settings.length, 1);
+});
+
+test('a silent card recall cannot block fallback after a final write failure', { timeout: 2_000 }, async () => {
+  const failure = new Error('final write rejected');
+  const { client } = fakeClient({ updateContent: async () => { throw failure; } });
+  client.im.v1.message.delete = () => new Promise(() => {});
+  const channel = new VerifiedFeishuChannel({ client, cardOperationTimeoutMs: 20 });
+  await assert.rejects(channel.stream('test-chat', {
+    markdown: controller => controller.setContent('final answer'),
+  }), error => error === failure);
+});

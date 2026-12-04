@@ -8,6 +8,7 @@ const STREAM_ELEMENT_ID = 'stream_md';
 const DEFAULT_INITIAL_TEXT = '已连接 DeepSeek Harness，正在思考…';
 const MAX_STREAM_CHARS = 28000;
 const MAX_FILE_OPERATION_TIMEOUT_MS = 120_000;
+const CARD_OPERATION_TIMEOUT_MS = 15_000;
 const COT_API = '/open-apis/im/v1/message_cot';
 
 const FILE_DELIVERY_ERRORS = new Map([
@@ -68,7 +69,7 @@ function fileDeliveryError(stage, cause, providerCode, { uncertain = false } = {
   return error;
 }
 
-function boundedFileTimeout(value, name) {
+function boundedOperationTimeout(value, name) {
   if (!Number.isInteger(value) || value < 1 || value > MAX_FILE_OPERATION_TIMEOUT_MS) {
     throw new TypeError(`${name} must be an integer between 1 and ${MAX_FILE_OPERATION_TIMEOUT_MS}`);
   }
@@ -193,19 +194,22 @@ function streamingCard(initialText) {
 export class VerifiedFeishuChannel {
   #client;
   #initialText;
+  #cardOperationTimeoutMs;
   #fileUploadTimeoutMs;
   #fileMessageTimeoutMs;
 
   constructor({
     client,
     initialText,
+    cardOperationTimeoutMs = CARD_OPERATION_TIMEOUT_MS,
     fileUploadTimeoutMs = MAX_FILE_OPERATION_TIMEOUT_MS,
     fileMessageTimeoutMs = MAX_FILE_OPERATION_TIMEOUT_MS,
   }) {
     this.#client = client;
+    this.#cardOperationTimeoutMs = boundedOperationTimeout(cardOperationTimeoutMs, 'cardOperationTimeoutMs');
     this.#initialText = String(initialText ?? t(DEFAULT_INITIAL_TEXT)) || '…';
-    this.#fileUploadTimeoutMs = boundedFileTimeout(fileUploadTimeoutMs, 'fileUploadTimeoutMs');
-    this.#fileMessageTimeoutMs = boundedFileTimeout(fileMessageTimeoutMs, 'fileMessageTimeoutMs');
+    this.#fileUploadTimeoutMs = boundedOperationTimeout(fileUploadTimeoutMs, 'fileUploadTimeoutMs');
+    this.#fileMessageTimeoutMs = boundedOperationTimeout(fileMessageTimeoutMs, 'fileMessageTimeoutMs');
   }
 
   async stream(chatId, input, options = {}) {
@@ -542,14 +546,19 @@ export class VerifiedFeishuChannel {
     });
   }
 
+  #cardOperation(operation, stage) {
+    // Bound SDK waits so a silent request cannot block progress or text fallback.
+    return waitForFeishuOperation(operation, { timeoutMs: this.#cardOperationTimeoutMs, stage });
+  }
+
   async #createStreamCard(chatId, options = {}) {
     const content = streamPreview(this.#initialText);
-    const response = assertApiSuccess('Feishu card.create', await this.#client.cardkit.v1.card.create({
+    const response = assertApiSuccess('Feishu card.create', await this.#cardOperation(() => this.#client.cardkit.v1.card.create({
       data: {
         type: 'card_json',
         data: JSON.stringify(streamingCard(content)),
       },
-    }));
+    }), 'card.create'));
     const cardId = response?.data?.card_id;
     if (!cardId) throw new Error('Feishu card.create returned no card_id');
     const messageId = await this.#sendCard(chatId, cardId, options);
@@ -558,20 +567,20 @@ export class VerifiedFeishuChannel {
 
   async #updateStreamCard(card, content) {
     if (content === card.content) return;
-    const response = await this.#client.cardkit.v1.cardElement.content({
+    const response = await this.#cardOperation(() => this.#client.cardkit.v1.cardElement.content({
       path: { card_id: card.cardId, element_id: STREAM_ELEMENT_ID },
       data: {
         content,
         sequence: ++card.sequence,
         uuid: `content_${card.cardId}_${card.sequence}`,
       },
-    });
+    }), 'cardElement.content');
     assertApiSuccess('Feishu cardElement.content', response);
     card.content = content;
   }
 
   async #finishStreamCard(card) {
-    const response = await this.#client.cardkit.v1.card.settings({
+    const response = await this.#cardOperation(() => this.#client.cardkit.v1.card.settings({
       path: { card_id: card.cardId },
       data: {
         settings: JSON.stringify({
@@ -583,7 +592,7 @@ export class VerifiedFeishuChannel {
         sequence: ++card.sequence,
         uuid: `settings_${card.cardId}_${card.sequence}`,
       },
-    });
+    }), 'card.settings');
     assertApiSuccess('Feishu card.settings', response);
   }
 
@@ -591,8 +600,8 @@ export class VerifiedFeishuChannel {
     const replyTo = options.replyTo;
     const replyInThread = options.replyInThread === true;
     const content = JSON.stringify({ type: 'card', data: { card_id: cardId } });
-    const response = replyTo
-      ? await this.#client.im.v1.message.reply({
+    const response = await this.#cardOperation(() => replyTo
+      ? this.#client.im.v1.message.reply({
         path: { message_id: replyTo },
         data: {
           msg_type: 'interactive',
@@ -600,10 +609,10 @@ export class VerifiedFeishuChannel {
           ...(replyInThread ? { reply_in_thread: true } : {}),
         },
       })
-      : await this.#client.im.v1.message.create({
+      : this.#client.im.v1.message.create({
         params: { receive_id_type: 'chat_id' },
         data: { receive_id: chatId, msg_type: 'interactive', content },
-      });
+      }), 'card message send');
     assertApiSuccess('Feishu message send', response);
     const messageId = response?.data?.message_id;
     if (!messageId) throw new Error('Feishu message send returned no message_id');
@@ -618,9 +627,9 @@ export class VerifiedFeishuChannel {
 
   async #recall(messageId, label = 'streaming card') {
     try {
-      const response = await this.#client.im.v1.message.delete({
+      const response = await this.#cardOperation(() => this.#client.im.v1.message.delete({
         path: { message_id: messageId },
-      });
+      }), 'card message delete');
       assertApiSuccess('Feishu message delete', response);
       return true;
     } catch (error) {

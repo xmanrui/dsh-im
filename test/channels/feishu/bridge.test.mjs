@@ -13813,3 +13813,55 @@ test('step push answer-only mode skips the process card entirely', async () => {
   assert.deepEqual(sent, ['ANSWER_CARD_MARKER']);
 });
 
+
+test('a silent CardKit finalization falls back to text without resubmitting the task', { timeout: 3_000 }, async () => {
+  const sent = [];
+  const seen = new Set();
+  let askCount = 0;
+  const client = {
+    cardkit: { v1: {
+      card: {
+        create: async () => ({ code: 0, data: { card_id: 'timeout-card' } }),
+        settings: () => new Promise(() => {}),
+      },
+      cardElement: { content: async () => ({ code: 0 }) },
+    } },
+    im: { v1: { message: {
+      reply: async request => {
+        if (request.data.msg_type === 'post') {
+          const post = JSON.parse(request.data.content);
+          sent.push(post.zh_cn.content.flat().map(part => part.text ?? '').join(''));
+        }
+        return { code: 0, data: { message_id: 'timeout-message' } };
+      },
+      delete: () => new Promise(() => {}),
+      create: async request => {
+        sent.push(JSON.parse(request.data.content).text);
+        return { code: 0 };
+      },
+    } } },
+  };
+  const channel = new VerifiedFeishuChannel({ client, cardOperationTimeoutMs: 20 });
+  channel.addReaction = async () => 'test-reaction';
+  channel.removeReaction = async () => undefined;
+  const status = { messagesReceived: 0, messagesReplied: 0, messagesRejected: 0 };
+  const bridge = new FeishuHarnessBridge({
+    client, channel, status,
+    harness: {
+      sessionExists: async () => true,
+      ask: async () => { askCount++; return 'completed task result'; },
+    },
+    state: {
+      hasSeen: id => seen.has(id),
+      markSeen: async id => seen.add(id),
+      sessionFor: () => 'session-existing',
+    },
+    allowedSenderOpenIds: new Set(['ou_user']),
+  });
+  bridge.accept(event('om_card_timeout', 'task'));
+  await bridge.waitForIdle();
+  assert.equal(askCount, 1);
+  assert.deepEqual(sent, ['completed task result']);
+  assert.equal(status.messagesReplied, 1);
+  assert.equal(status.streamFallbacks, 1);
+});
