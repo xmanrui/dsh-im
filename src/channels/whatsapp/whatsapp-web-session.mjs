@@ -8,6 +8,7 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 
 import { t } from '../shared/i18n.mjs';
+import { resolveWhatsappWebVersion } from './whatsapp-web-version.mjs';
 
 const SILENT_LOGGER = Object.freeze({
   level: 'silent',
@@ -72,6 +73,7 @@ export async function createWhatsappWebSession({
   logger = console,
   makeSocket = makeWASocket,
   loadAuthState = useMultiFileAuthState,
+  resolveVersion = resolveWhatsappWebVersion,
 } = {}) {
   if (!authDir || typeof onQr !== 'function') {
     throw new TypeError('WhatsApp Web session requires an auth directory and QR callback');
@@ -84,6 +86,13 @@ export async function createWhatsappWebSession({
     await originalKeySet(data);
     await hardenAuthDirectory(authDir);
   };
+
+  const versionController = new AbortController();
+  const versionSignal = signal
+    ? AbortSignal.any([signal, versionController.signal]) : versionController.signal;
+  let version = await resolveVersion({ signal: versionSignal, logger });
+  versionSignal.throwIfAborted();
+  let versionRetried = false;
 
   let closed = false;
   let readySettled = false;
@@ -106,6 +115,7 @@ export async function createWhatsappWebSession({
   const close = async () => {
     if (closed) return;
     closed = true;
+    versionController.abort();
     socketGeneration += 1;
     settleFailure(abortError());
     await restartTask?.catch(() => undefined);
@@ -115,6 +125,7 @@ export async function createWhatsappWebSession({
   const logout = async () => {
     if (closed) return;
     closed = true;
+    versionController.abort();
     socketGeneration += 1;
     settleFailure(abortError());
     await restartTask?.catch(() => undefined);
@@ -127,6 +138,7 @@ export async function createWhatsappWebSession({
     let connectionOpen = false;
     const nextSocket = makeSocket({
       auth: state,
+      version,
       browser: Browsers.macOS('DeepSeek Harness'),
       logger: SILENT_LOGGER,
       markOnlineOnConnect: false,
@@ -164,12 +176,24 @@ export async function createWhatsappWebSession({
         resolveWhenLinked();
       }
       if (update.connection === 'close') {
+        connectionOpen = false;
         const status = disconnectStatus(update.lastDisconnect?.error);
-        if (status === DisconnectReason.restartRequired) {
+        // Once ready, the runtime's message client holds this socket. Let the
+        // runtime handle disconnects rather than silently swapping it underneath.
+        const retryVersion = status === 405 && !versionRetried && !readySettled;
+        if (!readySettled && (status === DisconnectReason.restartRequired || retryVersion)) {
+          if (retryVersion) versionRetried = true;
+          const restartGeneration = ++socketGeneration;
           restartTask ??= saveQueue.then(async () => {
-            if (closed || generation !== socketGeneration) return;
+            if (closed || restartGeneration !== socketGeneration) return;
             await nextSocket.end(undefined).catch(() => undefined);
-            if (closed || generation !== socketGeneration) return;
+            if (retryVersion) {
+              logger.warn?.('[dsh-im:whatsapp] Connection rejected (405); refreshing Web version once');
+              version = await resolveVersion({
+                live: true, signal: versionSignal, fallbackVersion: version, logger,
+              });
+            }
+            if (closed || restartGeneration !== socketGeneration) return;
             startSocket();
           }).catch((error) => settleFailure(error)).finally(() => {
             restartTask = null;
@@ -179,7 +203,13 @@ export async function createWhatsappWebSession({
         const loggedOut = status === DisconnectReason.loggedOut;
         const error = Object.assign(new Error(loggedOut
           ? 'WhatsApp linked device was removed from the phone'
-          : 'WhatsApp Web connection closed'), { code: loggedOut ? 'logged-out' : 'connection-closed' });
+          : status === 405
+            ? 'WhatsApp rejected the Web client version (405); reconnect to refresh the version'
+            : 'WhatsApp Web connection closed'), {
+          code: loggedOut ? 'logged-out' : status === 405 ? 'version-rejected' : 'connection-closed',
+          statusCode: status,
+          cause: update.lastDisconnect?.error,
+        });
         if (!readySettled) settleFailure(error);
         else onDisconnect?.({ error, loggedOut });
       }

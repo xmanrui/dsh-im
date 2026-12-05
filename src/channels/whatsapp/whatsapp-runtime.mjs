@@ -5,6 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   areJidsSameUser,
   downloadMediaMessage,
+  isRealMessage,
   jidDecode,
   jidNormalizedUser,
   normalizeMessageContent,
@@ -320,6 +321,9 @@ export function normalizeWhatsappMessage(message, accountJid, {
   const messageId = typeof message?.key?.id === 'string' ? message.key.id : '';
   if (!remoteJid || !messageId || remoteJid === 'status@broadcast'
     || remoteJid.endsWith('@newsletter')) return null;
+  // Sync notifications, reactions, protocol updates and empty stubs are not new
+  // user inputs. In self-chat they also have fromMe=true, just like human text.
+  if (!isRealMessage(message)) return null;
   const group = remoteJid.endsWith('@g.us');
   const fromMe = message.key.fromMe === true;
   const matchesAccount = whatsappAccountMatcher(accountJid, accountAliases);
