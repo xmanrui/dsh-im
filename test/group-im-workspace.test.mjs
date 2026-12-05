@@ -82,6 +82,7 @@ test('group lookup resolves a symlinked alias to the group it already owns', asy
   // The Harness stores `realpath` results. A request that reaches the directory
   // through a symlink must still find that group instead of registering a
   // second one for the same physical directory.
+  await mkdir(workspace, { recursive: true });
   const alias = join(root, 'im-alias');
   if (!await symlinkOrSkip(t, workspace, alias, 'dir')) return;
   const calls = [];
