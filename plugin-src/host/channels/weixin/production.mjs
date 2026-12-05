@@ -23,6 +23,7 @@ import {
 import { prepareBotWorkspace } from '../../../../src/channels/shared/default-workspace.mjs';
 import { listAgentPresetCatalog } from '../../../../src/channels/shared/agent-preset.mjs';
 import { listModelCatalog } from '../../../../src/channels/shared/model-setting.mjs';
+import { WORKSPACE_SESSION_STALE } from '../../../../src/channels/shared/workspace-session.mjs';
 import { createDeliveryAdapter } from '../../delivery-adapter.mjs';
 import { createAnnouncedStateStore, createBindingAnnouncer } from '../shared/binding-events.mjs';
 import { createConnectionSupervisor } from './connection-supervisor.mjs';
@@ -72,6 +73,16 @@ function diagnosticWorkspaces(store) {
           }, failure) : result;
         } catch (error) { return failure(error); }
       };
+    },
+  });
+}
+
+function overrideMethod(target, method, implementation) {
+  return new Proxy(target, {
+    get(target, property) {
+      if (property === method) return implementation;
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
     },
   });
 }
@@ -225,8 +236,76 @@ export async function createProductionController(ctx, config = {}, internals = {
     agentPresetCatalog,
     modelCatalog,
   });
+  const currentBindingState = async (botId, signal) => {
+    const incarnation = workspaces.incarnationFor(botId);
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      if (!configStore.get(botId) || !workspaces.has(botId)
+        || workspaces.incarnationFor(botId) !== incarnation) {
+        throw weixinStageError('workspace-bot-not-found');
+      }
+    };
+    assertCurrent();
+    const state = await stateFor(botId);
+    assertCurrent();
+    return { state, assertCurrent };
+  };
   const controller = new Proxy(workspaceController, {
     get(target, property) {
+      if (property === 'getSessionBinding') return async (botId, { signal } = {}) => {
+        const { state } = await currentBindingState(botId, signal);
+        return { botId, sessions: state.snapshot().sessions };
+      };
+      if (property === 'setSessionBinding') return async (botId, { conversationKey, sessionId, signal } = {}) => {
+        const { state, assertCurrent } = await currentBindingState(botId, signal);
+        if (conversationKey !== `p2p:${configStore.get(botId)?.ownerUserId}`) {
+          throw weixinStageError('session-binding-owner-required');
+        }
+        const previous = state.sessionFor(conversationKey);
+        const assertUnchanged = () => {
+          assertCurrent();
+          if (state.sessionFor(conversationKey) !== previous) {
+            throw weixinStageError('session-binding-changed');
+          }
+        };
+        // The scope uses adoption before writing. Reject archived Sessions at
+        // that boundary, rather than reporting an error after the write.
+        const checkedHarness = overrideMethod(harness, 'adoptWorkspaceSession', async (id) => {
+          const adopted = await harness.adoptWorkspaceSession(id, { signal });
+          assertUnchanged();
+          if (adopted?.archived === true) throw weixinStageError('session-archived');
+          return adopted;
+        });
+        const checkedState = overrideMethod(state, 'setSession', (key, id) => {
+          assertUnchanged();
+          if (workspaces.dsBotBindingFor(botId, key)) throw weixinStageError('ds-bot-bound');
+          return state.setSession(key, id);
+        });
+        const scope = createBotWorkspaceScope(checkedHarness, {
+          dsBot: config.deliveryService?.dsBot,
+          botId, workspaces, state: checkedState, agentPresetCatalog,
+        });
+        let bound;
+        try {
+          // Passing the effective workspace makes this an exact-chat bind.
+          // Explicit cross-workspace /session is a separate bot-wide action.
+          const expectedWorkspace = await scope.harness.resolveConversationWorkspace(conversationKey, { signal });
+          assertUnchanged();
+          bound = await scope.harness.bindWorkspaceSession(conversationKey, sessionId, {
+            navigation: true, expectedWorkspace,
+          });
+        } catch (error) {
+          if (error?.code === WORKSPACE_SESSION_STALE) {
+            throw weixinStageError('session-binding-changed', error);
+          }
+          throw error;
+        }
+        assertCurrent();
+        if (state.sessionFor(conversationKey) !== sessionId || bound?.sessionId !== sessionId) {
+          throw weixinStageError('session-binding-changed');
+        }
+        return { botId, conversationKey, sessionId: bound.sessionId, workspace: bound.workspace };
+      };
       if (property === 'deleteBot') return async (...args) => {
         const existed = Boolean(configStore.get(args[0]));
         try { return await target.deleteBot(...args); }

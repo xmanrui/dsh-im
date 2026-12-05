@@ -24,6 +24,9 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Added / 新增
 
+- 微信新增 `bot.session-binding.get` 和 `bot.session-binding.set` 管理 RPC，用于读取和切换私聊的 Session 绑定。写入复用现有会话绑定流程，仅限当前微信账号所有者的单聊及其当前工作区；归档会话、过期绑定和已绑定 DS Bot 的对话不能用此接口切换。
+  Weixin adds management RPCs `bot.session-binding.get` and `bot.session-binding.set` to read and switch private-chat Session bindings. Writes reuse the existing binding flow and are limited to the account owner’s private chat and its current workspace; archived Sessions, stale bindings, and DS Bot-managed conversations cannot be switched through this endpoint. ([#561](https://github.com/xmanrui/dsh-im/pull/561))
+
 - 新增构建期渠道选择：`DSH_IM_CHANNELS`（逗号分隔）或 `--channels=` 只把指定渠道打进 Host／Client 产物，其余渠道在构建期替换为空模块、不进入渠道列表与设置页；`npm run build:lite` 等价于只保留飞书。未设置时行为与体积不变。实测 `--channels=feishu`：Host 10.15 MB → 4.32 MB，Client 1.89 MB → 1.48 MB。
   Added build-time channel selection: `DSH_IM_CHANNELS` (comma separated) or `--channels=` bundles only the named channels, replacing the rest with empty modules so they disappear from the channel list and the settings page; `npm run build:lite` keeps Feishu only. Unset keeps today's behavior and size. Measured with `--channels=feishu`: Host 10.15 MB → 4.32 MB, Client 1.89 MB → 1.48 MB.
 

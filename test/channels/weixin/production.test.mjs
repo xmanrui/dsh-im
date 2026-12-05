@@ -8,9 +8,11 @@ import test from 'node:test';
 import { EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 
 import { createProductionController } from '../../../plugin-src/host/channels/weixin/production.mjs';
-import { createWeixinRpcHandler } from '../../../plugin-src/host/channels/weixin/rpc.mjs';
+import { createWeixinRpcHandler, installWeixinRpc, WEIXIN_ENDPOINTS } from '../../../plugin-src/host/channels/weixin/rpc.mjs';
 import { deriveWeixinBotIdentity, WeixinConfigStore } from '../../../src/channels/weixin/config-store.mjs';
 import { WeixinStateStore } from '../../../src/channels/weixin/state-store.mjs';
+import { WeixinHarnessBridge } from '../../../src/channels/weixin/weixin-bridge.mjs';
+import { managementFetch } from '../../fixtures/management-rpc.mjs';
 
 test('production CDN uploads isolate the global dispatcher, honour proxy bypass, and release their pool', async t => {
   for (const scenario of [
@@ -265,4 +267,145 @@ test('production preserves workspace/session isolation and reports a committed c
   assert.equal((await new WeixinConfigStore(configPath).load()).get(bots[0].botId), null);
   assert.equal(await readFile(join(dataDir, 'accounts', bots[1].botId, 'state.json'), 'utf8'), secondStateBefore);
   assert.doesNotMatch(JSON.stringify([removed, failedSave, logs]), /test-login|test-owner|second-session/);
+});
+
+test('production management rebinding stays in one Weixin conversation and routes the next inbound message', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'dsh-weixin-session-binding-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const workspace = join(dataDir, 'workspace');
+  const otherWorkspace = join(dataDir, 'other-workspace');
+  await Promise.all([mkdir(workspace), mkdir(otherWorkspace)]);
+  const key = 'p2p:test-owner@im.wechat';
+  const secondKey = 'p2p:test-member@im.wechat';
+  const accountId = 'test-weixin-account';
+  const bot = {
+    ...deriveWeixinBotIdentity(accountId), accountId,
+    ownerUserId: 'test-owner@im.wechat', baseUrl: 'https://ilinkai.weixin.qq.com/',
+  };
+  const { botId } = bot;
+  const configs = await new WeixinConfigStore(join(dataDir, 'config.json')).load();
+  await configs.save(bot);
+  const statePath = id => join(dataDir, 'accounts', id, 'state.json');
+  const original = await new WeixinStateStore(statePath(botId)).load();
+  await original.setSession(key, 'session-old');
+  await original.setSession(secondKey, 'session-second-chat');
+  const orphanId = deriveWeixinBotIdentity('removed-test-account').botId;
+  const orphan = await new WeixinStateStore(statePath(orphanId)).load();
+  await orphan.setSession(key, 'session-orphan');
+
+  const states = new Map();
+  const asked = [];
+  const sent = [];
+  const adopted = [];
+  const events = [];
+  let runtime;
+  let rpc;
+  let afterAdopting;
+  class StateStore extends WeixinStateStore {
+    constructor(path) { super(path); states.set(path, this); }
+  }
+  class Harness {
+    async ensureRunning() {}
+    stopManagedProcess() {}
+    async rpc(method) {
+      assert.equal(method, 'workspace.list');
+      return { items: [
+        { path: workspace, sessionIds: ['session-old', 'session-next', 'session-archived', 'session-racing'] },
+        { path: otherWorkspace, sessionIds: ['session-other-workspace'] },
+      ] };
+    }
+    async adoptWorkspaceSession(sessionId) {
+      adopted.push(sessionId);
+      await afterAdopting?.();
+      return { sessionId, workspace: sessionId === 'session-other-workspace' ? otherWorkspace : workspace,
+        archived: sessionId === 'session-archived' };
+    }
+    async sessionExists(sessionId) {
+      assert.equal(sessionId, 'session-next');
+      return true;
+    }
+    async ask(sessionId, prompt) {
+      asked.push({ sessionId, prompt });
+      return 'rebound reply';
+    }
+  }
+  class Runtime {
+    status = { ready: true, weixinConnectionState: 'connected' };
+    constructor({ config, ...options }) {
+      this.bridge = new WeixinHarnessBridge({
+        ...options, baseUrl: config.baseUrl, ownerUserId: config.ownerUserId,
+      });
+      runtime = this;
+    }
+    async start() {}
+    async stop() {}
+  }
+  const logger = { error() {}, warn() {}, info() {}, debug() {} };
+  const ctx = {
+    credentials: { resolve: async () => ({ value: 'test-login' }), async set() {}, async unset() {} },
+    typertGateway: { invoke() {}, stream() {} },
+    connection: { fetch: managementFetch((_channel, handler) => { rpc = handler; }) },
+    emit: (name, event) => events.push([name, event.conversationKey, event.sessionId]),
+    logger,
+  };
+  const production = await createProductionController(ctx, { dataDir, workspace }, {
+    StateStore, Runtime, HarnessClient: Harness,
+    api: {
+      async sendText({ text }) { sent.push(text); return { messageId: 'reply-fixture' }; },
+      beginLogin() {}, pollLogin() {},
+    },
+    createConnectionSupervisor: () => ({
+      ready: Promise.resolve(), start() { return this; }, async close() {},
+    }),
+  });
+  t.after(() => production.close());
+  await production.controller.initialize();
+  assert.ok(runtime);
+  installWeixinRpc(ctx, production.controller, { logger }, 'loopback');
+  const get = (conversationKey = key, id = botId) =>
+    rpc(WEIXIN_ENDPOINTS.getSessionBinding, { botId: id, conversationKey });
+  const set = (sessionId, headers, conversationKey = key) => rpc(WEIXIN_ENDPOINTS.setSessionBinding,
+    { botId, conversationKey, sessionId }, undefined, headers);
+  const before = await get();
+  assert.equal(before.value.sessionId, 'session-old');
+  const oldFile = await readFile(statePath(botId), 'utf8');
+  await assert.rejects(set('session-next', { host: '127.0.0.1:3080', origin: 'https://other.example' }), /HTTP 403/);
+  await assert.rejects(set('session-next', { host: '192.0.2.2:3080' }), /HTTP 403/);
+  assert.equal((await set('session-next', undefined, secondKey)).error.code, 'session-binding-owner-required');
+  assert.deepEqual(adopted, []);
+  assert.equal((await get(key, orphanId)).error.code, 'workspace-bot-not-found');
+  assert.equal(states.has(statePath(orphanId)), false, 'orphaned state must not be opened');
+
+  assert.equal((await set('session-archived')).error.code, 'session-archived');
+  assert.equal((await set('session-other-workspace')).error.code, 'session-binding-changed');
+  assert.equal((await get()).value.sessionId, 'session-old');
+  assert.equal((await get(secondKey)).value.sessionId, 'session-second-chat');
+  assert.equal(await readFile(statePath(botId), 'utf8'), oldFile);
+  assert.deepEqual(events, []);
+
+  const liveState = states.get(statePath(botId));
+  afterAdopting = () => liveState.setSession(key, 'session-racing');
+  assert.equal((await set('session-next')).error.code, 'session-binding-changed');
+  assert.equal((await get()).value.sessionId, 'session-racing');
+  afterAdopting = undefined;
+  events.length = 0;
+
+  assert.deepEqual(await set('session-next'), { ok: true, value: {
+    botId, conversationKey: key, sessionId: 'session-next', workspace,
+  } });
+  assert.equal((await get(secondKey)).value.sessionId, 'session-second-chat');
+  const reloaded = await new WeixinStateStore(statePath(botId)).load();
+  assert.equal(reloaded.sessionFor(key), 'session-next');
+  assert.equal(reloaded.sessionFor(secondKey), 'session-second-chat');
+  assert.deepEqual(events, [
+    ['dsh-im/session-unbind', key, 'session-racing'],
+    ['dsh-im/session-pre-bind', key, 'session-next'],
+  ]);
+
+  await runtime.bridge.accept({
+    message_id: 'next-inbound', message_type: 1, from_user_id: bot.ownerUserId,
+    context_token: 'context-next-inbound', item_list: [{ type: 1, text_item: { text: 'next prompt' } }],
+  });
+  assert.deepEqual(asked, [{ sessionId: 'session-next', prompt: 'next prompt' }]);
+  assert.deepEqual(sent, ['rebound reply']);
 });
