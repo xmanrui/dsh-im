@@ -134,15 +134,24 @@ async function qrDataUrl(value) {
   });
 }
 
-async function withEncodedQr(value, encodeQr) {
+async function withEncodedQr(value, encodeQr, exposeTarget = false) {
   if (!value || typeof value.verificationUrl !== 'string') return sanitizePublic(value);
-  return sanitizePublic({ ...value, qrCodeDataUrl: await encodeQr(value.verificationUrl) });
+  const safe = sanitizePublic({ ...value, qrCodeDataUrl: await encodeQr(value.verificationUrl) });
+  const target = value.verificationUrl;
+  if (exposeTarget && ['pending', 'refreshing'].includes(value.status) && target.length <= 4096 && !/[\s\x00-\x1f\x7f]/u.test(target)) {
+    try {
+      const url = new URL(target);
+      if (url.protocol === 'https:' && url.hostname && !url.username && !url.password)
+        safe.verificationUrl = target;
+    } catch {}
+  }
+  return safe;
 }
 
-async function publicStatus(status, encodeQr) {
-  const value = structuredClone(status);
-  if (value?.provisioning) value.provisioning = await withEncodedQr(value.provisioning, encodeQr);
-  return sanitizePublic(value);
+async function publicStatus(status, encodeQr, exposeTarget = false) {
+  const value = sanitizePublic(status);
+  if (status?.provisioning) value.provisioning = await withEncodedQr(status.provisioning, encodeQr, exposeTarget);
+  return value;
 }
 
 export function createQqRpcHandler(controller, { encodeQr = qrDataUrl } = {}) {
@@ -170,12 +179,12 @@ export function createQqRpcHandler(controller, { encodeQr = qrDataUrl } = {}) {
     if (invalid) return { ok: false, error: { code: 'bad-request', message: invalid } };
     try {
       let value;
-      if (endpoint === QQ_ENDPOINTS.status) value = await publicStatus(await controller.status(), cachedEncode);
-      else if (endpoint === QQ_ENDPOINTS.beginProvisioning) value = await withEncodedQr(await controller.startProvisioning(), cachedEncode);
+      if (endpoint === QQ_ENDPOINTS.status) value = await publicStatus(await controller.status(), cachedEncode, true);
+      else if (endpoint === QQ_ENDPOINTS.beginProvisioning) value = await withEncodedQr(await controller.startProvisioning(), cachedEncode, true);
       else if (endpoint === QQ_ENDPOINTS.pollProvisioning) {
         const current = await controller.registrationStatus(payload.attemptId);
         if (!current) return { ok: false, error: { code: 'bad-request', message: 'The provisioning attempt no longer exists.' } };
-        value = await withEncodedQr(current, cachedEncode);
+        value = await withEncodedQr(current, cachedEncode, true);
       } else if (endpoint === QQ_ENDPOINTS.cancelProvisioning) {
         value = sanitizePublic(await controller.cancelProvisioning(payload.attemptId));
       } else if (endpoint === QQ_ENDPOINTS.bindCredentials) {
