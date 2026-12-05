@@ -6,6 +6,16 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Added / 新增
+
+- 新增 Host 配置 `groupImWorkspace`（默认关闭，渠道可覆盖）。开启后默认 IM 工作目录（`<DSH_HOME>/im`）会注册为 Harness 工作区，新会话以 `workspaceId` 创建并自动归入该分组，不再停留在「未分组」。已有同名工作区按其规范路径复用，不清空原有会话。
+  Opt-in Host option `groupImWorkspace` (off by default, channel-overridable). When enabled, the default IM directory (`<DSH_HOME>/im`) is registered as a Harness workspace and new Sessions join it by `workspaceId` instead of falling into Ungrouped. An existing group for the same directory is reused by canonical path; its Sessions are never cleared.
+
+### Fixed / 修复
+
+- 工作区匹配改为比较规范化（realpath、Windows 大小写不敏感）路径。此前按严格字符串比较，路径写法或大小写不同会漏掉该目录已有的分组，并可能为同一目录重复注册工作区。
+  Workspace lookup now compares canonical paths (realpath, case-insensitive on Windows). The previous strict string comparison missed an existing group when the path was spelled or cased differently, and could register a duplicate workspace for the same directory.
+
 ## [5.12.0] - 2026-12-05
 
 ### Fixed / 修复
