@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { prepareBotWorkspace } from '../src/channels/shared/default-workspace.mjs';
+import { prepareBotWorkspace, sameWorkspacePath } from '../src/channels/shared/default-workspace.mjs';
 import { HarnessClient } from '../src/channels/shared/harness-client.mjs';
+import { symlinkOrSkip } from './support/filesystem.mjs';
 
 async function fixture(t, clientOptions = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-im-group-im-')));
@@ -76,29 +77,63 @@ test('an existing group with history is reused, not duplicated or emptied', asyn
   ]);
 });
 
-test('group lookup tolerates case and separator differences on the same directory', async (t) => {
-  const { workspace, client } = await fixture(t, { groupImWorkspace: true });
+test('group lookup resolves a symlinked alias to the group it already owns', async (t) => {
+  const { root, workspace, client } = await fixture(t, { groupImWorkspace: true });
+  // The Harness stores `realpath` results. A request that reaches the directory
+  // through a symlink must still find that group instead of registering a
+  // second one for the same physical directory.
+  const alias = join(root, 'im-alias');
+  if (!await symlinkOrSkip(t, workspace, alias, 'dir')) return;
   const calls = [];
-  // Windows is case-insensitive: a differently-cased stored path is the SAME
-  // group, so no second group may be registered.
-  const variant = workspace.toUpperCase();
   client.rpc = async (method, payload) => {
     calls.push({ method, payload });
     if (method === 'workspace.list') {
+      // Stored under the canonical path, as the Harness does.
       return {
-        items: [{ workspaceId: 'im-cased', path: variant, sessionIds: [] }],
+        items: [{ workspaceId: 'im-canonical', path: workspace, sessionIds: [] }],
         archivedSessionIds: [],
       };
     }
     assert.equal(method, 'session.create');
-    return { sessionId: 'session-cased' };
+    return { sessionId: 'session-alias' };
   };
-  assert.equal(await client.createSession(), 'session-cased');
+  const resolvedAlias = await realpath(alias);
+  assert.equal(await client.createSession({ workspace: resolvedAlias }), 'session-alias');
   assert.deepEqual(calls, [
     { method: 'workspace.list', payload: {} },
-    { method: 'session.create', payload: { workspaceId: 'im-cased' } },
+    { method: 'session.create', payload: { workspaceId: 'im-canonical' } },
   ]);
   assert.equal(calls.some(c => c.method === 'workspace.create'), false, 'no duplicate group');
+});
+
+test('group lookup keeps distinct case-sensitive paths apart', async (t) => {
+  const { root, workspace, client } = await fixture(t, { groupImWorkspace: true });
+  // On a case-sensitive filesystem `Im` and `im` are different directories, so
+  // the lookup must not fold case and must not claim the other group. Where the
+  // filesystem folds case the two paths are the same directory, so this
+  // scenario cannot be exercised and is skipped.
+  const other = join(root, 'IM');
+  await mkdir(other);
+  if (await sameWorkspacePath(workspace, other)) {
+    t.skip('this filesystem is case-insensitive; distinct-case paths are one directory');
+    return;
+  }
+  const calls = [];
+  client.rpc = async (method, payload) => {
+    calls.push({ method, payload });
+    if (method === 'workspace.list') {
+      return {
+        items: [{ workspaceId: 'upper-group', path: other, sessionIds: [] }],
+        archivedSessionIds: [],
+      };
+    }
+    if (method === 'workspace.create') return { workspace: { workspaceId: 'own-group' } };
+    assert.equal(method, 'session.create');
+    return { sessionId: 'session-distinct' };
+  };
+  await client.createSession({ workspace });
+  // It must address its own directory, not the differently-cased group.
+  assert.deepEqual(calls.at(-1), { method: 'session.create', payload: { workspaceId: 'own-group' } });
 });
 
 test('without the switch the reserved IM directory stays ungrouped', async (t) => {

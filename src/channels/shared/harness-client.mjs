@@ -2,7 +2,7 @@ import { groupHistoryAccess } from './group-history-access.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 import { adoptRegisteredWorkspaceSession } from './harness-session-binding.mjs';
@@ -304,20 +304,24 @@ function workspaceEntries(value) {
   ));
 }
 
-function workspaceFromList(workspacePath, workspaceList) {
+async function workspaceFromList(workspacePath, workspaceList) {
   if (!Array.isArray(workspaceList?.items)
     || !Array.isArray(workspaceList?.archivedSessionIds)) {
     throw new Error('Harness returned an invalid response for workspace.list');
   }
 
-  // Canonical comparison: the Harness stores `realpath` results, and Windows
-  // paths are case-insensitive, so an exact string match would miss the very
-  // group this directory already owns and register a duplicate.
-  const samePath = (left, right) => (
-    typeof left === 'string' && typeof right === 'string'
-    && resolve(left).toLowerCase() === resolve(right).toLowerCase()
-  );
-  const workspace = workspaceList.items.find((item) => samePath(item?.path, workspacePath));
+  // Identity goes through `sameWorkspacePath`, not a plain string compare: the
+  // Harness stores `realpath` results, so a symlinked alias must still find the
+  // group it already owns instead of registering a duplicate. That helper also
+  // stays case-sensitive where the filesystem is, which lowercase-normalizing
+  // would not.
+  let workspace = null;
+  for (const item of workspaceList.items) {
+    if (await sameWorkspacePath(item?.path, workspacePath)) {
+      workspace = item;
+      break;
+    }
+  }
   if (!workspace) return null;
   if (!Array.isArray(workspace.sessionIds)
     || workspace.sessionIds.some((sessionId) => typeof sessionId !== 'string')) {
@@ -1286,7 +1290,7 @@ export class HarnessClient {
   async listWorkspaceSessions(workspacePath, options = {}) {
     await this.ensureRunning(options);
     const workspaceList = await this.rpc('workspace.list', {}, 30_000, options);
-    const workspace = workspaceFromList(workspacePath, workspaceList);
+    const workspace = await workspaceFromList(workspacePath, workspaceList);
     if (await this.shouldBypassGrouping(workspacePath)) {
       const sessionList = await this.rpc('session.list', {}, 30_000, options);
       if (!Array.isArray(sessionList?.items)) {
