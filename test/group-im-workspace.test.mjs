@@ -97,8 +97,8 @@ test('group lookup resolves a symlinked alias to the group it already owns', asy
     assert.equal(method, 'session.create');
     return { sessionId: 'session-alias' };
   };
-  const resolvedAlias = await realpath(alias);
-  assert.equal(await client.createSession({ workspace: resolvedAlias }), 'session-alias');
+  // Ask through the alias: only a realpath-aware comparison finds the group.
+  assert.equal(await client.createSession({ workspace: alias }), 'session-alias');
   assert.deepEqual(calls, [
     { method: 'workspace.list', payload: {} },
     { method: 'session.create', payload: { workspaceId: 'im-canonical' } },
@@ -113,9 +113,17 @@ test('group lookup keeps distinct case-sensitive paths apart', async (t) => {
   // filesystem folds case the two paths are the same directory, so this
   // scenario cannot be exercised and is skipped.
   const other = join(root, 'IM');
-  await mkdir(other);
+  try {
+    await mkdir(other);
+  } catch (error) {
+    if (error?.code === 'EEXIST') {
+      t.skip('this filesystem folds case; distinct-case paths are one directory');
+      return;
+    }
+    throw error;
+  }
   if (await sameWorkspacePath(workspace, other)) {
-    t.skip('this filesystem is case-insensitive; distinct-case paths are one directory');
+    t.skip('this filesystem resolves both paths to one directory');
     return;
   }
   const calls = [];

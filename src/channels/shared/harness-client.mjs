@@ -1459,7 +1459,15 @@ export class HarnessClient {
     const { items } = await this.rpc('workspace.list', {}, 30_000, rpcOptions);
     // Match by canonical path: the Harness stores `realpath` results, so a
     // symlink or differently-spelled path must not create a duplicate group.
-    const existing = items.find((item) => sameWorkspacePath(item.path, workspace));
+    // `sameWorkspacePath` is async, so it must be awaited before being treated
+    // as a match -- a bare `find` predicate would accept every entry.
+    let existing = null;
+    for (const item of items) {
+      if (await sameWorkspacePath(item?.path, workspace)) {
+        existing = item;
+        break;
+      }
+    }
     if (existing) return existing.workspaceId;
     const created = await this.rpc('workspace.create', { path: workspace }, 30_000, rpcOptions);
     return created.workspace.workspaceId;
