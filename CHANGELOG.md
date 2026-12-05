@@ -8,6 +8,9 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- 微信发送 `.mp4`、`.mov` 或 `.m4v` 产物时优先使用 iLink 原生视频消息（`media_type=2`、`video_item`）。仅在服务明确拒绝原生视频时回退为文件；遇到限流、取消或投递结果不确定时不会立即重发。
+  Weixin sends `.mp4`, `.mov`, and `.m4v` artifacts as native iLink video messages (`media_type=2`, `video_item`). An explicit provider rejection can fall back to a file; rate-limited, canceled, or uncertain deliveries are not retried as files. ([#613](https://github.com/xmanrui/dsh-im/pull/613))
+
 - 目标续跑的轮次在「刚刚由 IM 消息创建/接续」时整轮静默：事件归属原先按 `#isImTurn()` 快照判断，而上一条 IM 回答还在投递、`#imTurnKeys` 尚未清空，Goal driver 已经在同一个 `turn/end` 后开了下一轮，于是这一轮被误判成 IM 回合整个丢弃——不开卡、不推工具、不推结果。现在归属由事件自身决定（`source.kind === "goal"` 才开轮，过程事件按 `turn` 精确匹配），人手回合改为只交还卡片不封卡，并在开卡前等待上一条 IM 回合封卡完成。
   The first continuation round stayed silent when a Goal was created or continued straight out of an IM message: ownership was read from an `#isImTurn()` snapshot while the previous IM answer was still being delivered, so the round the Goal driver had already opened in the same tick was dropped as if it were an IM turn — no card, no tool progress, no result. Ownership now comes from the events themselves (`source.kind === "goal"` opens a round, process events match their `turn`), a human turn hands the card back without sealing it, and a new round waits for the previous IM turn to seal its card first.
 
