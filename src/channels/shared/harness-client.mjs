@@ -1044,6 +1044,7 @@ export class HarnessClient {
   #competitiveApprovals;
   #interactionClaims;
   #controlOwnerships;
+  #groupImWorkspace;
 
   constructor({
     baseUrl,
@@ -1052,6 +1053,7 @@ export class HarnessClient {
     competitiveApprovals = false,
     workspace,
     ungroupedWorkspace,
+    groupImWorkspace = false,
     agentPreset,
     autostart = false,
     dshBin = 'dsh',
@@ -1104,6 +1106,9 @@ export class HarnessClient {
     this.#workspace = workspace;
     // Only the reserved IM directory bypasses grouping, even after /ws switches.
     this.#ungroupedWorkspace = ungroupedWorkspace;
+    // Opt-in: register the reserved IM directory as a Harness workspace so new
+    // Sessions land in a visible group instead of Ungrouped.
+    this.#groupImWorkspace = groupImWorkspace === true;
     // Keep an omitted preset absent so session.create resolves the Host's current default.
     this.#agentPreset = agentPreset ?? undefined;
     this.#autostart = Boolean(this.#baseUrl && autostart);
@@ -1275,7 +1280,7 @@ export class HarnessClient {
     await this.ensureRunning(options);
     const workspaceList = await this.rpc('workspace.list', {}, 30_000, options);
     const workspace = workspaceFromList(workspacePath, workspaceList);
-    if (await this.isUngroupedWorkspace(workspacePath)) {
+    if (await this.shouldBypassGrouping(workspacePath)) {
       const sessionList = await this.rpc('session.list', {}, 30_000, options);
       if (!Array.isArray(sessionList?.items)) {
         throw new Error('Harness returned an invalid response for session.list');
@@ -1297,7 +1302,7 @@ export class HarnessClient {
           throw new Error('Harness returned an invalid response for session.list');
         }
         // A matching cwd never overrides an explicit group assignment.
-        if (!registered.has(item.sessionId) && await this.isUngroupedWorkspace(item.cwd)) {
+        if (!registered.has(item.sessionId) && await this.shouldBypassGrouping(item.cwd)) {
           selected.add(item.sessionId);
         }
       }
@@ -1429,10 +1434,21 @@ export class HarnessClient {
     return sameWorkspacePath(workspace, this.#ungroupedWorkspace);
   }
 
+  /**
+   * Whether the reserved IM directory should still bypass group registration.
+   * `groupImWorkspace` inverts the historical default: the directory is then
+   * registered as a real Harness workspace and every new Session joins it.
+   */
+  async shouldBypassGrouping(workspace) {
+    return !this.#groupImWorkspace && await this.isUngroupedWorkspace(workspace);
+  }
+
   async workspaceId(options = {}) {
     const { workspace = this.#workspace, ...rpcOptions } = options;
     const { items } = await this.rpc('workspace.list', {}, 30_000, rpcOptions);
-    const existing = items.find((item) => item.path === workspace);
+    // Match by canonical path: the Harness stores `realpath` results, so a
+    // symlink or differently-spelled path must not create a duplicate group.
+    const existing = items.find((item) => sameWorkspacePath(item.path, workspace));
     if (existing) return existing.workspaceId;
     const created = await this.rpc('workspace.create', { path: workspace }, 30_000, rpcOptions);
     return created.workspace.workspaceId;
@@ -1449,10 +1465,13 @@ export class HarnessClient {
   async createSession(options = {}) {
     const { agentPreset: requestedPreset, ...rpcOptions } = options;
     const workspace = rpcOptions.workspace ?? this.#workspace;
-    const ungrouped = await this.isUngroupedWorkspace(workspace);
-    if (ungrouped) await mkdir(workspace, { recursive: true });
+    // The reserved IM directory is dsh-im's own location and may not exist yet.
+    // Registering it as a group also needs the directory to exist, so prepare it
+    // in both modes; a selected project directory is the user's own and is left alone.
+    if (await this.isUngroupedWorkspace(workspace)) await mkdir(workspace, { recursive: true });
+    const bypassGrouping = await this.shouldBypassGrouping(workspace);
     await this.ensureRunning(rpcOptions);
-    const payload = ungrouped
+    const payload = bypassGrouping
       ? { cwd: workspace }
       : { workspaceId: await this.workspaceId(rpcOptions) };
     const agentPreset = requestedPreset !== undefined ? requestedPreset : this.#agentPreset;

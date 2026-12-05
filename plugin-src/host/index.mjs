@@ -44,6 +44,7 @@ function channelConfig(config, name, deliveryService) {
   const channel = {
     ...(config.dshHome ? { dshHome: config.dshHome } : {}),
     ...(config.groupByAgentPreset === undefined ? {} : { groupByAgentPreset: config.groupByAgentPreset }),
+    ...(config.groupImWorkspace === undefined ? {} : { groupImWorkspace: config.groupImWorkspace }),
     ...config[name],
   };
   const withAuthority = config.rpcAuthority === undefined
