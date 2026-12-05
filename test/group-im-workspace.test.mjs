@@ -54,6 +54,53 @@ test('groupImWorkspace reuses an existing group for the same canonical path', as
   ]);
 });
 
+test('an existing group with history is reused, not duplicated or emptied', async (t) => {
+  const { workspace, client } = await fixture(t, { groupImWorkspace: true });
+  const calls = [];
+  // Realistic Harness shape: the group already owns two older Sessions.
+  client.rpc = async (method, payload) => {
+    calls.push({ method, payload });
+    if (method === 'workspace.list') {
+      return {
+        items: [{ workspaceId: 'im-existing', path: workspace, sessionIds: ['old-1', 'old-2'] }],
+        archivedSessionIds: [],
+      };
+    }
+    assert.equal(method, 'session.create', 'the existing group must never be re-created');
+    return { sessionId: 'session-new' };
+  };
+  assert.equal(await client.createSession(), 'session-new');
+  assert.deepEqual(calls, [
+    { method: 'workspace.list', payload: {} },
+    { method: 'session.create', payload: { workspaceId: 'im-existing' } },
+  ]);
+});
+
+test('group lookup tolerates case and separator differences on the same directory', async (t) => {
+  const { workspace, client } = await fixture(t, { groupImWorkspace: true });
+  const calls = [];
+  // Windows is case-insensitive: a differently-cased stored path is the SAME
+  // group, so no second group may be registered.
+  const variant = workspace.toUpperCase();
+  client.rpc = async (method, payload) => {
+    calls.push({ method, payload });
+    if (method === 'workspace.list') {
+      return {
+        items: [{ workspaceId: 'im-cased', path: variant, sessionIds: [] }],
+        archivedSessionIds: [],
+      };
+    }
+    assert.equal(method, 'session.create');
+    return { sessionId: 'session-cased' };
+  };
+  assert.equal(await client.createSession(), 'session-cased');
+  assert.deepEqual(calls, [
+    { method: 'workspace.list', payload: {} },
+    { method: 'session.create', payload: { workspaceId: 'im-cased' } },
+  ]);
+  assert.equal(calls.some(c => c.method === 'workspace.create'), false, 'no duplicate group');
+});
+
 test('without the switch the reserved IM directory stays ungrouped', async (t) => {
   const { workspace, client } = await fixture(t);
   const calls = [];

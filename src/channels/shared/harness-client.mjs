@@ -2,7 +2,7 @@ import { groupHistoryAccess } from './group-history-access.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 import { adoptRegisteredWorkspaceSession } from './harness-session-binding.mjs';
@@ -310,7 +310,14 @@ function workspaceFromList(workspacePath, workspaceList) {
     throw new Error('Harness returned an invalid response for workspace.list');
   }
 
-  const workspace = workspaceList.items.find((item) => item?.path === workspacePath);
+  // Canonical comparison: the Harness stores `realpath` results, and Windows
+  // paths are case-insensitive, so an exact string match would miss the very
+  // group this directory already owns and register a duplicate.
+  const samePath = (left, right) => (
+    typeof left === 'string' && typeof right === 'string'
+    && resolve(left).toLowerCase() === resolve(right).toLowerCase()
+  );
+  const workspace = workspaceList.items.find((item) => samePath(item?.path, workspacePath));
   if (!workspace) return null;
   if (!Array.isArray(workspace.sessionIds)
     || workspace.sessionIds.some((sessionId) => typeof sessionId !== 'string')) {
