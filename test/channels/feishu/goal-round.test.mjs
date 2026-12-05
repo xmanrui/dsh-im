@@ -42,6 +42,8 @@ async function fixture(t, {
   resolver = async () => [],
   keys = [[TOPIC, 'chat-1', 'om-topic-1']],
   failPatchWhen = null,
+  replyResult = null,
+  requestTimeoutMs,
   delay = async () => {},
 } = {}) {
   let listener;
@@ -82,6 +84,7 @@ async function fixture(t, {
     logger: { warn() {}, debug() {}, error() {} },
     sessionSyncTargetsFor: resolver,
     stepPushClock: { now: () => Date.now(), delay },
+    requestTimeoutMs,
     client: {
       im: {
         v1: {
@@ -104,6 +107,7 @@ async function fixture(t, {
               replies.push(structuredClone(request));
               const id = `reply-${replies.length}`;
               visible.set(id, request.data.content);
+              if (replyResult) return replyResult(request);
               return { code: 0, data: { message_id: id } };
             },
           },
@@ -130,6 +134,137 @@ async function fixture(t, {
 }
 
 const syncedTarget = { channel: 'feishu', botId: 'bot-a', openId: 'ou_owner', targetId: 'owner' };
+
+const stepStart = (seq = 100, step = 1, turn = 4) => ({
+  type: 'step/start', seq, data: { turn, step },
+});
+const notice = (seq = 101) => ({
+  type: 'user/message', seq, surfaceOp: 'append', data: {
+    source: { kind: 'tool-jobs', form: 'notice' },
+    content: [{ type: 'text', text: 'private raw tool output' }],
+  },
+});
+const contextSnapshot = (seq = 102) => ({
+  type: 'user/message', seq, surfaceOp: 'append', data: {
+    source: { kind: 'runtime-context' },
+    content: [{ type: 'text', text: 'private injected context' }],
+  },
+});
+
+test('a tool-jobs wakeup delivers its final answer once, in the original topic', async t => {
+  const f = await fixture(t);
+  const events = [
+    start(), stepStart(), contextSnapshot(101), notice(102), contextSnapshot(103),
+    answer('查询中，不是最终结果', 4, 104), tool(4, 105), stepStart(106, 2),
+    { ...answer('后台任务结果：42', 4, 107), data: {
+      ...answer('后台任务结果：42').data, step: 2,
+    } }, end(4, 108),
+  ];
+  events.slice(0, -1).forEach(event => f.emit(event));
+  await f.drain();
+  assert.equal(f.replies.length, 0, 'no partial output is sent');
+  f.emit(events.at(-1));
+  await f.drain();
+  assert.equal(f.replies.length, 1);
+  assert.equal(f.replies[0].path.message_id, 'om-topic-1');
+  assert.equal(f.replies[0].data.reply_in_thread, true);
+  assert.match(f.cardFor('reply-1'), /后台任务结果：42/);
+  assert.doesNotMatch(f.cardFor('reply-1'), /查询中|目标自动续跑|private/);
+  events.forEach(event => f.emit(event));
+  await f.drain();
+  assert.equal(f.replies.length, 1, 'a replay of the whole wakeup cannot duplicate it');
+});
+
+test('a tool-jobs completion does not deliver into a rebound conversation', async t => {
+  const f = await fixture(t);
+  f.emit(start());
+  f.emit(stepStart());
+  f.emit(notice());
+  await f.drain();
+  f.bind(TOPIC, OTHER_SESSION);
+  f.emit(answer('old session background result'));
+  f.emit(end());
+  await f.drain();
+  assert.equal(f.replies.length, 0);
+});
+
+for (const done of ['stopped', 'lost end']) {
+  test(`a ${done} background turn does not send a partial answer`, async t => {
+    const f = await fixture(t);
+    [start(), stepStart(), notice(), answer('partial')].forEach(event => f.emit(event));
+    if (done === 'stopped') {
+      f.emit(end(4, 104, 'stopped'));
+    } else {
+      [start(5, 199), stepStart(200, 1, 5), notice(201), answer('fresh', 5, 202), end(5, 203)]
+        .forEach(event => f.emit(event));
+    }
+    await f.drain();
+    assert.doesNotMatch([...f.visible.values()].join('\n'), /partial/);
+    assert.equal(f.replies.length, done === 'stopped' ? 0 : 1);
+  });
+}
+
+test('a job notice injected into an active IM ask does not open a second delivery', async t => {
+  const f = await fixture(t, { keys: [[DM, 'oc_dm', 'om-dm-1']] });
+  let enter;
+  const entered = new Promise(resolve => { enter = resolve; });
+  f.harness.ask = () => new Promise(resolve => { enter(resolve); });
+  const accepted = f.bridge.accept({
+    sender: { sender_type: 'user', sender_id: { open_id: 'ou_owner' } },
+    message: { message_id: 'im-1', message_type: 'text', chat_type: 'p2p',
+      chat_id: 'oc_dm', content: JSON.stringify({ text: '人正在提问' }) },
+  });
+  const deliver = await entered;
+  [start(), stepStart(), contextSnapshot(101),
+    { type: 'user/message', seq: 102, surfaceOp: 'append', data: { source: { kind: 'user' } } },
+    tool(4, 103), stepStart(104, 2), notice(105), answer('一次 IM 回答', 4, 106), end(4, 107),
+  ].forEach(event => f.emit(event));
+  deliver('一次 IM 回答');
+  await accepted;
+  await f.drain();
+  assert.equal([...f.visible.values()].filter(text => text.includes('一次 IM 回答')).length, 1);
+});
+
+test('a synced DM owns the wakeup once and does not echo the notice or runtime context', async t => {
+  const f = await fixture(t, { keys: [[DM, 'ou_owner', 'om-dm-1']], resolver: async () => [syncedTarget] });
+  [start(), stepStart(), notice(), contextSnapshot(), answer('镜像结果'), end()].forEach(event => f.emit(event));
+  await f.drain();
+  assert.equal(f.replies.length, 0);
+  assert.equal(f.creates.length, 1);
+  assert.match(f.cardFor('card-1'), /镜像结果/);
+  assert.doesNotMatch(f.cardFor('card-1'), /private/);
+});
+
+for (const error of ['rejected', 'lost acknowledgement', 'missing acknowledgement', 'timeout']) {
+  test(`a ${error} does not downgrade a background result to the group feed`, async t => {
+    const f = await fixture(t, { requestTimeoutMs: 10, replyResult: () => {
+      if (error === 'rejected') return { code: 230011 };
+      if (error === 'missing acknowledgement') return { code: 0 };
+      if (error === 'timeout') return new Promise(() => {});
+      throw new Error('connection lost after acceptance');
+    } });
+    [start(), stepStart(), notice(), answer('topic only'), end()].forEach(event => f.emit(event));
+    await f.drain();
+    assert.equal(f.replies.length, 1);
+    assert.equal(f.replies[0].data.reply_in_thread, true);
+    assert.equal(f.creates.length, 0);
+  });
+}
+
+test('a late injected completion cannot start delivery when first-step events were missed', async t => {
+  const f = await fixture(t);
+  [start(), stepStart(100, 2), notice(), answer('not an idle wakeup'), end()].forEach(event => f.emit(event));
+  await f.drain();
+  assert.equal(f.replies.length, 0);
+});
+
+test('a background result in a topic with no valid anchor is not sent to the main feed', async t => {
+  const f = await fixture(t, { keys: [[TOPIC, 'chat-1', null]] });
+  [start(), stepStart(), notice(), answer('topic only'), end()].forEach(event => f.emit(event));
+  await f.drain();
+  assert.equal(f.replies.length, 0);
+  assert.equal(f.creates.length, 0);
+});
 
 test('a goal round opened outside the IM shows its progress and result in the bound conversation', async t => {
   const f = await fixture(t);
