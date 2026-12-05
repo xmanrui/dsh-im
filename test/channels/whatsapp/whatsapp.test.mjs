@@ -230,6 +230,7 @@ test('WhatsApp Web session reports QR and linked identity without printing eithe
   const qrValues = [];
   const session = await createWhatsappWebSession({
     authDir: root,
+    resolveVersion: async () => [2, 3000, 1056491763],
     onQr: (value) => qrValues.push(value),
     makeSocket: () => socket,
     loadAuthState: async () => ({
@@ -270,6 +271,7 @@ test('WhatsApp Web session restarts the socket after first-time QR pairing', asy
   };
   const session = await createWhatsappWebSession({
     authDir: root,
+    resolveVersion: async () => [2, 3000, 1056491763],
     onQr: () => {},
     makeSocket: () => sockets[socketIndex++],
     loadAuthState: async () => ({
@@ -310,6 +312,7 @@ test('WhatsApp Web session accepts recent append events without replaying stale 
   };
   const session = await createWhatsappWebSession({
     authDir: root,
+    resolveVersion: async () => [2, 3000, 1056491763],
     onQr: () => {},
     onMessage: async (message, context) => {
       received.push(message.key.id);
@@ -1590,6 +1593,92 @@ test('stopping WhatsApp aborts a pending upload without another file or failure 
   );
   assert.equal(sent.some((content) => content.text?.includes('暂时未能发送')), false);
   assert.equal(sent.some((content) => content.text === '消息处理失败，请稍后重试。'), false);
+});
+
+test('WhatsApp ignores protocol, reaction and empty system events without dropping user media', () => {
+  const key = { remoteJid: ACCOUNT_JID, id: 'self-event', fromMe: true };
+  for (const message of [
+    undefined,
+    {},
+    { messageContextInfo: {} },
+    { senderKeyDistributionMessage: {} },
+    { reactionMessage: { key, text: '👍' } },
+    { pollUpdateMessage: { pollCreationMessageKey: key } },
+    { protocolMessage: { type: 0, key } },
+    { protocolMessage: { type: 5, historySyncNotification: {} } },
+    { protocolMessage: { type: 6, appStateSyncKeyShare: {} } },
+    { protocolMessage: { type: 14, key, editedMessage: { conversation: 'edited bot reply' } } },
+    { ephemeralMessage: { message: { reactionMessage: { key, text: '👍' } } } },
+  ]) {
+    assert.equal(normalizeWhatsappMessage({ key, message }, ACCOUNT_JID), null,
+      `must ignore ${JSON.stringify(message)}`);
+  }
+  assert.equal(normalizeWhatsappMessage({ key, messageStubType: 2 }, ACCOUNT_JID), null);
+  for (const content of [
+    { conversation: 'hello from my phone' },
+    { ephemeralMessage: { message: { conversation: 'ephemeral text' } } },
+    { imageMessage: { mimetype: 'image/jpeg' } },
+    { documentMessage: { fileName: 'test.txt', mimetype: 'text/plain' } },
+    { audioMessage: { mimetype: 'audio/ogg' } },
+  ]) {
+    assert.ok(normalizeWhatsappMessage({ key, message: content }, ACCOUNT_JID),
+      'actual user content must retain its existing handling');
+  }
+});
+
+test('WhatsApp sync bursts and manual reactions do not enqueue replies or process bot echoes', async (t) => {
+  let callbacks;
+  let asks = 0;
+  const sent = [];
+  const echoes = [];
+  const socket = {
+    sendPresenceUpdate: async () => {},
+    sendMessage: async (jid, content, options) => {
+      sent.push(content);
+      const key = { remoteJid: jid, id: options.messageId, fromMe: true };
+      const message = content.react ? { reactionMessage: content.react }
+        : content.edit ? { protocolMessage: { type: 14, key: content.edit, editedMessage: { conversation: content.text } } }
+          : { conversation: content.text };
+      const echo = { key, message };
+      echoes.push(echo);
+      // The self echo can arrive before sendMessage acknowledges the send.
+      await callbacks.onMessage(echo);
+      return { key };
+    },
+  };
+  const runtime = new WhatsappRuntime({
+    config: linkedConfig(), authDir: '/tmp/test-whatsapp-control-events',
+    state: artifactState('session-control-events'),
+    harness: {
+      ensureRunning: async () => {}, sessionExists: async () => true,
+      ask: async () => { asks += 1; return 'ONLY_ONE_ANSWER'; },
+    },
+    createSession: async (options) => {
+      callbacks = options;
+      return {
+        socket, ready: Promise.resolve({ accountJid: ACCOUNT_JID }),
+        close: async () => {}, logout: async () => {},
+      };
+    },
+  });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  const event = (id, message) => ({ key: { remoteJid: ACCOUNT_JID, id, fromMe: true }, message });
+  await Promise.all([
+    callbacks.onMessage(event('sync-history', { protocolMessage: { type: 5 } })),
+    callbacks.onMessage(event('sync-keys', { protocolMessage: { type: 6 } })),
+    callbacks.onMessage(event('receipt-without-body')),
+    callbacks.onMessage(event('manual-reaction', { reactionMessage: { key: {}, text: '👍' } })),
+  ]);
+  assert.equal(sent.length, 0, 'control events must not send queued/type notices or status reactions');
+  assert.equal(asks, 0);
+  await callbacks.onMessage(event('owner-input', { conversation: 'one real input' }));
+  await eventually(() => sent.filter((content) => content.react).length === 2);
+  for (const echo of [...echoes]) await callbacks.onMessage(echo);
+  assert.equal(asks, 1);
+  assert.deepEqual(sent.filter((content) => typeof content.text === 'string').map((content) => content.text),
+    ['正在处理…', 'ONLY_ONE_ANSWER']);
+  assert.equal(runtime.status.messagesReceived, 1);
 });
 
 test('WhatsApp runtime answers self-chat without processing its own reply echo', async () => {
