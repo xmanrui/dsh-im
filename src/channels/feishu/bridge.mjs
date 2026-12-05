@@ -3984,9 +3984,10 @@ export class FeishuHarnessBridge {
       try {
         await this.#channel.stream(chatId, {
           markdown: async (controller) => {
-            await controller.setContent(markdownText);
+            await controller.setContent(markdownText, { final: true });
           },
         }, {
+          ...(this.#signal ? { signal: this.#signal } : {}),
           ...(replyToMessageId ? { replyTo: replyToMessageId } : {}),
           ...(this.#replyInThreadFor(replyToMessageId) ? {
             replyInThread: true,
@@ -3999,7 +4000,7 @@ export class FeishuHarnessBridge {
         });
         return true;
       } catch (error) {
-        if (error?.deliveryOutcome === 'unknown') throw error;
+        if (this.#signal?.aborted || error?.deliveryOutcome === 'unknown') throw error;
         this.#logger.warn?.(
           '[dsh-feishu] deferred stream delivery failed; falling back to text:',
           error.message,
@@ -6317,6 +6318,7 @@ export class FeishuHarnessBridge {
     }
 
     let promptStarted = false;
+    let progressCardUnavailable = false;
     let completedAnswer = '';
     let completedArtifacts = [];
     let stream;
@@ -6343,10 +6345,19 @@ export class FeishuHarnessBridge {
               }
             },
             onUpdate: async (update) => {
-              await controller.setContent(this.#progressText(update), {
-                transient: update.type !== 'text',
-              });
-              this.#status.streamUpdates = (this.#status.streamUpdates ?? 0) + 1;
+              if (progressCardUnavailable) return;
+              try {
+                await controller.setContent(this.#progressText(update), {
+                  transient: update.type !== 'text',
+                });
+                this.#status.streamUpdates = (this.#status.streamUpdates ?? 0) + 1;
+              } catch (error) {
+                if (this.#signal?.aborted || error?.code === 'turn-stopped') throw error;
+                // An optional preview must not interrupt model generation.
+                // Try final delivery once the saved result is available.
+                progressCardUnavailable = true;
+                this.#logger.warn?.('[dsh-feishu] CardKit preview unavailable; continuing generation:', error.message);
+              }
             },
           };
           const completed = await askInWorkspaceSession({
@@ -6368,10 +6379,11 @@ export class FeishuHarnessBridge {
           markAskComplete(completed.sessionId);
           completedAnswer = completed.answer;
           completedArtifacts = completed.artifacts ?? [];
-          await controller.setContent(answerTextForDelivery(completedAnswer, completedArtifacts));
+          await controller.setContent(answerTextForDelivery(completedAnswer, completedArtifacts), { final: true });
           await this.#maybeSendVoiceReply(key, chatId, answerTextForDelivery(completedAnswer, completedArtifacts), messageId);
         },
       }, {
+        ...(this.#signal ? { signal: this.#signal } : {}),
         replyTo: messageId,
         ...(this.#replyInThreadFor(messageId)
           ? { replyInThread: true, onReplyThreadId: async (threadId) => this.#registerTopicReply(messageId, chatId, threadId) }
@@ -6379,6 +6391,17 @@ export class FeishuHarnessBridge {
       });
     } catch (error) {
       this.#status.streamErrors = (this.#status.streamErrors ?? 0) + 1;
+      if (this.#signal?.aborted || error?.code === 'turn-stopped') throw error;
+      if (error?.deliveryOutcome === 'unknown') {
+        // The card may already contain the answer. Never send that answer a
+        // second time; preserve independent result files and surface uncertainty.
+        if (completedArtifacts.length > 0) {
+          await this.#deliverArtifacts(chatId, messageId, completedArtifacts).catch((artifactError) => {
+            this.#logger.warn?.('[dsh-feishu] unable to deliver result files after uncertain CardKit delivery:', artifactError);
+          });
+        }
+        throw error;
+      }
       if (completedAnswer || completedArtifacts.length > 0) {
         this.#logger.warn?.(
           '[dsh-feishu] native stream failed after generation; sending final text:',

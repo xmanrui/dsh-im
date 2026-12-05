@@ -4652,6 +4652,65 @@ test('Feishu does not repeat finalized card text when cancellation happens befor
   assert.deepEqual(fallbackTexts, []);
 });
 
+for (const recallConfirmed of [false, true]) {
+  test(`Feishu final write with a lost acknowledgement only falls back after confirmed recall (${recallConfirmed})`, { timeout: 2_000 }, async () => {
+    const fixture = stateFixture([['p2p:ou_user', 'session-card-timeout']]);
+    const status = bridgeStatus();
+    const answer = '这是一条已生成的答案。';
+    const fallbackTexts = [];
+    const writes = [];
+    let askCount = 0;
+    let recallCount = 0;
+    let acknowledge;
+    const client = textClient(async ({ text }) => fallbackTexts.push(text));
+    client.cardkit = { v1: {
+      card: {
+        create: async () => ({ code: 0, data: { card_id: 'card_timeout' } }),
+        settings: async () => ({ code: 0 }),
+      },
+      cardElement: { content: ({ data }) => {
+        writes.push(data.content);
+        // Both preview and final reach Feishu; their replies never reach us on time.
+        if (data.content === answer) return new Promise(resolve => { acknowledge = resolve; });
+        return new Promise(() => {});
+      } },
+    } };
+    client.im.v1.message.reply = async ({ data }) => {
+      if (data.msg_type === 'interactive') return { code: 0, data: { message_id: 'om_card_timeout' } };
+      fallbackTexts.push(JSON.stringify(data));
+      return { code: 0, data: { message_id: 'om_fallback' } };
+    };
+    client.im.v1.message.delete = async () => {
+      recallCount++;
+      return recallConfirmed ? { code: 0 } : { code: 1, msg: 'recall failed' };
+    };
+    const bridge = new FeishuHarnessBridge({
+      client, channel: new VerifiedFeishuChannel({ client, cardOperationTimeoutMs: 20 }),
+      harness: {
+        sessionExists: async () => true,
+        ask: async (_sessionId, _text, options) => {
+          askCount++;
+          await options.onUpdate({ type: 'text', text: '答案预览' });
+          return answer;
+        },
+      },
+      state: fixture.state, status,
+      allowedSenderOpenIds: new Set(['ou_user']),
+      logger: { info() {}, warn() {}, error() {} },
+    });
+
+    await bridge.accept(event('om_card_timeout', '测试超时'));
+    await bridge.waitForIdle();
+    acknowledge({ code: 0 });
+    await Promise.resolve();
+
+    assert.equal(askCount, 1);
+    assert.equal(recallCount, 1);
+    assert.deepEqual(writes, ['答案预览', answer]);
+    assert.equal(fallbackTexts.filter(text => text.includes(answer)).length, Number(recallConfirmed));
+  });
+}
+
 test('Feishu delivers oversized native streams once and retains every card id in the receipt', async () => {
   const fixture = stateFixture([['p2p:ou_user', 'session-long-answer']]);
   const status = bridgeStatus();
