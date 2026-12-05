@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -270,7 +270,7 @@ test('production preserves workspace/session isolation and reports a committed c
 });
 
 test('production management rebinding stays in one Weixin conversation and routes the next inbound message', async t => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'dsh-weixin-session-binding-'));
+  const dataDir = await mkdtemp(join(await realpath(tmpdir()), 'dsh-weixin-session-binding-'));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
   const workspace = join(dataDir, 'workspace');
   const otherWorkspace = join(dataDir, 'other-workspace');

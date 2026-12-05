@@ -6,7 +6,14 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+## [5.12.0] - 2026-12-05
+
 ### Fixed / 修复
+
+- 飞书带标题的 `/new` 可在消息队列外处理。卡片操作超时时可回退到文字投递，后台任务完成后可向聊天发送结果。
+  Feishu handles titled `/new` commands outside the message queue, preserves text fallback when card operations time out, and delivers background job results.
+- WhatsApp 在 Web 版本遭拒时可恢复连接，并过滤控制事件。
+  WhatsApp recovers from Web version rejection and filters control events.
 
 - 微信发送 `.mp4`、`.mov` 或 `.m4v` 产物时优先使用 iLink 原生视频消息（`media_type=2`、`video_item`）。仅在服务明确拒绝原生视频时回退为文件；遇到限流、取消或投递结果不确定时不会立即重发。
   Weixin sends `.mp4`, `.mov`, and `.m4v` artifacts as native iLink video messages (`media_type=2`, `video_item`). An explicit provider rejection can fall back to a file; rate-limited, canceled, or uncertain deliveries are not retried as files. ([#613](https://github.com/xmanrui/dsh-im/pull/613))
@@ -24,6 +31,12 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Added / 新增
 
+- 飞书新增按机器人的「新会话后打开助手中心」开关，默认开启并保持现有行为：发送 `/new` 后仍会在文字回执之后补发「助手中心」卡片。关闭后 `/new` 只回复文字回执，与其他渠道一致；切换立即生效，无需重连。配置存于机器人设置（`menuOnNew`，RPC `bot.menu-on-new.set`）。
+  Feishu gains a per-bot **Open assistant center after a new Session** switch, on by default so `/new` keeps posting the Assistant center card after its text receipt. Turning it off makes `/new` reply with the text receipt only, like the other channels; the change applies immediately without reconnecting. The setting lives in bot configuration (`menuOnNew`, RPC `bot.menu-on-new.set`).
+
+- 飞书可读取合并转发记录，并在引用后续提问时带上相关上下文。Discord 将 Markdown 表格显示为对齐的代码块。
+  Feishu reads merged-forward records and includes them as context in quoted follow-ups. Discord renders Markdown tables as aligned code blocks.
+
 - 微信新增 `bot.session-binding.get` 和 `bot.session-binding.set` 管理 RPC，用于读取和切换私聊的 Session 绑定。写入复用现有会话绑定流程，仅限当前微信账号所有者的单聊及其当前工作区；归档会话、过期绑定和已绑定 DS Bot 的对话不能用此接口切换。
   Weixin adds management RPCs `bot.session-binding.get` and `bot.session-binding.set` to read and switch private-chat Session bindings. Writes reuse the existing binding flow and are limited to the account owner’s private chat and its current workspace; archived Sessions, stale bindings, and DS Bot-managed conversations cannot be switched through this endpoint. ([#561](https://github.com/xmanrui/dsh-im/pull/561))
 
@@ -33,9 +46,6 @@ This file records the notable changes in each dsh-im release. Its format follows
 ## [5.11.0] - 2026-12-03
 
 ### Added / 新增
-
-- 飞书新增按机器人的「新会话后打开助手中心」开关，默认开启并保持现有行为：发送 `/new` 后仍会在文字回执之后补发「助手中心」卡片。关闭后 `/new` 只回复文字回执，与其他渠道一致；切换立即生效，无需重连。配置存于机器人设置（`menuOnNew`，RPC `bot.menu-on-new.set`）。
-  Feishu gains a per-bot **Open assistant center after a new Session** switch, on by default so `/new` keeps posting the Assistant center card after its text receipt. Turning it off makes `/new` reply with the text receipt only, like the other channels; the change applies immediately without reconnecting. The setting lives in bot configuration (`menuOnNew`, RPC `bot.menu-on-new.set`).
 
 - 新增按 bot 的「投递内容」开关：过程正文、工具步骤、思考过程三项互相独立、默认全开。关闭后该渠道不再推送对应内容，最终回答始终发送；关闭「过程正文」时最终回答也只取最后一次工具调用之后的助手正文，等价于把 QQ 专属的 `finalAnswerOnly` 开放给所有渠道。配置存于跨渠道共用的 bot 设置，仅在「机器人通用设置」一处可见，对全部 IM 渠道生效；超时补发沿用同一口径。（[#343](https://github.com/xmanrui/dsh-im/issues/343)）
   Added per-bot Reply content switches — process prose, tool steps and reasoning — independent and all on by default. A switched-off part is no longer pushed to that bot while the final answer is always delivered; hiding process prose also restricts the delivered answer to the assistant text after the last tool call, which is exactly the QQ-only `finalAnswerOnly` rule made available to every channel. The setting lives in the shared per-bot configuration and appears once under General bot settings, applying to all IM channels; deferred background delivery follows the same rule. ([#343](https://github.com/xmanrui/dsh-im/issues/343), [#633](https://github.com/xmanrui/dsh-im/pull/633))
