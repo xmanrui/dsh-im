@@ -33,10 +33,17 @@ function providerIds(value) {
   return providerMessageIdsFor(value);
 }
 
+/** Ogg/Opus is what Telegram renders as a voice note rather than a file. */
+function isVoiceMaterial(file) {
+  if (/^audio\/(ogg|oga|opus)\b/i.test(file.mediaType ?? '')) return true;
+  return /\.(ogg|oga|opus)$/i.test(file.fileName ?? '');
+}
+
 async function sendMaterializedArtifact(file, {
   sendFile,
   sendImage,
   sendVideo,
+  sendVoice,
   signal,
 }) {
   if (file.mediaType?.startsWith('video/') && typeof sendVideo === 'function') {
@@ -47,6 +54,18 @@ async function sendMaterializedArtifact(file, {
       };
     } catch (error) {
       if (isAbort(error, signal) || error?.code !== 'artifact-provider-rejected') {
+        throw error;
+      }
+    }
+  }
+  if (isVoiceMaterial(file) && typeof sendVoice === 'function') {
+    try {
+      return {
+        presentation: 'voice',
+        result: await sendVoice(file),
+      };
+    } catch (error) {
+      if (isAbort(error, signal) || error?.code === 'artifact-delivery-uncertain') {
         throw error;
       }
     }
@@ -86,6 +105,7 @@ export async function deliverOutboundArtifacts({
   sendFile,
   sendImage,
   sendVideo,
+  sendVoice,
   sendFailureNotice,
   onFailure,
   logger,
@@ -109,6 +129,7 @@ export async function deliverOutboundArtifacts({
           sendFile,
           sendImage,
           sendVideo,
+          sendVoice,
           signal,
         });
         signal?.throwIfAborted();

@@ -6,6 +6,25 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Added / 新增
+
+- 群里的服务消息（置顶、话题新建/改名/关闭、群名变更等）不再落进「只支持文本、图片和文件」的提示或一个空的回合，而是渲染成文本交给 agent 并附上原始字段，被置顶的富消息还会从 `rich_message` 里读出正文；Telegram 已知的内容类型（贴纸、位置、投票、圆视频）行为不变，不认识的服务字段也会带着取值上报，而不是静默空回合。服务事件不需要 @ 提及，但仍然服从群触发规则：`off` 依旧沉默，发送者名单照旧决定谁能唤醒机器人。中英俄文案齐全。
+  Chat service messages — a pin, a forum topic created, renamed or closed, a chat title change — no longer end in the "only text, images and files are supported" notice or in an empty turn: they are rendered as text for the agent with their raw fields, and a pinned rich message is read through `rich_message`. Content kinds Telegram already handled (stickers, locations, polls, video notes) are unchanged, and an unrecognised service field is reported with its values instead of a silent empty turn. A service event needs no mention, yet the group trigger rules still apply: `off` stays silent and the sender lists keep deciding who may wake the bot. Chinese, English and Russian strings ship with it.
+
+- 新增语音投递：`audio/ogg`（`.ogg`/`.oga`/`.opus`）的产物在 Telegram 上按语音消息发出（新增 `sendVoice`），扩展名表补上音频类型，因此这类产物标为 `audio/ogg` 而不是 `application/octet-stream`；没有语音发送器的渠道退回按文件发送，语音被明确拒绝时也退回文件，而不是把文件丢掉。
+  Voice delivery: an `audio/ogg` artifact (`.ogg`/`.oga`/`.opus`) is sent on Telegram as a voice note through the new `sendVoice`, and the extension table now knows the audio types, so such an artifact is labelled `audio/ogg` instead of `application/octet-stream`. A channel without a voice sender falls back to the file sender, and a definitive voice rejection falls back to the file rather than dropping it.
+
+### Fixed / 修复
+
+- 群历史工具从来没有看到 Session 事件：`session/event` 与 `session/disposed` 注册时漏了 `{ global: true }`，而 dsh-session 通过 `scopeTarget()` 的 carrier 派发，作用域标签不同的监听器会被过滤掉，于是群请求授予的归档访问从未被记录，Session 结束时也不会被清除。新增回归测试用真实 cordis carrier 复现该过滤。
+  Group history tools never observed Session events: `session/event` and `session/disposed` were registered without `{ global: true }`, while dsh-session dispatches them through the carrier from `scopeTarget()`, which drops a listener carrying a different scope tag — so the archive access a group request grants was never recorded and was never dropped when the Session went away. A regression test reproduces the filter with a real cordis carrier.
+
+- 同一个文件既由 `dsh_im_return_file` 上报、又被 host 的 `present` 记录时，过去会发两次；现在 `present` 的采纳会让位给本回合已经排队的同内容（摘要）文件，多余的那份按普通废弃产物释放。注册表本身仍然不做去重，只改采纳路径。
+  A file that was both returned through `dsh_im_return_file` and recorded by the host `present` tool used to arrive twice; an adoption now yields to a file of the same content that is already queued for the Turn, and the extra artifact is released like any other discarded one. The registry itself still does no deduplication — only the adoption path yields.
+
+- 以 `rich_message` 块形式到达的文本过去被当成未知服务事件，正文被丢弃：消息没有 `text` 字段，于是话根本没送到。现在 `rich_message` 是内容字段，其块按普通服务文本读取，这类消息在提及判断里也算纯文本。
+  Text that arrived as `rich_message` blocks was reported as an unknown service event and its words were dropped: with no `text` field there was nothing to read, so the message simply never arrived. `rich_message` is now a content field, its blocks are read like other service text, and such a message counts as plain text for mention purposes.
+
 ## [5.12.0] - 2026-12-05
 
 ### Fixed / 修复
@@ -2426,4 +2445,3 @@ Thanks to [@Dong09](https://github.com/Dong09) for the Matrix conversation-conte
 [0.13.0]: https://github.com/xmanrui/dsh-im/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/xmanrui/dsh-im/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/xmanrui/dsh-im/releases/tag/v0.11.0
-

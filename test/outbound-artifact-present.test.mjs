@@ -6,6 +6,8 @@ import test from 'node:test';
 
 import {
   OutboundArtifactRegistry,
+  OUTBOUND_ARTIFACT_TOOL,
+  createOutboundArtifactTool,
   materializeOutboundArtifact,
   releaseOutboundArtifact,
 } from '../src/channels/shared/semantic/artifact.mjs';
@@ -96,4 +98,31 @@ test('an unreadable presented path does not break the turn', async (t) => {
   assert.equal(registry.take('session-present', 4).length, 0);
   assert.equal(warnings.length, 1);
   assert.match(JSON.stringify(warnings[0]), /could not adopt/);
+});
+
+test('a file both returned by the tool and presented by the host is delivered once', async (t) => {
+  const { workspace, registry, session, logger } = await fixture(t);
+  const file = join(workspace, 'report.md');
+  await writeFile(file, 'the same bytes');
+
+  // The return-file tool stages and commits the file under the same Turn the
+  // present adoption later reports.
+  const tool = createOutboundArtifactTool({ registry });
+  const execution = {
+    name: OUTBOUND_ARTIFACT_TOOL,
+    callId: 'call-return-1',
+    rootCallId: 'call-return-1',
+    token: Symbol('call-return-1'),
+    agent: { session },
+  };
+  await tool.definition.execute({ path: 'report.md' }, execution);
+  tool.onResult(execution, { isError: false });
+
+  registry.adoptPresented(session, presentedEvent(4, [{ path: file }]), { logger });
+  await registry.adoptionsSettled('session-present', 4);
+
+  const artifacts = registry.take('session-present', 4);
+  assert.equal(artifacts.length, 1, 'one file, one delivery');
+  assert.equal(artifacts[0].fileName, 'report.md');
+  for (const artifact of artifacts) releaseOutboundArtifact(artifact);
 });
