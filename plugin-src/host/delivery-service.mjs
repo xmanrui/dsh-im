@@ -272,11 +272,21 @@ export class DeliveryService {
       return {
         botId: id,
         channel: adapter.channel,
-        suggestions: suggestions.map((suggestion) => normalizeDeliveryTarget(
-          adapter.channel,
-          suggestion,
-          { targetIdRequired: false },
-        )),
+        suggestions: suggestions.map((suggestion) => {
+          // Only the two display fields cross the management RPC boundary.
+          const { context: display, ...target } = suggestion ?? {};
+          const { speakerName, lastSpokeAt } = display ?? {};
+          const context = {
+            ...(typeof speakerName === 'string' && speakerName.trim()
+              ? { speakerName: speakerName.trim().slice(0, 80) } : {}),
+            ...(typeof lastSpokeAt === 'string' && Number.isFinite(Date.parse(lastSpokeAt))
+              ? { lastSpokeAt } : {}),
+          };
+          return {
+            ...normalizeDeliveryTarget(adapter.channel, target, { targetIdRequired: false }),
+            ...(Object.keys(context).length ? { context } : {}),
+          };
+        }),
       };
     } catch (error) {
       throw publicOperationError(error);

@@ -736,3 +736,19 @@ test('an unresolved second binding cannot make the first chat look unique', asyn
   }), false);
   assert.equal(first.offers.length + second.offers.length, 0);
 });
+
+test('DeliveryService exposes only display context from suggestion adapters', async () => {
+  const service = createDeliveryService();
+  const adapter = memoryAdapter();
+  adapter.listSuggestions = () => [{
+    kind: 'chat', route: { chatId: '123' },
+    context: { speakerName: ' Speaker ', lastSpokeAt: '2026-01-02T03:04:05.000Z', speakerId: 'do-not-return' },
+  }, {
+    kind: 'chat', route: { chatId: '456' }, context: { speakerId: 'another-id', lastSpokeAt: 'invalid' },
+  }];
+  service.registerAdapter(adapter);
+  assert.deepEqual((await service.listSuggestions('bot_one')).suggestions, [{
+    kind: 'chat', route: { chatId: '123' },
+    context: { speakerName: 'Speaker', lastSpokeAt: '2026-01-02T03:04:05.000Z' },
+  }, { kind: 'chat', route: { chatId: '456' } }]);
+});
