@@ -109,6 +109,24 @@ test('runtime normalization turns group rules into addressed flags', () => {
   }).addressed, false);
 });
 
+test('a menu-picked /command@bot counts as a mention in a group', () => {
+  const options = { botId: 999, username: 'harness_bot' };
+  const mention = normalizeGroupTriggers({ defaults: { mode: 'mention' } });
+  const command = (text, extra = {}) => {
+    const built = update({ text });
+    built.message.entities = [{ type: 'bot_command', offset: 0, length: text.split(' ')[0].length }];
+    return normalizeTelegramUpdate({ ...built, message: { ...built.message, ...extra } }, {
+      ...options, groupTriggers: mention,
+    });
+  };
+  const picked = command('/status@harness_bot');
+  assert.equal(picked.addressed, true);
+  assert.equal(picked.content, '/status');
+  assert.equal(command('/status@Harness_Bot now').addressed, true, 'case-insensitive, with arguments');
+  assert.equal(command('/status@other_bot').addressed, false, 'a command for another bot is ignored');
+  assert.equal(command('/status').addressed, false, 'a bare command is not a mention');
+});
+
 test('group references parse without the network', () => {
   assert.deepEqual(parseGroupReference(' -1001234567890 '), {
     chatId: '-1001234567890', query: '-1001234567890', numeric: true,
