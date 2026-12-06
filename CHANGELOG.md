@@ -11,6 +11,12 @@ This file records the notable changes in each dsh-im release. Its format follows
 - Slack 的机器人/应用消息白名单新增「免 @ 白名单」：命中频道与发送者白名单的机器人消息，只有发送者同时列入免 @ 白名单时才不需要 @ 本机器人即可触发；该列表必须是机器人/应用白名单的子集，留空保持原有必须 @ 的行为。
   Slack's bot/app message whitelist gains an explicit no-mention list: an admitted bot message triggers without a mention only when its sender is also listed there. The list must be a subset of the bot/app whitelist, and an empty list keeps the original mention requirement.
 
+- 群里的服务消息（置顶、话题新建/改名/关闭、群名变更等）不再落进「只支持文本、图片和文件」的提示或一个空的回合，而是渲染成文本交给 agent 并附上原始字段，被置顶的富消息还会从 `rich_message` 里读出正文；Telegram 已知的内容类型（贴纸、位置、投票、圆视频）行为不变，不认识的服务字段也会带着取值上报，而不是静默空回合。服务事件不需要 @ 提及，但仍然服从群触发规则：`off` 依旧沉默，发送者名单照旧决定谁能唤醒机器人。中英俄文案齐全。
+  Chat service messages — a pin, a forum topic created, renamed or closed, a chat title change — no longer end in the "only text, images and files are supported" notice or in an empty turn: they are rendered as text for the agent with their raw fields, and a pinned rich message is read through `rich_message`. Content kinds Telegram already handled (stickers, locations, polls, video notes) are unchanged, and an unrecognised service field is reported with its values instead of a silent empty turn. A service event needs no mention, yet the group trigger rules still apply: `off` stays silent and the sender lists keep deciding who may wake the bot. Chinese, English and Russian strings ship with it.
+
+- 新增语音投递：`audio/ogg`（`.ogg`/`.oga`/`.opus`）的产物在 Telegram 上按语音消息发出（新增 `sendVoice`），扩展名表补上音频类型，因此这类产物标为 `audio/ogg` 而不是 `application/octet-stream`；没有语音发送器的渠道退回按文件发送，语音被明确拒绝时也退回文件，而不是把文件丢掉。
+  Voice delivery: an `audio/ogg` artifact (`.ogg`/`.oga`/`.opus`) is sent on Telegram as a voice note through the new `sendVoice`, and the extension table now knows the audio types, so such an artifact is labelled `audio/ogg` instead of `application/octet-stream`. A channel without a voice sender falls back to the file sender, and a definitive voice rejection falls back to the file rather than dropping it.
+
 ### Fixed / 修复
 
 - 飞书私聊表单将密钥保存到 DSH 时，仅允许发起请求的 Bot 使用，保存成功后会正确更新原卡片。已有密钥的授权请求会提示前往 DSH 确认。会话切换后，旧会话的密钥请求不会发到新会话。（#716）
