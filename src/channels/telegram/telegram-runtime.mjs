@@ -104,10 +104,13 @@ function mentionedUsername(message, username) {
     [message?.caption, message?.caption_entities],
   ].some(([text, entities]) => typeof text === 'string' && Array.isArray(entities)
     && entities.some((entity) => {
-      if (entity?.type !== 'mention' || !Number.isInteger(entity.offset)
+      if (!['mention', 'bot_command'].includes(entity?.type) || !Number.isInteger(entity.offset)
         || !Number.isInteger(entity.length)) return false;
-      return text.slice(entity.offset, entity.offset + entity.length).toLowerCase()
-        === `@${username.toLowerCase()}`;
+      const covered = text.slice(entity.offset, entity.offset + entity.length).toLowerCase();
+      // A command picked from the group menu is `/cmd@bot`: the suffix addresses this bot.
+      return entity.type === 'mention'
+        ? covered === `@${username.toLowerCase()}`
+        : covered.endsWith(`@${username.toLowerCase()}`) && covered.startsWith('/');
     }));
 }
 
