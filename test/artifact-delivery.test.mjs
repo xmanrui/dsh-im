@@ -106,6 +106,70 @@ test('image artifacts prefer the native image sender', async (t) => {
   await assertReleased(artifact);
 });
 
+test('an extensionless generated image gains its image extension and media type', async (t) => {
+  // DSH image generation can land a file named `original` with no extension;
+  // without sniffing it is typed application/octet-stream and Discord shows a
+  // bare file with no preview (xmanrui/dsh-im#660).
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const artifact = await committedArtifact(t, 'original', png);
+  const calls = [];
+
+  const delivery = await deliverOutboundArtifacts({
+    artifacts: [artifact],
+    channelKey: 'test',
+    sendImage: async (file) => {
+      calls.push(`image:${file.fileName}:${file.mediaType}`);
+      return { id: 'image-1' };
+    },
+    sendFile: async () => calls.push('file'),
+  });
+
+  assert.deepEqual(calls, ['image:original.png:image/png']);
+  assert.equal(delivery.receipt.presentation, 'test-image');
+  assert.equal(delivery.artifactsSent, 1);
+  await assertReleased(artifact);
+});
+
+test('an extensionless JPEG gains a .jpg extension', async (t) => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 1, 2, 3]);
+  const artifact = await committedArtifact(t, 'original', jpeg);
+  const calls = [];
+
+  const delivery = await deliverOutboundArtifacts({
+    artifacts: [artifact],
+    channelKey: 'test',
+    sendImage: async (file) => {
+      calls.push(`image:${file.fileName}:${file.mediaType}`);
+      return { id: 'image-1' };
+    },
+    sendFile: async () => calls.push('file'),
+  });
+
+  assert.deepEqual(calls, ['image:original.jpg:image/jpeg']);
+  assert.equal(delivery.artifactsSent, 1);
+  await assertReleased(artifact);
+});
+
+test('an extensionless non-image keeps its name and stays a generic file', async (t) => {
+  const artifact = await committedArtifact(t, 'original', Buffer.from([1, 2, 3, 4, 5]));
+  const calls = [];
+
+  const delivery = await deliverOutboundArtifacts({
+    artifacts: [artifact],
+    channelKey: 'test',
+    sendImage: async () => calls.push('image'),
+    sendFile: async (file) => {
+      calls.push(`file:${file.fileName}:${file.mediaType}`);
+      return { id: 'file-1' };
+    },
+  });
+
+  assert.deepEqual(calls, ['file:original:application/octet-stream']);
+  assert.equal(delivery.receipt.presentation, 'test-file');
+  assert.equal(delivery.artifactsSent, 1);
+  await assertReleased(artifact);
+});
+
 test('video artifacts prefer the native video sender', async (t) => {
   const artifact = await committedArtifact(t, 'result.mp4', Buffer.from([1, 2, 3]));
   const calls = [];
