@@ -11,6 +11,10 @@ const ARTIFACT_KIND = 'dsh-im-outbound-artifact';
 const ARTIFACT_READ_CHUNK_BYTES = 64 * 1024;
 const MIME_BY_EXTENSION = new Map([
   ['.csv', 'text/csv'],
+  ['.oga', 'audio/ogg'],
+  ['.ogg', 'audio/ogg'],
+  ['.opus', 'audio/opus'],
+  ['.mp3', 'audio/mpeg'],
   ['.doc', 'application/msword'],
   ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
   ['.gif', 'image/gif'],
@@ -410,7 +414,17 @@ export class OutboundArtifactRegistry {
       sessionId, turn, workspace, file, logger,
     }))).then((artifacts) => {
       for (const artifact of artifacts) {
-        if (artifact) this.#commitArtifact(artifact);
+        if (!artifact) continue;
+        // One answer can name the same file twice: `dsh_im_return_file` commits
+        // it as a tool result and `present` reports it here. The user asked for
+        // one file and gets one, so an adoption whose content is already queued
+        // for this Turn is released instead of sent a second time. The registry
+        // itself stays free of deduplication — only the adoption path yields.
+        if (this.#heldContent(keyForTurn, artifact)) {
+          cleanupArtifactStorage(artifact);
+          continue;
+        }
+        this.#commitArtifact(artifact);
       }
     });
     const pending = this.#adoptions.get(keyForTurn) ?? [];
@@ -427,6 +441,19 @@ export class OutboundArtifactRegistry {
     if (!pending) return;
     await Promise.allSettled(pending);
     if (this.#adoptions.get(keyForTurn) === pending) this.#adoptions.delete(keyForTurn);
+  }
+
+  /**
+   * Whether this Turn already holds an artifact with the same content, either
+   * committed for delivery or staged by a tool that has not finished yet.
+   */
+  #heldContent(keyForTurn, artifact) {
+    for (const entries of [this.#turns.get(keyForTurn), this.#stagedTurns.get(keyForTurn)]) {
+      for (const existing of entries?.values() ?? []) {
+        if (existing.digest === artifact.digest) return true;
+      }
+    }
+    return false;
   }
 
   async #snapshotPresentedFile({ sessionId, turn, workspace, file, logger }) {
