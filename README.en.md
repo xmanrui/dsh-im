@@ -11,6 +11,7 @@
   <p>
     <img src="https://dsh-im-random-badge.xmanrui-dsh-im.workers.dev" alt="滑动变祖器：今天是梁子或今天是梁圣（随机）">
     <a href="LICENSE"><img src="https://img.shields.io/github/license/xmanrui/dsh-im" alt="MIT license"></a>
+  <a href="https://github.com/xmanrui/dsh-im/actions/workflows/dshq.yml"><img src="https://raw.githubusercontent.com/xmanrui/dsh-im/gh-pages/dshq.svg" alt="dshq" height="20"></a>
     <a href="#recognition"><img src="https://img.shields.io/badge/DeepSeek%20Harness-Official%20Sponsorship-4176E6?style=flat" alt="DeepSeek Harness Official Sponsorship"></a>
     <a href="https://deepseek1024.com/"><img src="https://img.shields.io/badge/deepseek1024-Top%2010%20Downloads-D97706?style=flat" alt="deepseek1024 Top 10 Downloads"></a>
     <a href="https://dshfind.com/zh/plugins/xmanrui/dsh-im"><img src="https://img.shields.io/badge/dshfind-%E5%88%86%E7%B1%BB%E7%AC%AC%E4%B8%80-d97706" alt="dshfind: 分类第一"></a>
