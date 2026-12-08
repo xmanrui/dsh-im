@@ -5,6 +5,12 @@ import {
   normalizeAccessPolicy,
   validateAccessPolicy,
 } from '../../src/channels/shared/access-policy.mjs';
+import {
+  EMPTY_SLACK_BOT_MESSAGE_ACCESS,
+  SLACK_BOT_MESSAGE_ACCESS_ENDPOINT,
+  normalizeSlackBotMessageAccess,
+  safeNormalizeSlackBotMessageAccess,
+} from '../../src/channels/slack/bot-message-access.mjs';
 import { h, localizeText, localizeTemplate } from './i18n.js';
 
 export const ACCESS_POLICY_ENDPOINT = 'bot.access-policy.set';
@@ -147,6 +153,69 @@ function policyFromSnapshot(value, botId) {
   return normalizeAccessPolicy(bot?.accessPolicy ?? source?.accessPolicy ?? source?.policy);
 }
 
+function botMessageAccessFromSnapshot(value, botId) {
+  const source = value?.snapshot ?? value;
+  const bot = Array.isArray(source?.bots)
+    ? source.bots.find((entry) => entry?.botId === botId)
+    : null;
+  return bot?.botMessageAccess === undefined
+    ? null
+    : safeNormalizeSlackBotMessageAccess(bot.botMessageAccess);
+}
+
+function whitelistText(ids) {
+  return Array.isArray(ids) ? ids.join('\n') : '';
+}
+
+function parseWhitelistText(value) {
+  return String(value ?? '')
+    .split(/[\s,]+/u)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+function SlackBotMessageAccessEditor({
+  channelsText,
+  sendersText,
+  disabled = false,
+  onChannelsChange,
+  onSendersChange,
+}) {
+  return h('div', { className: 'dim-accessUsers dim-accessBotMessages' },
+    h('div', { className: 'dim-accessUsersHeading' },
+      h('div', { className: 'dim-accessUsersTitle' },
+        h('strong', null, '机器人消息白名单'))),
+    h('p', { className: 'dim-accessBotHint' },
+      '仅当消息所在频道与发送者同时命中时才接收机器人/应用消息；两项留空则保持默认全部过滤。'),
+    h('div', { className: 'dim-accessBotGrid' },
+      h('label', { className: 'dim-accessField' },
+        h('span', null, 'Channel 白名单'),
+        h('textarea', {
+          rows: 3,
+          value: channelsText,
+          disabled,
+          placeholder: 'C0123456789（每行一个，也可用逗号分隔）',
+          'aria-label': '群聊 机器人消息 Channel 白名单',
+          autoCapitalize: 'none',
+          autoCorrect: 'off',
+          spellCheck: false,
+          onChange: (event) => onChannelsChange(event.target.value),
+        })),
+      h('label', { className: 'dim-accessField' },
+        h('span', null, '机器人/应用白名单'),
+        h('textarea', {
+          rows: 3,
+          value: sendersText,
+          disabled,
+          placeholder: 'B0123456789 / A0123456789 / U0123456789（每行一个，也可用逗号分隔）',
+          'aria-label': '群聊 机器人/应用白名单',
+          autoCapitalize: 'none',
+          autoCorrect: 'off',
+          spellCheck: false,
+          onChange: (event) => onSendersChange(event.target.value),
+        }))));
+}
+
 function commandValue(value) {
   return value === 'allow';
 }
@@ -161,6 +230,7 @@ function ScenePolicyEditor({
   unsupported = false,
   ownerHelp,
   identityHelp,
+  extra = null,
   onChange,
 }) {
   const ownerHelpId = React.useId();
@@ -467,10 +537,17 @@ function ScenePolicyEditor({
                       localizeText('用户'), index + 1,
                     ].join(' '),
                     onClick: () => updateUsers(users.filter((_, userIndex) => userIndex !== index)),
-                  }, '删除')))))));
+                  }, '删除'))))),
+          extra));
 }
 
-export function AccessPolicySettingsPage({ channel, account, rpcCall, onSaved }) {
+export function AccessPolicySettingsPage({
+  channel,
+  account,
+  rpcCall,
+  onSaved,
+  onBotMessageAccessSaved,
+}) {
   const definition = ACCESS_CHANNEL_DEFINITIONS[channel];
   const ownerHelp = CONFIRMED_OWNER_CHANNELS.has(channel)
     ? '已由接入流程确认的所有者可以访问并执行命令，不受本页限制。未识别到所有者身份时，按本页访问设置执行。'
@@ -480,9 +557,19 @@ export function AccessPolicySettingsPage({ channel, account, rpcCall, onSaved })
     : null;
   const initialPolicy = normalizeAccessPolicy(account?.accessPolicy);
   const initialKey = JSON.stringify(initialPolicy);
+  const initialBotMessageAccess = channel === 'slack'
+    ? safeNormalizeSlackBotMessageAccess(account?.botMessageAccess)
+    : EMPTY_SLACK_BOT_MESSAGE_ACCESS;
+  const initialBotMessageAccessKey = JSON.stringify(initialBotMessageAccess);
   const [draft, setDraft] = React.useState(() => clonePolicy(
     initialPolicy ?? DEFAULT_ACCESS_POLICY,
   ));
+  const [channelsText, setChannelsText] = React.useState(
+    () => whitelistText(initialBotMessageAccess.channels),
+  );
+  const [sendersText, setSendersText] = React.useState(
+    () => whitelistText(initialBotMessageAccess.senders),
+  );
   const [saving, setSaving] = React.useState(false);
   const [feedback, setFeedback] = React.useState(null);
 
@@ -490,6 +577,13 @@ export function AccessPolicySettingsPage({ channel, account, rpcCall, onSaved })
     const next = normalizeAccessPolicy(account?.accessPolicy);
     setDraft(clonePolicy(next ?? DEFAULT_ACCESS_POLICY));
   }, [account?.botId, initialKey]);
+
+  React.useEffect(() => {
+    if (channel !== 'slack') return;
+    const next = safeNormalizeSlackBotMessageAccess(account?.botMessageAccess);
+    setChannelsText(whitelistText(next.channels));
+    setSendersText(whitelistText(next.senders));
+  }, [account?.botId, initialBotMessageAccessKey, channel]);
 
   React.useEffect(() => {
     setFeedback(null);
@@ -515,6 +609,20 @@ export function AccessPolicySettingsPage({ channel, account, rpcCall, onSaved })
       if (!saved) throw new Error('服务没有返回已保存的访问策略，请刷新后重试。');
       setDraft(clonePolicy(saved));
       onSaved?.(saved);
+      if (channel === 'slack') {
+        const access = normalizeSlackBotMessageAccess({
+          channels: parseWhitelistText(channelsText),
+          senders: parseWhitelistText(sendersText),
+        });
+        const accessValue = unwrapRpcResult(await rpcCall(SLACK_BOT_MESSAGE_ACCESS_ENDPOINT, {
+          botId: account.botId,
+          access,
+        }));
+        const savedAccess = botMessageAccessFromSnapshot(accessValue, account.botId) ?? access;
+        setChannelsText(whitelistText(savedAccess.channels));
+        setSendersText(whitelistText(savedAccess.senders));
+        onBotMessageAccessSaved?.(savedAccess);
+      }
       setFeedback({ tone: 'success', message: '访问设置已保存。' });
     } catch (error) {
       setFeedback({
@@ -557,6 +665,15 @@ export function AccessPolicySettingsPage({ channel, account, rpcCall, onSaved })
       : identityHelp,
     disabled: saving || definition.groupSupported === false,
     unsupported: definition.groupSupported === false,
+    extra: channel === 'slack'
+      ? h(SlackBotMessageAccessEditor, {
+          channelsText,
+          sendersText,
+          disabled: saving,
+          onChannelsChange: (value) => { setChannelsText(value); setFeedback(null); },
+          onSendersChange: (value) => { setSendersText(value); setFeedback(null); },
+        })
+      : null,
     onChange: (group) => { setDraft((current) => ({ ...current, group })); setFeedback(null); },
   }),
   feedback ? h('p', {

@@ -743,6 +743,7 @@ export function DeliveryTargetSettingsPage({
   const [saving, setSaving] = React.useState(false);
   const [botCopyState, setBotCopyState] = React.useState(null);
   const [accessPolicy, setAccessPolicy] = React.useState(account.accessPolicy);
+  const [botMessageAccess, setBotMessageAccess] = React.useState(account.botMessageAccess);
   // The slash panel page re-reads its baseline from this snapshot after a save,
   // so the saved panel has to land here — a stale account would put the
   // pre-save list back on screen and into the next "copy to other bots" payload.
@@ -752,6 +753,10 @@ export function DeliveryTargetSettingsPage({
   React.useEffect(() => {
     setAccessPolicy(account.accessPolicy);
   }, [account.botId, account.accessPolicy]);
+
+  React.useEffect(() => {
+    setBotMessageAccess(account.botMessageAccess);
+  }, [account.botId, account.botMessageAccess]);
 
   React.useEffect(() => {
     setSlashPanel(account.slashPanel);
@@ -971,9 +976,10 @@ export function DeliveryTargetSettingsPage({
     : activeTab.id === 'access'
     ? h(AccessPolicySettingsPage, {
         channel,
-        account: { ...account, accessPolicy },
+        account: { ...account, accessPolicy, botMessageAccess },
         rpcCall: accessRpcCall,
         onSaved: setAccessPolicy,
+        onBotMessageAccessSaved: setBotMessageAccess,
       })
     : activeTab.id === 'conversation-directory' && channel === 'feishu'
       ? h(FeishuConversationDirectorySettingsPage, { account, rpcCall: accessRpcCall })

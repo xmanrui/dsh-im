@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Added / 新增
+
+- Slack 机器人新增按频道与发送者的机器人/应用消息白名单。默认仍过滤所有 bot/app 消息；仅当消息所在频道和发送者（`bot_id`、`app_id` 或机器人用户 ID）同时命中时才接收，配置位于机器人设置的「访问设置 → 群聊」，保存后立即生效，无需重连。
+  Slack bots gain a per-channel and per-sender bot/app message whitelist. Bot and app messages stay filtered by default and are admitted only when both the channel and the sender (`bot_id`, `app_id`, or bot user ID) match. Configure it under **Access settings → Group chat**; changes apply without reconnecting.
+
 ## [5.12.0] - 2026-12-05
 
 ### Fixed / 修复
