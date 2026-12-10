@@ -272,6 +272,34 @@ test('Code Mode waits for the outer execution result before delivery', async (t)
   releaseOutboundArtifact(artifact);
 });
 
+test('PTC dispatch still commits when the parent carries a token + environment object', async (t) => {
+  const fx = await fixture(t);
+  await writeFile(join(fx.workspace, 'ptc.txt'), 'ptc');
+  const tool = createOutboundArtifactTool({ registry: fx.registry });
+  const rootToken = Symbol('root');
+  // PTC dispatches child tools with parent: { token, environment } so the child
+  // inherits the parent host; a plain nested call passes the bare token.
+  const nested = execution(fx.agent, 'nested', {
+    parent: { token: rootToken, environment: { host: 'host-a', cwd: fx.workspace } },
+    rootCallId: 'root-call',
+  });
+
+  await execute(tool, { path: 'ptc.txt' }, nested);
+  assert.deepEqual(fx.registry.take('session-artifact', 7), []);
+
+  tool.onResult({
+    name: 'run_code',
+    callId: 'root-call',
+    rootCallId: 'root-call',
+    token: rootToken,
+    agent: fx.agent,
+  }, { isError: false });
+
+  const { artifact, file } = await takeFile(fx.registry);
+  assert.equal(file.bytes.toString(), 'ptc');
+  releaseOutboundArtifact(artifact);
+});
+
 test('Session and Turn ownership routes files only to the originating conversation', async (t) => {
   const fx = await fixture(t);
   await writeFile(join(fx.workspace, 'owned.txt'), 'owned');
