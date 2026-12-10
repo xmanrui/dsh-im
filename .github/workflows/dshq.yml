@@ -1,0 +1,24 @@
+name: dshq
+
+# 第三方质量检查（只读分析，不执行插件代码）。
+# 徽章不进仓库：每次跑完重新渲染，推到 gh-pages，README 引用那一份。
+#
+# 分数来自 dshq 的真实模式（Docker 沙箱里跑一个真实 DSH 进程）：
+#   96 / clean。
+# CI 里用 --no-runtime 只做静态分析，结果稳定，也不执行插件。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  quality:
+    uses: Seramys/dshq/.github/workflows/badge.yml@v1
+    with:
+      plugin: .
+      fail-on: broken
