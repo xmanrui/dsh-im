@@ -273,7 +273,7 @@ for (const name of ['@xmanrui/dsh-feishu', '@xmanrui/dsh-weixin', '@xmanrui/dsh-
 const directDependencies = {
   'dingtalk-stream': '2.1.4',
   '@tencent-connect/qqbot-connector': '1.2.0',
-  '@tencent-connect/qqbot-nodejs': '1.0.4',
+  '@tencent-connect/qqbot-nodejs': '1.1.0',
   '@wecom/aibot-node-sdk': '1.0.7',
   qrcode: '1.5.4',
   undici: '7.30.1',

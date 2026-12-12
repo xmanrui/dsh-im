@@ -117,7 +117,7 @@
   "dependencies": {
     "@matrix-org/olm": "3.2.15",
     "@tencent-connect/qqbot-connector": "1.2.0",
-    "@tencent-connect/qqbot-nodejs": "1.0.4",
+    "@tencent-connect/qqbot-nodejs": "1.1.0",
     "@wecom/aibot-node-sdk": "1.0.7",
     "dingtalk-stream": "2.1.4",
     "imapflow": "^2.0.5",
@@ -135,7 +135,8 @@
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-test-renderer": "18.3.1",
-    "semver": "7.8.5"
+    "semver": "7.8.5",
+    "ws": "8.23.1"
   },
   "directories": {
     "doc": "docs",

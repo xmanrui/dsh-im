@@ -1,5 +1,8 @@
 // English translations (qq area). Keys are exact Chinese literals passed to t().
 export default {
+  'QQ 连续拒绝创建会话（{code}），已暂停自动重连。': 'QQ repeatedly rejected session creation ({code}). Automatic reconnection is paused.',
+  'QQ 拒绝创建会话（{code}），将在 {minutes} 分钟后重试。': 'QQ rejected session creation ({code}). Retrying in {minutes} min.',
+  '请检查是否有其他实例在使用该机器人。若已暂停自动重连，请等待约 10 分钟后手动重连。': 'Check whether another instance is using this bot. If automatic reconnection is paused, wait about 10 minutes and reconnect manually.',
   '无法读取 QQ 本地状态，请检查数据目录及访问权限。': 'Unable to read local QQ state. Check the data directory and access permissions.',
   'QQ 本地状态已损坏，但无法备份，原文件已保留。': 'Local QQ state is corrupt and could not be backed up. The original file has been preserved.',
   '无法保存 QQ 本地状态，请检查磁盘空间及目录写入权限。': 'Unable to save local QQ state. Check disk space and directory write permissions.',
