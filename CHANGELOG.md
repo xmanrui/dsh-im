@@ -6,15 +6,40 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+## [5.13.0] - 2026-12-12
+
+### Added / 新增
+
+- 投递目标选择器显示会话信息，支持一次勾选并创建多个目标。飞书主动投递卡片可在同一 Host 中凭签名回执和目标键更新。（#603、#657）
+  The delivery picker shows conversation details and supports creating multiple targets at once. Feishu proactive cards can be updated on the same Host with a signed receipt and target key.
+- Discord 支持通过消息按钮批准或拒绝请求，仅发起人可操作。按钮发送失败时回退到文字审批。（#572）
+  Discord lets the requester approve or reject actions using message buttons, with a text prompt as fallback.
+- QQ 可通过 `/progress` 或助手中心切换工具通知，按节流策略显示工具进度和步骤文字。接入流程可获取待验证的二维码目标。（#557、#606）
+  QQ adds throttled tool progress and step text, with notification controls in `/progress` and the assistant center. Setup exposes the pending QR verification target.
+- 微信按每条入站消息的发送额度安排文字和附件，超出额度的部分暂存在内存中，等该用户下次发消息时继续投递。（#512）
+  Weixin queues text and files beyond the per-message send budget in memory and resumes delivery when the same user sends another message.
+- Telegram 可将自动 Goal 轮次的提问同步到唯一符合条件的私聊，采用 Telegram 或 Web 最先提交的有效回答。（#701）
+  Telegram can route questions from automatic Goal turns to a single eligible DM. The first valid answer from Telegram or the Web wins.
+
+- Slack 机器人新增按频道与发送者的机器人/应用消息白名单。默认仍过滤所有 bot/app 消息；仅当消息所在频道和发送者（`bot_id`、`app_id` 或机器人用户 ID）同时命中时才接收，配置位于机器人设置的「访问设置 → 群聊」，保存后立即生效，无需重连。
+  Slack bots gain a per-channel and per-sender bot/app message whitelist. Bot and app messages stay filtered by default and are admitted only when both the channel and the sender (`bot_id`, `app_id`, or bot user ID) match. Configure it under **Access settings → Group chat**; changes apply without reconnecting.
+
 ### Fixed / 修复
+
+- 飞书修复 WebSocket 半开连接重连、`/watchlist` 表单提交及最终回答段落重复出现在实时进度中的问题。（#697、#699）
+  Feishu reconnects half-open WebSockets, submits `/watchlist` selections correctly and keeps final-answer paragraphs out of live progress.
+- Telegram 群聊可识别从菜单选取的 `/cmd@bot` 为提及。修复 DSH 滚动会话标题中 IM 图标缺失的问题。（#687、#696）
+  Telegram recognizes menu-selected `/cmd@bot` commands as group mentions. IM icons appear again on scrolling DSH session titles.
+- 适配 DSH 0.3 模型目录读取，修复工作区指令影响群聊历史访问，以及 PTC 子调用审批与文件交付关联问题。生成图片缺少可识别扩展名时，按图片内容补全扩展名。（#709、#707、#702、#688）
+  Read model catalogs through the DSH 0.3 model controller, preserve group history access with workspace instructions, and correlate PTC approvals and file deliveries. Generated images with unknown or missing extensions receive a suffix based on their contents.
 
 - Telegram 私聊白名单为空时，发送任意私聊消息即可收到本人的数字 User ID 和设置指引。指引由插件本地回复，不会自动授权、创建会话或调用模型。群聊和白名单已有用户后的陌生人私聊均不会触发指引。([#705](https://github.com/xmanrui/dsh-im/issues/705))
   When the Telegram DM allowlist is empty, any DM gets a local reply with the sender’s numeric User ID and setup instructions. It grants no access, creates no session, and makes no model call. Groups and unlisted senders after setup never receive this reply.
 
-### Added / 新增
+### Security / 安全
 
-- Slack 机器人新增按频道与发送者的机器人/应用消息白名单。默认仍过滤所有 bot/app 消息；仅当消息所在频道和发送者（`bot_id`、`app_id` 或机器人用户 ID）同时命中时才接收，配置位于机器人设置的「访问设置 → 群聊」，保存后立即生效，无需重连。
-  Slack bots gain a per-channel and per-sender bot/app message whitelist. Bot and app messages stay filtered by default and are admitted only when both the channel and the sender (`bot_id`, `app_id`, or bot user ID) match. Configure it under **Access settings → Group chat**; changes apply without reconnecting.
+- 将构建依赖 `protobufjs` 从 7.6.5 更新至 7.6.6，修复递归转换和消息解码问题。
+  Updated the build dependency `protobufjs` from 7.6.5 to 7.6.6 to fix recursive conversion and message decoding issues.
 
 ## [5.12.0] - 2026-12-05
 
