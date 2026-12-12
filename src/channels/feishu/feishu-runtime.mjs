@@ -131,6 +131,7 @@ export class FeishuRuntime {
   #accessPolicy;
   #replyTimeoutMs;
   #connectTimeoutMs;
+  #wsPingTimeoutSec;
   #requestTimeoutMs;
   #wsAgent;
   #logger;
@@ -190,6 +191,7 @@ export class FeishuRuntime {
     repair,
     replyTimeoutMs = 600000,
     connectTimeoutMs = 15000,
+    wsPingTimeoutSec = 15,
     requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
     slashCommands = true,
     slashPanel = null,
@@ -241,6 +243,7 @@ export class FeishuRuntime {
     this.#repair = repair ?? null;
     this.#replyTimeoutMs = replyTimeoutMs;
     this.#connectTimeoutMs = connectTimeoutMs;
+    this.#wsPingTimeoutSec = wsPingTimeoutSec;
     this.#requestTimeoutMs = requestTimeoutMs;
     this.#slashCommands = consumerMode !== 'external-consumer' && Boolean(slashCommands);
     this.#slashPanel = normalizeSlashPanelConfig(slashPanel);
@@ -478,6 +481,10 @@ export class FeishuRuntime {
         ...(this.#wsAgent ? { agent: this.#wsAgent } : {}),
         loggerLevel: this.#lark.LoggerLevel.info,
         handshakeTimeoutMs: this.#connectTimeoutMs,
+        // Arm the SDK pong watchdog. Without it a half-open socket stays
+        // ESTABLISHED forever: no close event fires, the SDK never
+        // reconnects, and connection.status() keeps reporting connected.
+        wsConfig: { pingTimeout: this.#wsPingTimeoutSec },
         onReady: () => {
           if (!isCurrentStart()) return;
           this.#status.feishuLongConnectionState = 'connected';
