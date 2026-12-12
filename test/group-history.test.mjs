@@ -235,6 +235,29 @@ test('Host skill catalogs preserve group access without granting access to other
   close();
 });
 
+test('queued and inline workspace instructions leave group access unchanged', async () => {
+  const registry = new GroupHistoryAccessRegistry();
+  const start = { type: 'turn/start', data: { turn: 1 } };
+  const session = { id: 's', events: [start] };
+  const context = { store: { query: async (groupId) => ({ groupId }) }, groupId: 'g' };
+  const close = registry.open(session.id, 'im', context);
+  const instructions = { source: { kind: 'agent-instructions', form: 'instructions' } };
+  const input = { source: { kind: 'user', rpcId: 'im' } };
+  const observe = (data) => registry.observe(session, { type: 'user/message', data });
+  registry.observe(session, start);
+  registry.claim(session, instructions, 1);
+  assert.equal(registry.resolve(session), null);
+  observe(input);
+  observe(instructions);
+  const [history] = createGroupHistoryTools(registry);
+  assert.deepEqual(await history.execute({}, { agent: { session } }), { groupId: 'g' });
+  observe({ source: { kind: 'user' } });
+  observe(instructions);
+  observe(input);
+  assert.equal(registry.resolve(session), null);
+  close();
+});
+
 test('settings RPC rejects unknown parameters and persists valid retention', async (t) => {
   const { store, groupId } = await fixture(t);
   const rpc = createGroupHistoryRpcHandler(store);

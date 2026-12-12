@@ -25,7 +25,10 @@ export class GroupHistoryAccessRegistry {
   claim(session, message, turn) {
     const id = session?.id ?? session?.header?.id;
     if (!id || !Number.isInteger(turn)) return;
-    const key = this.#key(id, message?.source?.rpcId);
+    // Workspace instructions may arrive inline or through the next-step inbox.
+    const source = message?.source;
+    if (source?.kind === 'agent-instructions' && source.form === 'instructions' && source.rpcId == null) return;
+    const key = this.#key(id, source?.rpcId);
     const request = this.#requests.get(key);
     let scope = this.#turns.get(id);
     if (!scope || scope.turn !== turn) { scope = { turn, keys: new Set(), denied: false }; this.#turns.set(id, scope); }
