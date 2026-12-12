@@ -99,6 +99,41 @@ function catalogFixture() {
   };
 }
 
+test('catalog reads follow the active DSH model controller without retrying failed calls', async () => {
+  const calls = [];
+  const catalog = {
+    groups: [{ id: 'provider', models: [{ id: 'chat' }] }],
+    routableProviders: ['provider'],
+    default: { provider: 'provider', model: 'chat' },
+    failures: [],
+  };
+  const { signal } = new AbortController();
+  let fail = false;
+  const { ctx } = fakeContext({
+    stream() { assert.fail('model lists do not need streams'); },
+    async invoke(request) {
+      const endpoint = `${request.namespace}/${request.method}`;
+      if (endpoint === 'session/list') return { items: [{ sessionId: 'session' }] };
+      calls.push(endpoint);
+      assert.equal(request.signal, signal);
+      assert.deepEqual(request.args, {});
+      if (fail) throw new Error('catalog failed');
+      return catalog;
+    },
+  });
+  let controller;
+  ctx.root.get = (name) => name === 'modelController' ? controller : undefined;
+  const api = modernHarnessApi(ctx);
+  const request = { rpcId: 'models', payload: { sessionId: 'session' } };
+  assert.equal((await api.llm.models(request, signal)).result.ok, true);
+  controller = { catalog() { assert.fail('the Gateway must dispatch catalog reads'); } };
+  assert.deepEqual((await api.llm.models(request, signal)).result.value.groups, catalog.groups);
+  assert.deepEqual((await api.sessions.models(request, signal)).result.value.current, catalog.default);
+  fail = true;
+  assert.equal((await api.llm.models(request, signal)).result.error.message, 'catalog failed');
+  assert.deepEqual(calls, ['session/modelCatalog', 'models/catalog', 'models/catalog', 'models/catalog']);
+});
+
 test('model catalogs share one successful read per Host and expire lazily after 30 seconds', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000 });
   const f = catalogFixture();
