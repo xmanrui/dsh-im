@@ -1405,7 +1405,7 @@ function competitiveApprovalFixture({ native = new Promise(() => {}), deliver } 
   const { events, session } = sessionFixture('snapshotEvents');
   events.push(
     { type: 'turn/start', data: { turn: 1 } },
-    { type: 'tool/code-dispatch-start', data: { subCallId: 'call', name: 'bash', arguments: { command: 'printf safe' } } },
+    { type: 'tool/ptc-dispatch-start', data: { subCallId: 'call', name: 'bash', arguments: { command: 'printf safe' } } },
     { type: 'approval/asked', data: { id: 'approval', callId: 'call', toolName: 'bash' } },
   );
   const request = { agent: { session }, toolName: 'bash', callId: 'call', signal: turn.signal };

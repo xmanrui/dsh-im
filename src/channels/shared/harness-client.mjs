@@ -635,7 +635,8 @@ export function harnessToolCallFromEvent(event) {
   if (event?.type === 'tool/call' && typeof data?.callId === 'string') {
     return { callId: data.callId, name: data.name, arguments: data.arguments };
   }
-  if (event?.type === 'tool/code-dispatch-start' && typeof data?.subCallId === 'string') {
+  if ((event?.type === 'tool/ptc-dispatch-start' || event?.type === 'tool/code-dispatch-start')
+    && typeof data?.subCallId === 'string') {
     let argumentsText;
     try { argumentsText = JSON.stringify(data.arguments); } catch { /* Unserializable details cannot be approved. */ }
     return { callId: data.subCallId, name: data.name, arguments: argumentsText };

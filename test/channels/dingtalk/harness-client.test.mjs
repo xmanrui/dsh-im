@@ -926,8 +926,20 @@ test('approval interactions expose only matching tool calls from the active turn
         arguments: { cmd: 'echo code-mode' },
       },
     });
+    emitEvent('ptc-dispatch-tool-frame', {
+      seq: 45,
+      type: 'tool/ptc-dispatch-start',
+      data: {
+        rootCallId: 'run-code-root',
+        parentCallId: 'run-code-root',
+        subCallId: 'run-code-root:ptc:2',
+        name: 'bash',
+        arguments: { command: 'echo ptc' },
+      },
+    });
     emitApproval('matching-approval-rpc', 'matching-approval', 'call-current-0');
     emitApproval('code-mode-approval-rpc', 'code-mode-approval', 'call-code-1');
+    emitApproval('ptc-approval-rpc', 'ptc-approval', 'run-code-root:ptc:2');
     emitApproval('missing-approval-rpc', 'missing-approval', 'call-missing');
     emitApproval('other-turn-approval-rpc', 'other-turn-approval', 'call-other-turn');
     return {};
@@ -955,6 +967,15 @@ test('approval interactions expose only matching tool calls from the active turn
         callId: 'call-code-1',
         name: 'bash',
         arguments: JSON.stringify({ cmd: 'echo code-mode' }),
+      },
+    },
+    {
+      approvalId: 'ptc-approval',
+      hasToolCall: true,
+      toolCall: {
+        callId: 'run-code-root:ptc:2',
+        name: 'bash',
+        arguments: JSON.stringify({ command: 'echo ptc' }),
       },
     },
     {
