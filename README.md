@@ -136,7 +136,7 @@ Matrix 加密目前仅供非敏感测试：默认 optional 模式尝试启动加
 
 支持图片输入的内置渠道均支持把 JPEG、PNG、WebP 图片，以及以图片文件方式发送的 GIF，连同可选文字说明发送给 Harness；默认每张原图最多接收 30 MB、每条消息最多 20 张；原图保存到会话工作区，模型副本自动缩放或压缩到单张 5 MB、总计 20 MB 以内，仍超限或模型不支持图片时按文件交给模型处理。这四项限制可在「通用设置 → 附件 → 图片输入」调整，对后续消息生效；原图沿用附件保留时长。调高模型输入上限会增加请求体积、处理耗时和模型成本，也仍受平台及宿主限制。iMessage 首版仅支持文本私聊，不包含在图片能力中。飞书下载用户消息中的图片或文件需要租户权限 `im:message:readonly`，确认页将其显示为“获取单聊、群组消息”；飞书目前没有为该下载接口提供仅限图片的更窄权限。扫码新建的应用会默认申请；已有或手动绑定的应用可私聊机器人执行 `/repair`，或在「IM机器人」设置页点击“补全权限”，扫码增量补全该权限、上传机器人图片或文件所需的 `im:resource`、原生命令面板所需的 `application:app_slash_command:read` / `write`，以及卡片回调。
 
-飞书支持直接发送合并转发的「会话记录」，或引用该记录提问：在实际模型输入阶段读取正文，按接口返回的同层顺序和 `upper_message_id` 层级保留消息边界、发送者 ID 与原始时间戳，作为引用资料而非命令处理。展开最多 100 条（含容器）、4 层子消息、7,000 字符，超限和未返回的嵌套正文会明确标记；不额外查询原聊天或嵌套 ID。记录内部图片、文件等只标注“未下载”，请单独发送附件；飞书[资源接口](https://open.feishu.cn/document/server-docs/im-v1/message/get-2)明确不支持合并转发及其子消息。读取仍受[消息内容接口](https://open.feishu.cn/document/server-docs/im-v1/message/get)的权限和可见性限制（群消息还需要 `im:message.group_msg`），失败不会当成已读取空记录。直接转发的文本读取已通过真实机器人验证；引用追问经模拟接口回归测试。
+飞书支持直接发送合并转发的「会话记录」，或引用该记录提问：在实际模型输入阶段读取正文，按接口返回的同层顺序和 `upper_message_id` 层级保留消息边界、发送者 ID 与原始时间戳，作为引用资料而非命令处理。展开最多 100 条（含容器）、4 层子消息、7,000 字符，超限和未返回的嵌套正文会明确标记；不额外查询原聊天或嵌套 ID。记录内部图片、文件等只标注“未下载”，请单独发送附件；飞书[资源接口](https://open.feishu.cn/document/server-docs/im-v1/message/get-2)明确不支持合并转发及其子消息。读取仍受[消息内容接口](https://open.feishu.cn/document/server-docs/im-v1/message/get)的权限和可见性限制（群消息还需要 `im:message.group_msg`），失败不会当成已读取空记录。
 
 ### 群聊天记录与群文件
 
@@ -144,7 +144,7 @@ WhatsApp、飞书、Telegram、Discord、Slack、QQ 支持自动保存实际收�
 
 记录按群共享，独立于机器人、AI 会话和工作区，默认滚动保留 **14 天**。可在 **DSH 设置 → IM机器人 → 齿轮「通用设置」→ 通用** 修改保留天数。只保存实际接收的内容，不回填完整历史；QQ 当前按应用来源隔离，Discord 线程独立保存。
 
-详见[群消息记录与群文件使用指南](docs/group-history.md)：包含六渠道权限与设置步骤、查询示例、存储位置、文件限制和排查方法。WhatsApp、飞书、QQ 已完成文字及文本附件实测；Telegram 已完成文字实测，文件暂未验证；Discord、Slack 待真实群验收。
+详见[群消息记录与群文件使用指南](docs/group-history.md)：包含六渠道权限与设置步骤、查询示例、存储位置、文件限制和排查方法。
 
 ### 超时后的结果补发
 
@@ -440,15 +440,13 @@ Web 与机器人可同时处理同一审批，先提交的「批准一次」或�
 
 最新版 dsh-im 跟随最新版 DSH，本次支持基线为 DSH `0.2.2-rc.5`（Session 格式 v4）。后续功能和修复不再增加旧版 DSH 的兼容分支，已有其他兼容逻辑暂时保留；旧宿主请使用对应的历史插件版本。`package.json` 只声明当前实际验证的宿主版本，不承诺未经验证的未来版本。升级插件后重启 Host 并刷新设置页，使 Host 和客户端使用同一版插件。
 
-dsh-im `5.11.0` 也已验证兼容 DSH `0.2.3-alpha.3`，并在 `dsh.compatibility.dshReleases` 中登记。验证覆盖 Host 集成、866 项针对性回归测试，以及飞书真实消息到模型回复和流式卡片的两轮对话；其他渠道尚未逐一完成该宿主版本的真实收发验证。支持基线仍为 `0.2.2-rc.5`。
+dsh-im `5.11.0` 也已验证兼容 DSH `0.2.3-alpha.3`，并在 `dsh.compatibility.dshReleases` 中登记。支持基线仍为 `0.2.2-rc.5`。
 
 查询模型目录时，插件通过网关调用 DSH `0.3.0-alpha.1` 的 `models/catalog`。未提供独立模型控制器的宿主继续使用 `session/modelCatalog`。请求失败时直接返回错误，不会改用另一个接口重试。
 
 DSH `0.2.2-rc.5` 要求内部网关请求携带调用方 `peer`。所有渠道共用的适配层通过 Host Connection 创建并复用该身份，同时用于普通调用和流式调用，在插件卸载时释放。
 
 适配 0.2.2-rc.5 时需要更新两处与宿主版本绑定的声明：`package.json` 的 `dsh.compatibility`（验证基线）和 `dsh.client.inject`（客户端加载顺序）。客户端槽位服务由 `@deepseek-ai/dsh-client-ui-renderer` 提供，工作区服务由 `@deepseek-ai/dsh-client-ui-workspace` 提供；`@deepseek-ai/dsh-client-runtime` 自 0.1.1-rc.2 后不再发布，`@deepseek-ai/dsh-client-ui-slots` 不是可加载的客户端行，二者都不能写进 `inject`——旧声明在 0.2.2-rc.5 会让客户端行等一个永远不会到达的依赖。`test/package-client-inject.test.mjs` 锁定这份清单，`scripts/verify-package.mjs` 会核对 `dsh.compatibility` 的基线与 `dshReleases` 一致、且 `inject` 不含这两个退役包名。
-
-上下文增强中的来源信息、引导词和引用回复使用 v4 的 `plugin:dsh-im` 来源字段，修复了它们触发的 `SessionFormatError: format v4 message requires a producer-owned source kind`。消息顺序、用户正文和会话级引导词去重沿用原有机制，历史会话由宿主负责迁移。
 
 ```sh
 npm install
@@ -469,8 +467,7 @@ npm run build:lite   # 等价于上一条，不依赖 shell 环境变量语法
 
 - 被排除的渠道在构建期替换成空模块：它们的实现和 SDK 不进入 bundle，也不出现在 Host 的渠道列表与设置页里；
 - 未知渠道名直接让构建失败，避免"少打包了却没发现"；
-- 发布包的 `dependencies` 不变，精简构建只减小产物体积；按下发渠道裁剪依赖属于发布方的后续处理；
-- 实测（v5.10.0，`--channels=feishu`）：`lib/index.js` 10.15 MB → 4.32 MB，`lib/client.js` 1.89 MB → 1.48 MB。
+- 发布包的 `dependencies` 不变，精简构建只减小产物体积；按下发渠道裁剪依赖属于发布方的后续处理。
 
 正式发布使用 `npm publish`：`prepublishOnly` 会先强制全渠道重建并验证包，忽略 `DSH_IM_CHANNELS`，覆盖之前的精简产物。也可用 `npm run build:full` 手动恢复完整版。自用精简包仍可在精简构建后运行 `npm pack`。
 

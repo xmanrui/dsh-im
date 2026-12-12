@@ -131,7 +131,7 @@ Feishu group chats accept messages from other bots that explicitly mention the c
 
 Built-in channels with image input support can send JPEG, PNG, and WebP images, plus GIFs sent as image files, with optional captions to Harness. By default, original images can be up to 30 MB each, with up to 20 images per message. Originals are saved in the Session workspace; model copies are resized or compressed to 5 MB each and 20 MB total. Images that still exceed the budget, or are rejected by a non-vision model, are delivered as workspace files. These four limits can be changed under General settings → Attachments → Image input for subsequent messages. Originals follow attachment retention settings. Higher model limits increase request size, latency and model cost, and remain subject to platform and Host limits. iMessage's MVP supports text DMs only. Downloading images or files from Feishu user messages requires the `im:message:readonly` tenant scope, shown on the confirmation page as **Read direct and group messages**; Feishu currently offers no narrower image-only scope for that download endpoint. Apps created through the built-in QR flow request it by default; for existing or manually connected apps, click **Complete permissions** on the IM Bot settings page and scan the QR code to incrementally add that scope, `im:resource` for uploading bot-sent images or files, `application:app_slash_command:read` / `write` for the native command panel, and the card callback.
 
-Feishu merged-forward records can be sent directly or quoted in a follow-up question. Their text is fetched lazily at prompt time, preserving API sibling order, `upper_message_id` hierarchy, sender IDs and original timestamps as reference data—not local commands. Expansion is bounded to 100 messages (including containers), four child levels and 7,000 characters, with explicit truncation or missing-child markers; no original-chat or nested-ID lookups are performed. Images, files and other embedded media are marked as not downloaded: send those attachments separately. Feishu's [resource API](https://open.feishu.cn/document/server-docs/im-v1/message/get-2) explicitly does not support merged forwards or their children. The [message API](https://open.feishu.cn/document/server-docs/im-v1/message/get) still requires message-read permissions and visibility (`im:message.group_msg` additionally for groups); failures are not presented as successfully read empty records. Reading directly forwarded text was verified with a live bot; quoted follow-ups are covered by mocked regression tests.
+Feishu merged-forward records can be sent directly or quoted in a follow-up question. Their text is fetched lazily at prompt time, preserving API sibling order, `upper_message_id` hierarchy, sender IDs and original timestamps as reference data—not local commands. Expansion is bounded to 100 messages (including containers), four child levels and 7,000 characters, with explicit truncation or missing-child markers; no original-chat or nested-ID lookups are performed. Images, files and other embedded media are marked as not downloaded: send those attachments separately. Feishu's [resource API](https://open.feishu.cn/document/server-docs/im-v1/message/get-2) explicitly does not support merged forwards or their children. The [message API](https://open.feishu.cn/document/server-docs/im-v1/message/get) still requires message-read permissions and visibility (`im:message.group_msg` additionally for groups); failures are not presented as successfully read empty records.
 
 ### Shared group messages and files
 
@@ -139,7 +139,7 @@ WhatsApp, Feishu, Telegram, Discord, Slack, and QQ can automatically save receiv
 
 Records are shared by group, independently of bots, AI Sessions, and workspaces. Retention defaults to a rolling **14 days**, configurable under **DSH Settings → IM Bots → gear icon, General settings → General**. Only received content is saved; full history is not backfilled. QQ archives are currently isolated by app, and Discord threads have separate archives.
 
-See the [group history and shared files guide](docs/group-history.en.md) for all six platforms' permissions and setup steps, query examples, storage, file limits, and troubleshooting. Live tests passed for text and text-file attachments on WhatsApp, Feishu, and QQ. Telegram text passed, with files still untested; Discord and Slack await live group verification.
+See the [group history and shared files guide](docs/group-history.en.md) for all six platforms' permissions and setup steps, query examples, storage, file limits, and troubleshooting.
 
 ### Results after a reply timeout
 
@@ -423,15 +423,13 @@ Startup configuration validation failures also include `file`, `field`, and `iss
 
 The latest dsh-im follows the latest DSH, with DSH `0.2.2-rc.5` (Session format V4) as this update's supported baseline. New features and fixes do not add compatibility branches for older DSH versions; existing unrelated compatibility code remains in place. Older hosts should use the corresponding historical plugin release. `package.json` declares only the host versions actually verified for this build, without promising support for untested future releases. After upgrading the plugin, restart the Host and refresh the settings page so both sides use the same plugin build.
 
-dsh-im `5.11.0` has also been verified with DSH `0.2.3-alpha.3`, now registered in `dsh.compatibility.dshReleases`. Validation covered Host integration, 866 focused regression tests, and two real Feishu conversation turns through model replies and streaming cards. Other channels have not individually undergone live send/receive validation on this host version. The supported baseline remains `0.2.2-rc.5`.
+dsh-im `5.11.0` has also been verified with DSH `0.2.3-alpha.3`, now registered in `dsh.compatibility.dshReleases`. The supported baseline remains `0.2.2-rc.5`.
 
 Model lists and per-session model queries use the DSH `0.3.0-alpha.1` Gateway endpoint `models/catalog` when the dedicated model controller is available. Hosts without that controller continue to use `session/modelCatalog`. A failed request returns its error without retrying the other endpoint.
 
 DSH `0.2.2-rc.5` requires an explicit caller `peer` on internal Gateway requests. The shared adapter creates it through Host Connection, reuses it for unary and streaming calls across all channels, and disposes it when the plugin unloads.
 
 Adapting to 0.2.2-rc.5 touches two host-version-bound declarations: `dsh.compatibility` in `package.json` (the verified baseline) and `dsh.client.inject` (client load order). The slot service now comes from `@deepseek-ai/dsh-client-ui-renderer` and the workspace service from `@deepseek-ai/dsh-client-ui-workspace`; `@deepseek-ai/dsh-client-runtime` stopped shipping after 0.1.1-rc.2 and `@deepseek-ai/dsh-client-ui-slots` is not a loadable client row, so neither belongs in `inject` — naming them on 0.2.2-rc.5 leaves the client row waiting for a dependency that never arrives. `test/package-client-inject.test.mjs` pins the list, and `scripts/verify-package.mjs` checks that the `dsh.compatibility` baseline is one `dshReleases` marks compatible and that `inject` names neither retired package.
-
-Source details, guidance, and quoted replies now use the V4 `plugin:dsh-im` source kind, fixing `SessionFormatError: format v4 message requires a producer-owned source kind`. Message ordering, user text, and session-level guidance deduplication retain their existing behavior. The host owns historical Session migration.
 
 ```sh
 npm install
@@ -452,8 +450,7 @@ npm run build:lite   # same thing, without shell-specific env syntax
 
 - A dropped channel is replaced by an empty module at build time: its implementation and SDK never enter the bundle, and it is absent from the Host channel list and the settings page;
 - an unknown channel name fails the build instead of shipping a bundle that quietly lacks it;
-- the published `dependencies` are unchanged — this shrinks the artifact only; trimming dependencies per deployment stays a packaging decision;
-- measured on v5.10.0 with `--channels=feishu`: `lib/index.js` 10.15 MB → 4.32 MB, `lib/client.js` 1.89 MB → 1.48 MB.
+- the published `dependencies` are unchanged — this shrinks the artifact only; trimming dependencies per deployment stays a packaging decision.
 
 For an official release, `npm publish` runs `prepublishOnly` to rebuild all channels and verify the package, overriding `DSH_IM_CHANNELS` and any previous lite artifacts. Use `npm run build:full` to restore the full build manually. A custom lite build can still be packaged with `npm pack`.
 
