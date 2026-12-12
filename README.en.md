@@ -290,44 +290,6 @@ See the [Proactive Delivery Guide](PROACTIVE_DELIVERY.en.md) ([简体中文](PRO
 
 DSH versions supporting global panels show **IM bots** in the left sidebar, using a thin monochrome outline of the catalog's linked speech bubbles to open the full management panel. Settings → IM bots and the plugin detail page's Open IM bots action remain available. Shells can also embed the panel through the optional `dshImClient` service. See the [client integration guide](docs/client-integration.md) for the contract, compatibility requirements and lifecycle example.
 
-### Session → conversation lookup (host service)
-
-Other plugins may receive only a Session id while needing to know which channel, bot, chat, or topic owns it. The host service `dshIm` exposes a read-only lookup for that purpose:
-
-```js
-const info = await dshIm.describeConversation(sessionId);
-// null — the Session is not owned by an IM conversation
-// otherwise:
-// { channel, botId, botName, conversationKey, chatType,
-//   chatId, threadId, chatTitle,
-//   senderId, senderName, senderUsername, senderIsBot }
-```
-
-- Read-only: no network access, session creation, blocking reply, or thrown error; unknown Sessions return `null`.
-- Data comes from the plugin's state files (`sessions`) and bot configuration; no new core fields are required.
-- `chatType` is `group`, `thread`, or `dm`. Without an author record, `senderId` is derived from the key only where the key names the user: Matrix `direct:dm:<userId>`, `p2p:<id>` (Feishu, Weixin, WeCom app, DingTalk), QQ `c2c:<openid>`, and `direct:<id>` on Telegram and WeCom. On Slack, Discord, WhatsApp, iMessage and others `direct:<id>` names the DM channel, so it is reported as `chatId` and `senderId` stays `null`.
-- The first lookup logs one line per Session; later lookups do not repeat it.
-- The bridge remembers the last inbound author's id and bot flag in the bot state, without storing message text. The display name and username are stored only when context enhancement is enabled for that chat kind (or the channel already exposes a speaker name, as Matrix does); otherwise they are `null`.
-- Links inserted from conversation keys into numeric chat/topic fields are **Telegram-only**; QQ and other channels must use their native route fields and must not be treated as Telegram links.
-
-### The two binding events
-
-A binding change is announced synchronously, so a subscriber keeps its own session → identity table without asking back:
-
-| Event | Emitted when | Payload |
-| --- | --- | --- |
-| `dsh-im/session-pre-bind` | a conversation is bound to a session, before `session.create` | `channel`, `botId`, `sessionId`, `conversationKey`, `chatType`, `chatId`, `threadId`, `senderId`, `senderName` |
-| `dsh-im/session-unbind` | the conversation no longer points at its session: it moved to another one, or the binding was cleared | the same fields without the author; `sessionId` is the old session that was detached |
-
-- Both are synchronous, and the order is detach-then-bind, so a subscriber reads one straight line.
-- Every chat channel emits both events: Telegram, Discord, Email and iMessage through the shared production controller; DingTalk, Feishu, Matrix, QQ, Slack, WeCom (`wecom` and `wecom-app`), Weixin and WhatsApp assemble their own controllers but load their state through the same wrapper. `office` is a job connector with no conversations and emits neither event.
-- A channel with its own controller must not call `new StateStore(path).load()` directly: `createAnnouncedStateStore({ announcer, StateStore, statePath })` loads once per bot, hands back the wrapped store and the `stateForSync` the delivery adapter needs. Prime it at start-up, or the first prompt has nothing to answer from.
-- Only committed writes announce anything: a refused write (`false`) or a rewrite of the same session emits no `unbind`.
-- A subscriber has to be idempotent per `(conversationKey, sessionId)`: a rewritten binding announces the bind again, and nothing in the protocol distinguishes that repeat from a first bind.
-- Clearing one binding (`clearSession`) or every binding (`clearSessions`) emits a `session-unbind` per conversation.
-- A throwing subscriber never breaks message handling.
-- A detach does not erase the session's identity: keeping the row (with a `superseded_at`, for instance) still lets a scheduled task that owns that session deliver into the original chat — only "who owns this conversation" has to be answered from the latest bind.
-
 ### Context enhancement
 
 [Read the context enhancement guide](docs/context-enhancement.md)
@@ -425,12 +387,6 @@ The latest dsh-im follows the latest DSH, with DSH `0.2.2-rc.5` (Session format 
 
 dsh-im `5.11.0` has also been verified with DSH `0.2.3-alpha.3`, now registered in `dsh.compatibility.dshReleases`. The supported baseline remains `0.2.2-rc.5`.
 
-Model lists and per-session model queries use the DSH `0.3.0-alpha.1` Gateway endpoint `models/catalog` when the dedicated model controller is available. Hosts without that controller continue to use `session/modelCatalog`. A failed request returns its error without retrying the other endpoint.
-
-DSH `0.2.2-rc.5` requires an explicit caller `peer` on internal Gateway requests. The shared adapter creates it through Host Connection, reuses it for unary and streaming calls across all channels, and disposes it when the plugin unloads.
-
-Adapting to 0.2.2-rc.5 touches two host-version-bound declarations: `dsh.compatibility` in `package.json` (the verified baseline) and `dsh.client.inject` (client load order). The slot service now comes from `@deepseek-ai/dsh-client-ui-renderer` and the workspace service from `@deepseek-ai/dsh-client-ui-workspace`; `@deepseek-ai/dsh-client-runtime` stopped shipping after 0.1.1-rc.2 and `@deepseek-ai/dsh-client-ui-slots` is not a loadable client row, so neither belongs in `inject` — naming them on 0.2.2-rc.5 leaves the client row waiting for a dependency that never arrives. `test/package-client-inject.test.mjs` pins the list, and `scripts/verify-package.mjs` checks that the `dsh.compatibility` baseline is one `dshReleases` marks compatible and that `inject` names neither retired package.
-
 ```sh
 npm install
 npm run check
@@ -453,8 +409,6 @@ npm run build:lite   # same thing, without shell-specific env syntax
 - the published `dependencies` are unchanged — this shrinks the artifact only; trimming dependencies per deployment stays a packaging decision.
 
 For an official release, `npm publish` runs `prepublishOnly` to rebuild all channels and verify the package, overriding `DSH_IM_CHANNELS` and any previous lite artifacts. Use `npm run build:full` to restore the full build manually. A custom lite build can still be packaged with `npm pack`.
-
-After building, run `node scripts/verify-injected-context.mjs /path/to/built/deepseek-harness` to exercise the bundled context hook against real DSH V4 JSONL persistence. It covers plain messages, source details, guidance, quoted replies, combined blocks, and multipart text, including reopening the log and appending another turn. The script loads components from the supplied host and cleans up its temporary Session directory; no bot credentials or model requests are needed.
 
 IM management uses Harness browser authentication and Host/Origin trust checks by default. Once Harness allows and authenticates access from your LAN address, you can view and configure IM bots without any extra dsh-im configuration.
 
@@ -480,8 +434,6 @@ To additionally restrict IM management to local access, set the following in the
 
 For management HTTP 401 errors, sign in again using a valid launch link. HTTP 403 means access was denied: check DSH trusted hosts, the proxy's Host/Origin handling, and the plugin's `rpcAuthority` setting. When accessing a remote NAS, do not change the browser address to localhost on your own computer. API access does not make every installation eligible for button updates: source/link installations and unsupported runtimes retain their existing restrictions. Installation confirmation, version checks, concurrency locks, and manual restart requirements are unchanged.
 
-After building the plugin, run `node scripts/verify-lan-management.mjs /path/to/built/deepseek-harness` for the LAN management HTTP integration check. It starts the original DSH CLI with an isolated temporary profile and no bot credentials, checks default access, authentication, Host/Origin checks, and explicit `loopback` restrictions, then stops the server and removes the temporary directory. Requests carry LAN Host/Origin values over loopback TCP; a browser on a second device requires separate verification. The original `0.1.5-alpha.1` CLI rejects `--host 0.0.0.0`, so that browser check needs a Harness environment that supports LAN access.
-
 ### Bot chat message language
 
 **Nothing to configure.** Bot chat messages, command help, and the Telegram command menu follow the DeepSeek Harness interface language. Set DSH to English in **Settings → General → Language** and the bot answers in English — the change applies live, with no Host restart and no bot reconnect.
@@ -497,8 +449,6 @@ Chinese is always the fallback language — any text missing from the English di
 Bot messages switch from the next message onward. The Telegram command menu is re-sent to Telegram right away, but **Telegram clients cache the `/` menu**, so your own app can keep showing the previous language for a while even though Telegram already holds the new one. Reopening the app refreshes it, and `getMyCommands` always shows what was actually stored.
 
 One Telegram label is outside a bot's control and does not follow this setting: the blue **Menu** button beside the input box. dsh-im sets it to `MenuButtonCommands`, which the Bot API defines with no text field, so Telegram renders that label in the *reader's own app language*. Only `MenuButtonWebApp` carries text, and it requires a Web App URL.
-
-Run `node scripts/verify-interface-language.mjs /path/to/deepseek-harness` to verify this end to end against an unmodified DSH CLI: it uses an isolated temporary home, asserts each resolution layer over the real `/api` carrier, and checks that a restart and an operator-pinned `language` both behave. Set `DSH_IM_TELEGRAM_TOKEN` to additionally bind a real bot and assert the command menu Telegram itself stores, which is restored when the check finishes.
 
 To pin one language regardless of who is reading the interface, set `language` in the plugin config (also accepts `en-US` or `english`), or set the `DSH_IM_LANGUAGE=en` environment variable:
 
@@ -629,5 +579,3 @@ The initial list is based on user accounts in [GitHub Contributors](https://gith
 <!-- ALL-CONTRIBUTORS-LIST:END -->
 
 The list and contribution types are maintained in [`.all-contributorsrc`](.all-contributorsrc). If someone or a contribution is missing, please open an [issue](https://github.com/xmanrui/dsh-im/issues) or a pull request; non-code contributions are welcome too.
-
-Maintainers can run `npx --yes --package=all-contributors-cli@6.26.1 all-contributors add <username> <type[,type...]>` to add contributors and contribution types. After editing the configuration manually, run `npx --yes --package=all-contributors-cli@6.26.1 all-contributors generate` to update both READMEs. Once the [All Contributors Bot](https://allcontributors.org/en/bot/installation/) is installed for the repository, a comment such as `@all-contributors please add @username for code, doc, test` on an issue or pull request can also update the list.
