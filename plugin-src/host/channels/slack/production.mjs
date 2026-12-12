@@ -4,6 +4,7 @@ import { unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import { SlackConfigStore } from '../../../../src/channels/slack/config-store.mjs';
+import { EMPTY_SLACK_BOT_MESSAGE_ACCESS } from '../../../../src/channels/slack/bot-message-access.mjs';
 import { SlackController } from '../../../../src/channels/slack/slack-controller.mjs';
 import { SlackHarnessClient } from '../../../../src/channels/slack/harness-client.mjs';
 import { SlackRuntime } from '../../../../src/channels/slack/slack-runtime.mjs';
@@ -139,6 +140,9 @@ export async function createProductionController(ctx, config = {}, internals = {
         accessPolicy: accessPolicyProvider(workspaces, botId, {
           channel: 'slack', config: botConfig,
         }),
+        // Read on every event so a saved whitelist applies without reconnecting.
+        botMessageAccess: () => configStore.get(botId)?.botMessageAccess
+          ?? EMPTY_SLACK_BOT_MESSAGE_ACCESS,
         replyTimeoutMs: config.replyTimeoutMs ?? 600_000,
         connectTimeoutMs: config.connectTimeoutMs ?? 20_000,
         logger: {

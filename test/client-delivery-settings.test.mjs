@@ -26,6 +26,7 @@ import { AccountCard as DingtalkAccountCard } from '../plugin-src/client/channel
 import { AccountCard as WecomAccountCard } from '../plugin-src/client/channels/wecom/index.js';
 import { AccountCard as QqAccountCard } from '../plugin-src/client/channels/qq/index.js';
 import { SlackAccountCard } from '../plugin-src/client/channels/slack/index.js';
+import { SLACK_ENDPOINTS } from '../plugin-src/client/channels/slack/api.js';
 import { TelegramAccountCard } from '../plugin-src/client/channels/telegram/index.js';
 import { DiscordAccountCard } from '../plugin-src/client/channels/discord/index.js';
 import { WhatsappAccountCard } from '../plugin-src/client/channels/whatsapp/index.js';
@@ -733,6 +734,87 @@ test('access settings preserve independent mode drafts and save direct and group
     await flush();
   });
   assert.equal(accessHelpButtons(renderer.root).length, 0);
+});
+
+test('Slack access settings save channel and sender whitelists with the access policy', async (t) => {
+  const calls = [];
+  const slackAccount = {
+    ...connectedAccount,
+    botId: 'slack_1234567890abcdef12345678',
+    botName: 'Slack 通知机器人',
+    botMessageAccess: { channels: ['C0123456789'], senders: ['B0123456789'] },
+  };
+  const renderer = await mount(t, {
+    channel: 'slack',
+    account: slackAccount,
+    rpcCall: async (endpoint) => {
+      assert.equal(endpoint, DELIVERY_ENDPOINTS.list);
+      return { ok: true, value: { targets: [] } };
+    },
+    accessRpcCall: async (endpoint, payload) => {
+      calls.push({ endpoint, payload });
+      if (endpoint === ACCESS_POLICY_ENDPOINT) {
+        return { ok: true, value: { bots: [{ ...slackAccount, accessPolicy: payload.policy }] } };
+      }
+      if (endpoint === SLACK_ENDPOINTS.setBotMessageAccess) {
+        return {
+          ok: true,
+          value: { bots: [{ ...slackAccount, botMessageAccess: payload.access }] },
+        };
+      }
+      throw new Error(`unexpected endpoint ${endpoint}`);
+    },
+    onBack() {},
+  });
+
+  await act(async () => {
+    button(renderer.root, '访问设置').props.onClick();
+    await flush();
+  });
+  assert.equal(
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人消息 Channel 白名单',
+    }).props.value,
+    'C0123456789',
+  );
+  assert.equal(
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人/应用白名单',
+    }).props.value,
+    'B0123456789',
+  );
+
+  await act(async () => {
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人消息 Channel 白名单',
+    }).props.onChange({ target: { value: 'C0123456789\nC9999999999, C12345678' } });
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人/应用白名单',
+    }).props.onChange({ target: { value: 'B0123456789\nA9999999999' } });
+    await flush();
+  });
+  await act(async () => {
+    renderer.root.findByProps({ className: 'dim-accessPage' }).props.onSubmit({
+      preventDefault() {},
+    });
+    await flush();
+  });
+
+  const saveCalls = calls.filter((call) => call.endpoint !== SLACK_ENDPOINTS.status);
+  assert.deepEqual(saveCalls.map((call) => call.endpoint), [
+    ACCESS_POLICY_ENDPOINT,
+    SLACK_ENDPOINTS.setBotMessageAccess,
+  ]);
+  assert.deepEqual(saveCalls[1].payload, {
+    botId: slackAccount.botId,
+    access: {
+      channels: ['C0123456789', 'C9999999999', 'C12345678'],
+      senders: ['B0123456789', 'A9999999999'],
+    },
+  });
+  const feedback = renderer.root.findByProps({ className: 'dim-accessFeedback' });
+  assert.equal(feedback.props['data-tone'], 'success');
+  assert.match(textOf(feedback), /访问设置已保存/);
 });
 
 test('access settings keep a failed atomic save visible as an error', async (t) => {
