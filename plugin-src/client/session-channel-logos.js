@@ -35,13 +35,21 @@ function titleOf(row) {
   let title;
   if (row.tagName === 'DIV' && hasClassPart(row, 'sessionRow')) {
     title = [...row.children].find((child) => child.tagName === 'SPAN' && hasClassPart(child, 'title'));
-  } else if (row.tagName === 'BUTTON' && hasClassPart(row, 'searchResultRow')) {
+    // DSH 0.2.3 MarqueeText translates only the inner span. Decorate it so
+    // the logo and replacement title follow the Host's own animation.
+    const travel = title?.firstElementChild;
+    if (travel?.tagName === 'SPAN' && title.childNodes.length === 1
+      && hasClassPart(title, 'text') && hasClassPart(travel, 'travel') && !title.isContentEditable) {
+      title = travel;
+    }
+  } else if (['BUTTON', 'DIV'].includes(row.tagName) && hasClassPart(row, 'searchResultRow')) {
     const heading = [...row.children].find((child) => hasClassPart(child, 'searchResultHeading'));
     title = heading && [...heading.children].find((child) => child.tagName === 'SPAN' && hasClassPart(child, 'searchResultTitle'));
   }
   // Never cover inline rename inputs, highlighted search markup, or a future
   // row structure that this adapter does not understand.
-  return title?.childNodes.length === 1 && title.firstChild.nodeType === 3 ? title : null;
+  return title?.childNodes.length === 1 && title.firstChild.nodeType === 3
+    && !title.isContentEditable ? title : null;
 }
 
 /** Serialize the existing, static SVG glyphs without mounting React nodes. */
@@ -79,10 +87,12 @@ function createInstallation(document) {
   const uris = Object.fromEntries(Object.keys(GLYPHS).map((channel) => [channel, logoUri(document, channel)]));
   style.textContent = `
 ${MARKED}[${TITLE_ATTR}] {
+  /* Keep the Host's clipping on the outer cell. At rest the inner span
+     needs a box for the overlay, with visible overflow for scrollWidth. */
+  display: block;
   position: relative;
   -webkit-text-fill-color: transparent;
   text-overflow: clip !important;
-  overflow: hidden;
 }
 ${MARKED}[${TITLE_ATTR}]::before {
   content: "";
@@ -108,9 +118,10 @@ ${MARKED}[${TITLE_ATTR}]::after {
   text-overflow: ellipsis;
   pointer-events: none;
 }
-/* The Host scrolls the original span and publishes these marquee fade hooks.
-   Let the replacement travel as complete text, not a pre-clipped viewport. */
-${MARKED}[${TITLE_ATTR}]:is([data-scrolled], [data-clipped])::after {
+/* Both the older scrollLeft implementation and MarqueeText's translated
+   child must carry the complete title, without a pre-clipped ellipsis. */
+${MARKED}[${TITLE_ATTR}]:is([data-scrolled], [data-clipped])::after,
+[data-marquee] > ${MARKED}[${TITLE_ATTR}]::after {
   inset-inline-end: auto;
   width: max-content;
   overflow: visible;

@@ -32,6 +32,7 @@ let expanded = true;
 let editing = false;
 let unsupported = false;
 let productionNames = false;
+let marquee = false;
 let opens = 0;
 let menus = 0;
 const root = createRoot(document.getElementById('app'));
@@ -47,8 +48,11 @@ function render() {
         onClick: () => { opens += 1; selected = row.id; render(); },
       },
       h('span', { className: 'status', 'aria-label': '已完成' }, '·'),
-      h('span', { className: productionNames ? '_dsh_title' : '_title_dsh_170', id: `title-${row.id}` },
-        editing && row.id === 'weixin' ? h('input', { defaultValue: row.title, 'aria-label': '重命名' }) : row.title),
+      h('span', {
+        className: (productionNames ? '_dsh_title' : '_title_dsh_170') + (marquee ? ' _dsh_text' : ''),
+        id: `title-${row.id}`,
+      }, editing && row.id === 'weixin' ? h('input', { defaultValue: row.title, 'aria-label': '重命名' })
+        : marquee ? h('span', { className: '_dsh_travel' }, row.title) : row.title),
       h('span', { className: 'time' }, '刚刚'),
       h('button', { 'aria-label': `会话操作 ${row.title}`, onClick: (event) => { event.stopPropagation(); menus += 1; } }, '⋯')))
         : null)),
@@ -59,7 +63,7 @@ function render() {
       h('div', { className: 'message' }, h('strong', null, '聊天正文保持原样'),
         h('p', { id: 'chat-prefix' }, '微信 · 这是一条普通聊天消息'), h('div', { id: 'stream' })),
       h('section', { className: 'search' }, h('h2', null, '搜索结果'),
-        h('button', { id: 'search-row', className: '_searchResultRow_dsh_25', role: 'treeitem', 'aria-selected': false },
+        h(marquee ? 'div' : 'button', { id: 'search-row', className: '_searchResultRow_dsh_25', role: 'treeitem', 'aria-selected': false },
           h('span', { className: '_searchResultHeading_dsh_305' },
             h('span', { id: 'search-title', className: '_searchResultTitle_dsh_313' }, '飞书 · 分析客户反馈')),
           h('small', null, 'dsh-im · 找到一条相关会话'))),
@@ -179,6 +183,47 @@ async function run() {
   render();
   await until(decorated, 'production CSS-module names did not resume');
   checks.push('collapse/expand, detached-node cleanup, production/dev CSS modules, unsupported-structure fallback');
+
+  // DSH 0.2.3 measures the outer cell, then translates only its travel span.
+  marquee = true;
+  rows = initial.map((row) => row.id === 'weixin' ? { ...row, title: `微信 · ${longTitle}` } : row);
+  render();
+  await until(() => initial.slice(0, -1).every((row) =>
+    title(row.id)?.firstElementChild?.getAttribute(mark) === row.channel), 'MarqueeText logos missing');
+  const cell = title('weixin');
+  const travel = cell.firstElementChild;
+  const distance = cell.scrollWidth - cell.clientWidth;
+  assert(!cell.hasAttribute(mark) && distance > 8, 'marquee viewport was covered or lost its overflow');
+  assert(getComputedStyle(travel, '::after').textOverflow === 'ellipsis', 'missing resting ellipsis');
+  assert(document.getElementById('search-title').getAttribute(mark) === 'feishu', 'DIV search result lost its logo');
+  cell.setAttribute('data-marquee', '');
+  travel.style.transform = `translateX(-${distance}px)`;
+  const visual = getComputedStyle(travel, '::after');
+  const end = travel.getBoundingClientRect().left + parseFloat(visual.left) + parseFloat(visual.width);
+  assert(visual.textOverflow !== 'ellipsis' && parseFloat(visual.width) >= visibleWidth - 1,
+    'MarqueeText clips the replacement');
+  assert(end > cell.getBoundingClientRect().left && end <= cell.getBoundingClientRect().right + 1,
+    'MarqueeText tail is outside the viewport');
+  travel.style.removeProperty('transform');
+  cell.removeAttribute('data-marquee');
+  assert(getComputedStyle(travel, '::after').textOverflow === 'ellipsis', 'ellipsis did not return');
+
+  travel.className = '_dsh_unknown';
+  await tick();
+  assert(!cell.hasAttribute(mark) && !travel.hasAttribute(mark), 'unknown nested span was covered');
+  travel.className = '_dsh_travel';
+  await until(() => travel.hasAttribute(mark), 'travel span was not restored');
+  travel.contentEditable = 'true';
+  await tick();
+  assert(!cell.hasAttribute(mark) && !travel.hasAttribute(mark), 'editable travel span was covered');
+  travel.removeAttribute('contenteditable');
+  await until(() => travel.hasAttribute(mark), 'logo did not return after editing');
+  marquee = false;
+  rows = initial;
+  render();
+  await until(decorated, 'plain titles did not recover from MarqueeText');
+  assert(!travel.hasAttribute(mark), 'detached travel span retained its logo');
+  checks.push('MarqueeText overflow, moving tail, editing, unknown markup, cleanup, DIV search results');
 
   let titleMutations = 0;
   const observer = new MutationObserver((records) => { titleMutations += records.length; });
