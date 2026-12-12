@@ -444,6 +444,8 @@ dsh-im `5.11.0` 也已验证兼容 DSH `0.2.3-alpha.3`，并在 `dsh.compatibili
 
 查询模型目录时，插件通过网关调用 DSH `0.3.0-alpha.1` 的 `models/catalog`。未提供独立模型控制器的宿主继续使用 `session/modelCatalog`。请求失败时直接返回错误，不会改用另一个接口重试。
 
+在 DSH 桌面版 `0.3.0-alpha.1` 上实测，[#709](https://github.com/xmanrui/dsh-im/pull/709) 修复后，飞书机器人设置页能列出可用模型，私聊中的 `/models` 和 `/model` 能分别查询模型列表和当前会话模型。普通消息也收到了模型回复，过程卡显示“已完成”。本次验证仅覆盖飞书，宿主支持基线保持不变。
+
 DSH `0.2.2-rc.5` 要求内部网关请求携带调用方 `peer`。所有渠道共用的适配层通过 Host Connection 创建并复用该身份，同时用于普通调用和流式调用，在插件卸载时释放。
 
 适配 0.2.2-rc.5 时需要更新两处与宿主版本绑定的声明：`package.json` 的 `dsh.compatibility`（验证基线）和 `dsh.client.inject`（客户端加载顺序）。客户端槽位服务由 `@deepseek-ai/dsh-client-ui-renderer` 提供，工作区服务由 `@deepseek-ai/dsh-client-ui-workspace` 提供；`@deepseek-ai/dsh-client-runtime` 自 0.1.1-rc.2 后不再发布，`@deepseek-ai/dsh-client-ui-slots` 不是可加载的客户端行，二者都不能写进 `inject`——旧声明在 0.2.2-rc.5 会让客户端行等一个永远不会到达的依赖。`test/package-client-inject.test.mjs` 锁定这份清单，`scripts/verify-package.mjs` 会核对 `dsh.compatibility` 的基线与 `dshReleases` 一致、且 `inject` 不含这两个退役包名。
@@ -638,6 +640,7 @@ dsh web --trusted-host dsh.example.com
     <tr>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/zaakirio" title="zaakirio"><img src="https://avatars.githubusercontent.com/u/90780598?s=80" width="80" alt="zaakir"/><br /><sub><b>zaakir</b></sub></a><br /><a href="https://github.com/xmanrui/dsh-im/commit/dcd7cd64d80bd246e5e85912a7ee62a2d4572c05" title="Code">💻</a> <a href="https://github.com/xmanrui/dsh-im/commit/dcd7cd64d80bd246e5e85912a7ee62a2d4572c05" title="Documentation">📖</a> <a href="https://github.com/xmanrui/dsh-im/commit/dcd7cd64d80bd246e5e85912a7ee62a2d4572c05" title="Tests">⚠️</a> <a href="https://github.com/xmanrui/dsh-im/commit/dcd7cd64d80bd246e5e85912a7ee62a2d4572c05" title="Translation">🌍</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/starskyzheng" title="starskyzheng"><img src="https://avatars.githubusercontent.com/u/12579814?s=80" width="80" alt="starskyzheng"/><br /><sub><b>starskyzheng</b></sub></a><br /><a href="https://github.com/xmanrui/dsh-im/pull/534" title="Code">💻</a> <a href="https://github.com/xmanrui/dsh-im/pull/534" title="Tests">⚠️</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/ZhangjiaxinGZS" title="ZhangjiaxinGZS"><img src="https://avatars.githubusercontent.com/u/187551101?s=80" width="80" alt="Jiaxin"/><br /><sub><b>Jiaxin</b></sub></a><br /><a href="https://github.com/xmanrui/dsh-im/pull/709" title="Code">💻</a> <a href="https://github.com/xmanrui/dsh-im/pull/709" title="Documentation">📖</a> <a href="https://github.com/xmanrui/dsh-im/pull/709" title="Tests">⚠️</a></td>
     </tr>
   </tbody>
 </table>

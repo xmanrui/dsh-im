@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Context } from '@deepseek-ai/cordis';
 
 import { harnessConnection } from '../plugin-src/host/harness-connection.mjs';
 import { modernHarnessApi } from '../plugin-src/host/modern-harness-api.mjs';
@@ -101,37 +102,55 @@ function catalogFixture() {
 
 test('catalog reads follow the active DSH model controller without retrying failed calls', async () => {
   const calls = [];
+  const root = new Context();
+  const peer = {};
   const catalog = {
     groups: [{ id: 'provider', models: [{ id: 'chat' }] }],
     routableProviders: ['provider'],
     default: { provider: 'provider', model: 'chat' },
     failures: [],
   };
-  const { signal } = new AbortController();
-  let fail = false;
+  let signal = new AbortController().signal;
+  let failure;
   const { ctx } = fakeContext({
     stream() { assert.fail('model lists do not need streams'); },
     async invoke(request) {
       const endpoint = `${request.namespace}/${request.method}`;
+      assert.equal(request.peer, peer);
+      assert.equal(request.signal, signal);
       if (endpoint === 'session/list') return { items: [{ sessionId: 'session' }] };
       calls.push(endpoint);
-      assert.equal(request.signal, signal);
       assert.deepEqual(request.args, {});
-      if (fail) throw new Error('catalog failed');
+      request.signal.throwIfAborted();
+      if (failure) throw failure;
       return catalog;
     },
   });
-  let controller;
-  ctx.root.get = (name) => name === 'modelController' ? controller : undefined;
+  ctx[Symbol.for('cordis.root')] = root;
+  ctx.connection = { createPeer: () => peer };
   const api = modernHarnessApi(ctx);
   const request = { rpcId: 'models', payload: { sessionId: 'session' } };
   assert.equal((await api.llm.models(request, signal)).result.ok, true);
-  controller = { catalog() { assert.fail('the Gateway must dispatch catalog reads'); } };
+  const unregister = root.provide('modelController', {
+    catalog() { assert.fail('the Gateway must dispatch catalog reads'); },
+  });
   assert.deepEqual((await api.llm.models(request, signal)).result.value.groups, catalog.groups);
   assert.deepEqual((await api.sessions.models(request, signal)).result.value.current, catalog.default);
-  fail = true;
+  assert.deepEqual(calls.splice(0), ['session/modelCatalog', 'models/catalog', 'models/catalog']);
+
+  failure = new Error('catalog failed');
   assert.equal((await api.llm.models(request, signal)).result.error.message, 'catalog failed');
-  assert.deepEqual(calls, ['session/modelCatalog', 'models/catalog', 'models/catalog', 'models/catalog']);
+  failure = Object.assign(new Error('catalog denied'), { isDSHRemoteError: true, code: 'forbidden' });
+  assert.equal((await api.llm.models(request, signal)).result.error.code, 'forbidden');
+  failure = undefined;
+  signal = AbortSignal.abort();
+  assert.equal((await api.llm.models(request, signal)).result.error.code, 'cancelled');
+  assert.deepEqual(calls.splice(0), ['models/catalog', 'models/catalog', 'models/catalog']);
+
+  await unregister();
+  signal = new AbortController().signal;
+  assert.equal((await api.llm.models(request, signal)).result.ok, true);
+  assert.deepEqual(calls, ['session/modelCatalog']);
 });
 
 test('model catalogs share one successful read per Host and expire lazily after 30 seconds', async (t) => {

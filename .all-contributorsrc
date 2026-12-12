@@ -897,6 +897,26 @@
           "url": "https://github.com/xmanrui/dsh-im/pull/534"
         }
       ]
+    },
+    {
+      "login": "ZhangjiaxinGZS",
+      "name": "Jiaxin",
+      "avatar_url": "https://avatars.githubusercontent.com/u/187551101",
+      "profile": "https://github.com/ZhangjiaxinGZS",
+      "contributions": [
+        {
+          "type": "code",
+          "url": "https://github.com/xmanrui/dsh-im/pull/709"
+        },
+        {
+          "type": "doc",
+          "url": "https://github.com/xmanrui/dsh-im/pull/709"
+        },
+        {
+          "type": "test",
+          "url": "https://github.com/xmanrui/dsh-im/pull/709"
+        }
+      ]
     }
   ]
 }
