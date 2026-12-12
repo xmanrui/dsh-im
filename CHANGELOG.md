@@ -12,6 +12,8 @@ This file records the notable changes in each dsh-im release. Its format follows
   Feishu Session sync now delivers final answers from scheduled tasks, subagent notices and Web turns to the original topic.
 - 修复 WhatsApp 发送一张 HD 照片时机器人回复两次的问题。机器人会跳过标清预览，只处理高清照片。（#691）
   WhatsApp bots now skip the standard-resolution preview of an HD photo and reply only once.
+- 修复 DeepSeek Harness Desktop 0.3 中更新器无法确认当前 profile 的问题。通过 npm 安装的插件可使用内置 CLI 更新，源码链接仍受保护。
+  The updater now identifies the active profile in DeepSeek Harness Desktop 0.3 and uses the bundled CLI for npm updates. Source links remain protected.
 
 ## [5.13.0] - 2026-12-12
 
