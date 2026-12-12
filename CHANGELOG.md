@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- 修复飞书话题绑定的 Session 无法同步最终回答的问题。定时任务、子代理通知和 Web 发起的回答会回复到原话题。（#694）
+  Feishu Session sync now delivers final answers from scheduled tasks, subagent notices and Web turns to the original topic.
+
 ## [5.13.0] - 2026-12-12
 
 ### Added / 新增

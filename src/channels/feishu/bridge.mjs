@@ -1290,6 +1290,12 @@ export class FeishuHarnessBridge {
       this.#acceptedMessageIds.set(messageId, null);
       return this.#finishAccessDecision(event, messageId, access);
     }
+    // Learn only from admitted messages. A native thread's first message
+    // has no root_id and is itself a valid reply anchor.
+    if (key.startsWith('group:') && key.includes(':thread:')) {
+      void this.#state.setThreadAnchor?.(key, nonEmptyString(event.message.root_id) ?? messageId)
+        .catch(() => this.#logger.warn?.('[dsh-feishu] failed to save thread reply anchor'));
+    }
     // Register a managed-topic root only after access is allowed, so a
     // rejected or ignored question never reserves a candidate slot.
     if (this.#mentionTopicReply

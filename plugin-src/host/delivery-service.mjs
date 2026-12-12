@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { normalizeDeliveryTarget } from './delivery-adapter.mjs';
 import { deliverySuggestionFromConversationKey } from './delivery-suggestions.mjs';
+import { parseFeishuTopicKey } from '../../src/channels/feishu/topic-key.mjs';
 import { COMPETITIVE_APPROVAL_CHANNELS } from '../../src/channels/shared/harness-approval.mjs';
 import { t } from '../../src/channels/shared/i18n.mjs';
 import { parseConversationKey } from '../../src/channels/shared/conversation/describe.mjs';
@@ -548,15 +549,16 @@ export class DeliveryService {
 
   /**
    * Describe the conversation a session belongs to, or null when no channel
-   * owns it. Pure lookup: no network, no session creation, no throwing.
+   * owns it. Skip the optional display name for a local-only lookup.
    * @param {string} sessionId harness session id
+   * @param {{includeBotName?: boolean}} [options]
    */
-  async describeConversation(sessionId) {
+  async describeConversation(sessionId, options) {
     if (typeof sessionId !== 'string' || sessionId === '') return null;
     for (const { adapter } of this.#adapters.values()) {
       if (typeof adapter.describeConversationBySession !== 'function') continue;
       try {
-        const described = await adapter.describeConversationBySession(sessionId);
+        const described = await adapter.describeConversationBySession(sessionId, options);
         if (described) return described;
       } catch {
         // A channel that cannot answer must not hide the others.
@@ -630,28 +632,55 @@ export class DeliveryService {
    * Deliver one text to the chat this Session is currently bound to.
    *
    * The address is not configured anywhere beforehand: `describeConversation`
-   * reads the conversation the channel itself keeps for the Session, and its
-   * conversation key becomes the same draft route the manual delivery path
-   * accepts. A Session no channel owns simply has nowhere to go, which is a
+   * reads the conversation the channel itself keeps for the Session. A Feishu
+   * topic requires a bound reply. Other routes use the ordinary draft path.
+   * A Session no channel owns simply has nowhere to go, which is a
    * result rather than an error; a real send failure is thrown like `send()`.
    *
    * @param {string} sessionId harness session id
    * @param {string} text message body
-   * @param {{format?: 'plain'|'markdown', signal?: AbortSignal}} [options]
+   * @param {{format?: 'plain'|'markdown', signal?: AbortSignal, expectedTopic?: {botId:string, conversationKey:string}}} [options]
    * @returns {Promise<{sent: true} | {sent: false, reason: 'unbound'|'unroutable'}>}
    */
-  async deliverSessionText(sessionId, text, { format = 'plain', signal } = {}) {
+  async deliverSessionText(sessionId, text, { format = 'plain', signal, expectedTopic } = {}) {
     if (typeof sessionId !== 'string' || !sessionId
       || typeof text !== 'string' || !text.trim()
       || (format !== 'plain' && format !== 'markdown')) {
       throw deliveryError('bad-request', 'Invalid Session delivery');
     }
     cancellation(signal);
-    const described = await this.describeConversation(sessionId) ?? await this.describeViaDsBot(sessionId);
+    const described = await this.describeConversation(sessionId, { includeBotName: false })
+      ?? await this.describeViaDsBot(sessionId);
     cancellation(signal);
-    if (!described) {
+    // A retry after a card rejection must never follow a rebound Session
+    // into the parent chat, another topic or a different account.
+    if (!described || (expectedTopic && (described.channel !== 'feishu'
+      || described.botId !== expectedTopic.botId || described.conversationKey !== expectedTopic.conversationKey))) {
       this.#warnUndelivered(sessionId, 'unbound', null);
       return { sent: false, reason: 'unbound' };
+    }
+    if (described.channel === 'feishu' && parseFeishuTopicKey(described.conversationKey)) {
+      const registration = this.#adapters.get(described.channel);
+      const adapter = registration?.adapter;
+      if (!adapter?.sendBoundTopicText || !this.#supportsSessionSync(adapter)) {
+        this.#warnUndelivered(sessionId, 'unroutable', described);
+        return { sent: false, reason: 'unroutable' };
+      }
+      const lifetime = registration.controller.signal;
+      const activeSignal = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
+      try {
+        const result = await adapter.sendBoundTopicText(
+          described.botId, { conversationKey: described.conversationKey, sessionId }, text,
+          { signal: activeSignal, format },
+        );
+        if (result?.sent === true) return { sent: true };
+        const reason = result?.reason === 'unbound' ? 'unbound' : 'unroutable';
+        this.#warnUndelivered(sessionId, reason, described);
+        return { sent: false, reason };
+      } catch (error) {
+        cancellation(activeSignal);
+        throw publicOperationError(error);
+      }
     }
     const draft = deliverySuggestionFromConversationKey(described.channel, described.conversationKey);
     if (!draft) {

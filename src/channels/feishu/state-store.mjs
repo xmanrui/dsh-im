@@ -2,6 +2,7 @@ import { deferredStateAccess, normalizeDeferredState } from '../shared/deferred-
 import { createSessionRingSupport, normalizePendingTitles, normalizeSessionRings } from '../shared/session-ring-support.mjs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { isFeishuMessageId, parseFeishuTopicKey } from './topic-key.mjs';
 
 const EMPTY_STATE = Object.freeze({
   version: 1,
@@ -11,6 +12,7 @@ const EMPTY_STATE = Object.freeze({
   deferred: {},
   includeArchivedSessions: false,
   topics: {},
+  threadAnchors: {},
   mirrors: {},
 });
 
@@ -54,6 +56,8 @@ export class StateStore {
           ? parsed.includeArchivedSessions
           : false,
         topics: parsed.topics && typeof parsed.topics === 'object' ? parsed.topics : {},
+        threadAnchors: parsed.threadAnchors && typeof parsed.threadAnchors === 'object'
+          && !Array.isArray(parsed.threadAnchors) ? parsed.threadAnchors : {},
         mirrors: parsed.mirrors && typeof parsed.mirrors === 'object' ? parsed.mirrors : {},
         // A state file written before the navigation ring existed loads unchanged.
         ...(Object.keys(normalizeSessionRings(parsed.rings)).length
@@ -101,11 +105,13 @@ export class StateStore {
 
   async clearSession(key) {
     delete this.#state.sessions[key];
+    delete this.#state.threadAnchors[key];
     await this.#persist();
   }
 
   async clearSessions() {
     this.#state.sessions = {};
+    this.#state.threadAnchors = {};
     await this.#persist();
   }
 
@@ -178,7 +184,19 @@ export class StateStore {
     return [...ids];
   }
 
-  // ── Deferred delivery (persisted: surviving restarts) ───────────────────
+  // Native threads keep their original conversation key. Putting these
+  // anchors in topics would cause #resolveKey to switch to a managed Session.
+  threadAnchorFor(key) {
+    const id = this.#state.threadAnchors[key];
+    return isFeishuMessageId(id) ? id : null;
+  }
+
+  async setThreadAnchor(key, messageId) {
+    if (!parseFeishuTopicKey(key)?.threadId || !isFeishuMessageId(messageId)
+      || this.#state.threadAnchors[key] === messageId) return;
+    this.#state.threadAnchors[key] = messageId;
+    await this.#persist();
+  }
 
   // ── Managed Feishu topics (thread_id → root message, persisted) ────────
 

@@ -93,6 +93,12 @@ A service injection never decides where the turn came from: the context snapshot
 
 The **Two-way Session sync** switch on a delivery target now only affects the candidate range of synced approvals and questions; it is no longer a precondition for Session sync. That candidate range stays private-chat only: mirrored text follows any route the channel persisted (a group, a Slack thread, a Telegram forum topic, a Discord channel), but a question or an approval is offered in a private chat only, because in a group any member could answer it. The first version mirrors current-Host text only—no images, files, cards, tool progress, approvals, or history. A channel with an explicit remote `harnessBaseUrl` is still unsupported.
 
+### Feishu topics
+
+Enable **Deliver model answers** to send final answers to the Feishu topic bound to the Session. This covers bot-managed topics in groups and direct chats, as well as native group threads. **Mirror messages typed in the Web UI** sends Web input to the same topic. Topics need no saved target. The destinations available for manual delivery, synced approvals and questions stay unchanged.
+
+Older bindings may store only a native thread ID. The plugin looks up and verifies a reply anchor inside that thread. If it lacks read access or cannot verify the thread, it skips delivery and keeps the message out of the main chat. Sending the bot a message in the original thread lets it record the anchor. A timeout or an uncertain send result never triggers an automatic retry.
+
 ### Answering automatic goal questions in Telegram
 
 To receive `ask_user_question` during an automatic `/goal` round, bind the Session with `/session`, enable **Two-way Session sync** on the Telegram private chat's delivery target, and enable **Deliver model answers** or **Mirror messages typed in the Web UI** under **General settings → Delivery**. Both global switches affect other bound chats. Enable only **Deliver model answers** if you want questions and final answers without mirroring Web input.
@@ -242,7 +248,7 @@ await ctx.dshIm.send(botId, targetId, '# Daily report\n\n**Checks complete**', {
 
 Channels apply their own message limits and splitting. Feishu proactive cards retain their existing unsplit behavior and do not automatically resend as text after rejection or an uncertain result. Other newly added fallback paths only handle local formatting errors or definite format rejection; they do not resend accepted chunks or retry ambiguous network outcomes. Older Hosts may ignore `format`; load the updated plugin on the Host.
 
-Session sync requests Markdown for the final assistant answer and plain text for mirrored Web input. Both follow the Session binding through the ordinary delivery path and no longer use Feishu's dedicated mirror cards, so Feishu receives that same text.
+Session sync requests Markdown for the final assistant answer and plain text for mirrored Web input. Both follow the current Session binding. In a Feishu topic, the plugin replies inside the thread. It retries once as plain text in the same thread only if Feishu explicitly rejects the card format or size.
 
 A same-Host plugin may also list the saved targets for one bot:
 

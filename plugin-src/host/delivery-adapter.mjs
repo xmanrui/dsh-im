@@ -465,16 +465,16 @@ export function createDeliveryAdapter({
     )),
     /**
      * Reverse lookup for a session: which conversation of this channel owns it.
-     * Reads only what the channel already keeps (its state file), never the
-     * network, and never throws — an unknown session is simply `null`.
+     * Sync delivery only needs the saved binding. Skip the optional account
+     * lookup there so that routing never has to authenticate for a display name.
      */
-    async describeConversationBySession(sessionId) {
+    async describeConversationBySession(sessionId, { includeBotName = true } = {}) {
       const found = await findBySession(workspaces, stateFor, sessionId, channel);
       if (found === null) return null;
       const { botId, binding } = found;
       let botName = null;
       try {
-        if (typeof coreController.describeDeliveryAccount === 'function') {
+        if (includeBotName && typeof coreController.describeDeliveryAccount === 'function') {
           botName = (await coreController.describeDeliveryAccount(botId))?.name ?? null;
         }
       } catch {
@@ -584,6 +584,13 @@ export function createDeliveryAdapter({
       normalizeDeliveryTarget(channel, replacement, { targetIdRequired: false }),
     ),
     deleteTarget: (botId, targetId) => workspaces.deleteDeliveryTarget(botId, targetId),
+    ...(channel === 'feishu' && typeof coreController.sendProactiveText === 'function' ? {
+      // Deliberately outside normalizeDeliveryTarget: only a live Session
+      // binding can produce this internal target. A draft cannot supply it.
+      sendBoundTopicText: (botId, topic, text, options) => coreController.sendProactiveText(
+        botId, { kind: 'session-topic', route: topic }, text, options,
+      ),
+    } : {}),
     async sendText(botId, target, text, options = {}) {
       const normalized = normalizeDeliveryTarget(channel, targetWithoutSessionSync(target));
       if (typeof coreController.sendProactiveText !== 'function') {

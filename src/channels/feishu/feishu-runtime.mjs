@@ -1,5 +1,6 @@
 import { createConnectionDiagnostics, atConnectionStage } from '../shared/connection-error.mjs';
 import { readExternalHistory } from './history-reader.mjs';
+import { isFeishuMessageId, parseFeishuTopicKey } from './topic-key.mjs';
 import { randomUUID } from 'node:crypto';
 import { FeishuHarnessBridge } from './bridge.mjs';
 import { cardActionProbeCard } from './feishu-cards.mjs';
@@ -783,6 +784,83 @@ export class FeishuRuntime {
     return response.data?.message_id;
   }
 
+  // Old state files carry only the native thread_id. Read at most the first
+  // message in that thread, never the parent chat or a different thread.
+  async #threadAnchor(conversationKey, { threadId, chatId }, signal) {
+    const stored = this.#state.threadAnchorFor?.(conversationKey);
+    if (stored) return stored;
+    const response = await this.#client.im.v1.message.list({
+      params: { container_id_type: 'thread', container_id: threadId, sort_type: 'ByCreateTimeAsc', page_size: 1 },
+    }, { signal });
+    signal.throwIfAborted();
+    const item = response?.data?.items?.[0];
+    if (response?.code !== 0 || !item || item.deleted || item.chat_id !== chatId || item.thread_id !== threadId) {
+      return null;
+    }
+    const anchor = item.root_id || item.message_id;
+    return isFeishuMessageId(anchor) ? anchor : null;
+  }
+
+  async #replyToSessionTopic({ conversationKey, sessionId }, data, signal) {
+    const topic = parseFeishuTopicKey(conversationKey);
+    if (!topic || typeof sessionId !== 'string' || !sessionId) return { sent: false, reason: 'unroutable' };
+    const { rootMessageId, threadId, chatId } = topic;
+    const stillBound = () => this.#state.sessionFor(conversationKey) === sessionId;
+    let dispatched = false;
+    let anchor;
+    let response;
+    try {
+      response = await waitForFeishuOperation(async (requestSignal) => {
+        if (!stillBound()) return null;
+        anchor = rootMessageId ?? await this.#threadAnchor(conversationKey, topic, requestSignal);
+        requestSignal.throwIfAborted();
+        // Recheck after the optional lookup and any queued bot transition.
+        if (!anchor || !stillBound()) return null;
+        dispatched = true;
+        return this.#client.im.v1.message.reply({
+          path: { message_id: anchor },
+          data: { ...data, reply_in_thread: true, uuid: randomUUID() },
+        }, { signal: requestSignal });
+      }, { signal, timeoutMs: this.#requestTimeoutMs, stage: 'Session topic reply' });
+    } catch (error) {
+      if (signal.aborted) throw probeError('cancelled', 'Session topic reply cancelled');
+      if (!dispatched) return { sent: false, reason: 'unroutable' };
+      // A timed-out SDK call may still have reached Feishu. Never retry it
+      // as plain text or create a message in the parent chat.
+      response = error?.response?.data;
+    }
+    if (!dispatched) return { sent: false, reason: stillBound() ? 'unroutable' : 'unbound' };
+    // 230049 means the request is still processing. Only a card-format or
+    // size refusal permits another attempt as plain text in this topic.
+    if (Number.isInteger(response?.code) && response.code !== 0 && response.code !== 230049) {
+      const error = probeError('target-rejected', 'Feishu topic reply rejected');
+      error.formatRejected = response.code === 230099 || response.code === 230025;
+      throw error;
+    }
+    const result = response?.data;
+    if (response?.code !== 0 || !isFeishuMessageId(result?.message_id)
+      || (chatId && result.chat_id && result.chat_id !== chatId)
+      || (threadId && result.thread_id && result.thread_id !== threadId)
+      || (result.root_id && result.root_id !== anchor)) {
+      throw probeError('send-result-unknown', 'Feishu topic reply not confirmed');
+    }
+    // A first reply can open the managed topic. Remember the returned
+    // thread so that follow-up messages route to the same Session. Persist
+    // native anchors separately and only after Feishu confirms the reply.
+    try {
+      if (stillBound() && threadId) {
+        await this.#state.setThreadAnchor?.(conversationKey, anchor);
+      } else if (stillBound() && rootMessageId && result.thread_id && result.chat_id
+        && !this.#state.topicRootFor?.(result.thread_id)) {
+        await this.#state.setTopic?.(result.thread_id, { chatId: result.chat_id, rootMessageId });
+      }
+    } catch {
+      // A cache failure cannot turn a successful send into a second attempt.
+      this.#logger.warn?.('[dsh-feishu] failed to save Session topic reply anchor');
+    }
+    return { sent: true };
+  }
+
   async sendProactiveText(target, text, { signal, format = 'plain', receipt = false } = {}) {
     if (!this.#status.ready || !this.#client) {
       const error = new Error('飞书机器人尚未连接');
@@ -796,7 +874,7 @@ export class FeishuRuntime {
       : target?.kind === 'group'
         ? nonEmptyString(target?.route?.chatId)
         : null;
-    if (!receiveIdType || !receiveId) {
+    if (target?.kind !== 'session-topic' && (!receiveIdType || !receiveId)) {
       const error = new TypeError('Invalid Feishu proactive delivery target');
       error.code = 'invalid-target';
       throw error;
@@ -817,13 +895,16 @@ export class FeishuRuntime {
     const activeSignal = signal
       ? AbortSignal.any([signal, this.#abortController.signal])
       : this.#abortController.signal;
+    const data = {
+      msg_type: format === 'markdown' ? 'interactive' : 'text',
+      content: JSON.stringify(content),
+    };
+    if (target.kind === 'session-topic') {
+      return this.#replyToSessionTopic(target.route, data, activeSignal);
+    }
     const response = await waitForFeishuOperation(() => this.#client.im.v1.message.create({
       params: { receive_id_type: receiveIdType },
-      data: {
-        receive_id: receiveId,
-        msg_type: format === 'markdown' ? 'interactive' : 'text',
-        content: JSON.stringify(content),
-      },
+      data: { receive_id: receiveId, ...data },
     }), {
       signal: activeSignal,
       timeoutMs: this.#requestTimeoutMs,
