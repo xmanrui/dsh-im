@@ -6,6 +6,15 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- 修复飞书大文件上传在 15 秒时中断的问题。MP4 现在通过富文本中的视频标签回传，并在可用时显示时长。（#618）
+  Feishu uploads now allow up to 120 seconds. MP4 results appear as videos in rich text posts with their duration when available.
+- 修复模型未输出正文、未调用工具也未交付附件时仍提示完成的问题。空回合现在显示可重试的错误。（#645）
+  Completed turns with no visible text, tool activity or delivered files now report a retryable empty response.
+- 修复飞书仅 @ 模式下在机器人创建的话题中每次追问都要 @ 的问题。应用需能接收未 @ 的群消息。（#680）
+  In mention-only mode, Feishu bots that receive unmentioned group messages can now answer follow-ups in topics they opened without another mention.
+
 ## [5.13.1] - 2026-12-13
 
 ### Fixed / 修复

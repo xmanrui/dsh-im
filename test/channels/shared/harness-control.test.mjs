@@ -358,12 +358,30 @@ test('HarnessClient preserves structured turn failures for channel classificatio
   }
 });
 
-test('HarnessClient returns a localized neutral reply for explicitly completed empty turns', async () => {
+test('a completed turn with no text or tools is a retryable empty response, never a second prompt', async () => {
+  for (const reason of ['completed', { kind: 'completed' }]) {
+    const turn = controlledTurn();
+    const asking = turn.client.ask(turn.id, 'work', { timeoutMs: 2_000 });
+    await turn.admitted;
+    turn.finish({ reason, text: ' \n ' });
+    await assert.rejects(asking, (error) => {
+      assert.ok(error instanceof HarnessTurnError);
+      assert.equal(error.code, 'model-empty-response');
+      assert.equal(error.promptAccepted, true);
+      assert.equal(error.details.turn, 7);
+      assert.equal(classifyMessageFailure(error).code, 'MODEL_EMPTY_REPLY');
+      return true;
+    });
+    assert.equal(turn.calls.filter(({ method }) => method === 'session.prompt').length, 1);
+  }
+});
+
+test('HarnessClient returns a localized neutral reply for completed tool-only turns', async () => {
   try {
     for (const language of ['zh', 'en']) {
       setImHostLanguage(language);
       for (const reason of ['completed', { kind: 'completed' }]) {
-        const turn = controlledTurn();
+        const turn = controlledTurn({ toolAfterText: true });
         const asking = turn.client.ask(turn.id, 'work', { timeoutMs: 2_000 });
         await turn.admitted;
         turn.finish({ reason, text: ' \n ' });

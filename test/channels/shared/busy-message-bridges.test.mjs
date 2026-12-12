@@ -96,7 +96,7 @@ function fixture(channel, { mode = 'queue', canCommand = true } = {}) {
   if (channel === 'dingtalk') bridge = new DingtalkHarnessBridge({ ...options,
     clientId: 'fixture', clientSecret: 'fixture', api: { sendText } });
   if (channel === 'feishu') bridge = new FeishuHarnessBridge({ ...options,
-    allowedSenderOpenIds: new Set(['*']), interactionCards: false, mentionTopicReply: false,
+    botOpenId: 'bot', allowedSenderOpenIds: new Set(['*']), interactionCards: false, mentionTopicReply: false,
     channel: {}, client: { im: { v1: { message: { create: async (request) => {
       await sendText(request); return { code: 0, data: { message_id: 'reply' } };
     } } } } } });

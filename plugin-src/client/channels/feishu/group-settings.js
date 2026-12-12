@@ -141,8 +141,8 @@ export function GroupResponseModeEditor({
   h('p', { className: 'dim-feishuGroupHelp' },
     current === 'mention'
       ? permissionGranted
-        ? '私聊始终响应；群聊仅处理明确 @当前机器人的消息。群消息权限已开通，再次切换无需授权。'
-        : '私聊始终响应；群聊仅处理明确 @当前机器人的消息。也可单独授权采集群消息，保持仅 @ 时回复。'
+        ? '私聊始终响应。群聊中请先 @当前机器人提问。开启话题回复后，可在机器人创建的话题中直接追问。群消息权限已开通。'
+        : '私聊始终响应。群聊中请先 @当前机器人提问。可单独授权接收群消息，在机器人创建的话题中直接追问，群内其他消息仍需 @。'
       : permissionGranted
         ? '已开通“获取群组中所有消息”权限（im:message.group_msg）；机器人会处理群聊中的所有可见消息。'
         : '尚未确认“获取群组中所有消息”权限，请完成飞书授权。'),
@@ -199,7 +199,7 @@ export function MentionTopicReplyEditor({ value = true, disabled = false, onSave
   h('option', { value: 'off' }, '关闭（在会话主窗口回复）'),
   h('option', { value: 'on' }, '开启（自动开启独立飞书话题）')),
   h('p', { className: 'dim-feishuGroupHelp' },
-    '开启后，在群聊或私聊里 @机器人 提问，机器人会在那条消息下新建一个飞书话题并在话题内回答；该话题是一条独立会话，话题里的后续消息都属于同一个会话。只发一个 @机器人（打开菜单）不会新建话题，没有 @机器人 的消息也留在原来的会话里。'),
+    '在群聊或私聊里 @机器人 提问会开启独立话题，后续消息沿用同一会话。群聊中，机器人获得“获取群组中所有消息”权限后，成员可在它创建的话题中直接追问，无需再次 @。只发 @机器人 会打开菜单。'),
   error ? h('p', {
     className: 'dim-feishuGroupError',
     role: 'alert',

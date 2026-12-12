@@ -47,10 +47,14 @@ for (const firstTimeout of ['SDK wait', 'HTTP request']) {
     const patch = () => client.im.v1.message.patch({
       path: { message_id: 'synthetic-message' }, data: { content: '{}' },
     }, lark.withTenantToken('synthetic-test-token'));
+    const firstRequest = once(server, 'request');
     await assert.rejects(waitForFeishuOperation(patch, {
       timeoutMs: firstTimeout === 'SDK wait' ? 100 : 1_000,
       stage: 'step card patch',
     }), firstTimeout === 'SDK wait' ? { code: 'provider-timeout' } : { code: 'ECONNABORTED' });
+    // The SDK wait can expire before a busy event loop dispatches the server's
+    // request callback. Observe that first request before testing recovery.
+    await firstRequest;
     assert.equal(requests, 1, 'the SDK reached the silent HTTP endpoint');
     assert.deepEqual(await waitForFeishuOperation(patch, { timeoutMs: 1_000 }), { code: 0 });
     assert.equal(requests, 2, 'a subsequent request completes without restarting the client');

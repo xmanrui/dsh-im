@@ -655,6 +655,7 @@ export class HarnessReplyTracker {
   #latestText = '';
   #finished = false;
   #reason = null;
+  #hasToolActivity = false;
   #toolNames = new Map();
   #lastToolName = null;
   #transientSeqs = new Set();
@@ -688,6 +689,10 @@ export class HarnessReplyTracker {
 
   get finalAnswer() {
     return this.#finalAssistantText ? this.#finalAssistantText.text : this.answer;
+  }
+
+  get hasToolActivity() {
+    return this.#hasToolActivity;
   }
 
   get reason() {
@@ -821,6 +826,15 @@ export class HarnessReplyTracker {
         continue;
       }
       if (event.data?.turn !== this.#targetTurn) continue;
+
+      // Record work before progress filters can hide it. Some histories retain
+      // just the canonical call, its dispatch, or its result.
+      if (!this.#hasToolActivity) {
+        const content = event.type === 'assistant/message' && event.data.message?.content;
+        this.#hasToolActivity = event.type === 'tool/call' || event.type === 'tool/result'
+          || event.type === 'tool/ptc-dispatch-start' || event.type === 'tool/code-dispatch-start'
+          || (Array.isArray(content) && content.some((part) => part?.type === 'tool-call'));
+      }
 
       if (this.#finalAssistantText) accumulateFinalAssistantText(this.#finalAssistantText, event);
 
@@ -2363,12 +2377,11 @@ export class HarnessClient {
             if (artifactCount > 0) return '';
             if (ownership?.stopRequested) throw turnStoppedError();
             if (artifactHandoffError) throw artifactHandoffError;
-            // A completed turn can do all its work through tools without text.
-            // Missing end reasons retain the existing empty-reply failure.
-            if (tracker.reason != null && harnessTurnSucceeded(tracker.reason)) {
-              return t('本轮处理已结束，没有文本回复。');
-            }
-            throw harnessTurnError(tracker.reason);
+            if (tracker.reason == null) throw harnessTurnError(tracker.reason);
+            // A tool-only turn may already have had side effects. A completed
+            // reasoning-only turn is empty. Neither is safe to resubmit here.
+            if (tracker.hasToolActivity) return t('本轮处理已结束，没有文本回复。');
+            throw new HarnessTurnError('model-empty-response', { reason: tracker.reason });
           }
 
           if (tracker.turn === null && !ownership?.stopRequested) {

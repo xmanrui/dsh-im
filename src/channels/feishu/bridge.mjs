@@ -1010,22 +1010,22 @@ export class FeishuHarnessBridge {
     return this.#stepPushMode;
   }
 
-  #isAddressed(event) {
-    if (event?.message?.chat_type === 'p2p') return true;
-    return this.#isMentioned(event);
-  }
-
-  /**
-   * Whether this message mentions the bot. Unlike #isAddressed — which answers
-   * "does this chat expect a reply at all" and is therefore always true in a
-   * direct chat — this asks the literal question, so a topic is only opened for
-   * a message the reader actually addressed to the bot.
-   */
+  // Only a literal mention can open a new topic or address another bot.
   #isMentioned(event) {
     const mentions = Array.isArray(event?.message?.mentions) ? event.message.mentions : [];
-    if (!this.#botOpenId) return mentions.length > 0;
+    if (!this.#botOpenId) return false;
     return mentions.some((mention) => mention?.id?.open_id === this.#botOpenId
       || mention?.open_id === this.#botOpenId);
+  }
+
+  #managedRoot(message) {
+    const threadId = nonEmptyString(message.thread_id);
+    if (!threadId) return null;
+    const root = this.#state.topicRootFor?.(threadId);
+    if (!root || !root.chatId || root.chatId !== message.chat_id) return null;
+    const rootId = nonEmptyString(message.root_id);
+    if (rootId && rootId !== root.rootMessageId) return null;
+    return nonEmptyString(root.rootMessageId);
   }
 
   /**
@@ -1039,17 +1039,13 @@ export class FeishuHarnessBridge {
    *   excluded: it is a menu request, not a question.
    * - Everything else stays in the chat's shared session.
    */
-  #resolveKey(event) {
+  #resolveKey(event, managedRoot, mentioned) {
     const messageId = nonEmptyString(event?.message?.message_id);
-    const threadId = nonEmptyString(event?.message?.thread_id);
-    if (threadId) {
-      const root = this.#state?.topicRootFor?.(threadId) ?? null;
-      if (root) return managedTopicKey(conversationScope(event), root.rootMessageId);
-      return conversationKey(event);
-    }
+    if (managedRoot) return managedTopicKey(conversationScope(event), managedRoot);
+    if (nonEmptyString(event.message.thread_id)) return conversationKey(event);
     if (this.#mentionTopicReply
       && messageId
-      && this.#isMentioned(event)
+      && mentioned
       && !isBareMentionMessage(event)) {
       return managedTopicKey(conversationScope(event), messageId);
     }
@@ -1222,12 +1218,12 @@ export class FeishuHarnessBridge {
     if (this.#signal?.aborted) return Promise.resolve();
     const messageId = nonEmptyString(event?.message?.message_id);
     if (!messageId) return Promise.resolve();
-    const addressed = this.#isAddressed(event);
+    const mentioned = this.#isMentioned(event);
     // Bot messages require a known, explicit group mention even in all-message mode.
     if (isBotSender(event) && (
       event?.message?.chat_type !== 'group'
       || !this.#botOpenId
-      || !addressed
+      || !mentioned
       || senderOpenId(event) === this.#botOpenId
     )) return Promise.resolve();
     if (!this.#accessPolicy && !isAllowedSender(event, this.#allowedSenderOpenIds)) {
@@ -1236,18 +1232,25 @@ export class FeishuHarnessBridge {
       this.#logger.warn?.('[dsh-feishu] ignored a message from a sender outside the legacy allowlist');
       return Promise.resolve();
     }
-    if (event?.message?.chat_type !== 'p2p'
-      && this.#groupResponseMode === FEISHU_GROUP_RESPONSE_MODES.MENTION
-      && !addressed) {
-      return Promise.resolve();
-    }
     if (this.#state.hasSeen(messageId) || this.#acceptedMessageIds.has(messageId)) {
       return Promise.resolve();
     }
 
     let key;
+    let addressed = event.message.chat_type === 'p2p' || mentioned;
     try {
-      key = this.#resolveKey(event);
+      // Admission and routing must agree on the same bot-owned thread. A
+      // thread_id alone never grants an exception to the group mention rule.
+      const managedRoot = this.#managedRoot(event.message);
+      if (!addressed && this.#groupResponseMode === FEISHU_GROUP_RESPONSE_MODES.MENTION) {
+        const sender = senderOpenId(event);
+        if (!this.#mentionTopicReply || !managedRoot || event.message.chat_type !== 'group'
+          || event.sender?.sender_type !== 'user' || !sender || sender === this.#botOpenId) {
+          return Promise.resolve();
+        }
+        addressed = true;
+      }
+      key = this.#resolveKey(event, managedRoot, mentioned);
     } catch {
       this.#status.messagesRejected += 1;
       this.#status.lastRejectedAt = new Date().toISOString();

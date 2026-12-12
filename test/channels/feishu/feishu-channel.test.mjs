@@ -370,6 +370,127 @@ test('VerifiedFeishuChannel uploads a materialized result and replies with a nat
   });
 });
 
+function videoFile() {
+  return {
+    artifactId: 'video-1',
+    deliveryKey: 'video-key',
+    fileName: '预览.MP4',
+    mediaType: 'video/mp4',
+    bytes: Buffer.from('video'),
+  };
+}
+
+function mp4Box(type, payload, extended = false) {
+  const header = Buffer.alloc(extended ? 16 : 8);
+  const size = header.length + payload.length;
+  header.writeUInt32BE(extended ? 1 : size);
+  header.write(type, 4);
+  if (extended) header.writeBigUInt64BE(BigInt(size), 8);
+  return Buffer.concat([header, payload]);
+}
+
+test('Feishu displays MP4 movie duration in milliseconds for both movie header versions', async () => {
+  for (const version of [0, 1]) {
+    const { client, calls } = fakeClient();
+    const header = Buffer.alloc(32);
+    header[0] = version;
+    header.writeUInt32BE(90_000, version ? 20 : 12);
+    if (version) header.writeBigUInt64BE(450_000n, 24);
+    else header.writeUInt32BE(450_000, 16);
+    const bytes = Buffer.concat([
+      mp4Box('mdat', Buffer.from('moov...mvhd')),
+      mp4Box('moov', mp4Box('mvhd', header), version === 1),
+    ]);
+    await new VerifiedFeishuChannel({ client }).sendFile('oc_video', { ...videoFile(), bytes });
+    assert.equal(calls.fileUploads[0].data.duration, 5000);
+    assert.equal(calls.fileUploads[0].data.file, bytes);
+  }
+});
+
+test('malformed boxes and unknown MP4 durations do not block upload or invent a duration', async () => {
+  const header = Buffer.alloc(20);
+  header.writeUInt32BE(1000, 12);
+  header.writeUInt32BE(0xffffffff, 16);
+  for (const bytes of [
+    Buffer.from('000000016d6f6f76', 'hex'),
+    Buffer.from('000000036d6f6f76', 'hex'),
+    mp4Box('moov', mp4Box('mvhd', header)).subarray(0, -1),
+    mp4Box('moov', mp4Box('mvhd', header)),
+    mp4Box('moov', mp4Box('mvhd', Buffer.alloc(20))),
+    mp4Box('moov', mp4Box('mvhd', Buffer.from([1]))),
+  ]) {
+    const { client, calls } = fakeClient();
+    await new VerifiedFeishuChannel({ client }).sendFile('oc_video', { ...videoFile(), bytes });
+    assert.equal('duration' in calls.fileUploads[0].data, false);
+    assert.equal(calls.messages[0].data.msg_type, 'post');
+  }
+});
+
+test('Feishu uploads MP4 as video and sends one readable post even without a MIME type', async () => {
+  const { client, calls } = fakeClient();
+  const channel = new VerifiedFeishuChannel({ client });
+  const receipt = await channel.sendFile('oc_video', { ...videoFile(), mediaType: undefined });
+  assert.equal(calls.fileUploads.length, 1);
+  assert.equal(calls.fileUploads[0].data.file_type, 'mp4');
+  assert.equal(calls.messages.length, 1);
+  assert.equal(calls.messages[0].data.msg_type, 'post');
+  assert.equal(calls.messages[0].data.receive_id, 'oc_video');
+  assert.deepEqual(JSON.parse(calls.messages[0].data.content), {
+    zh_cn: { title: '预览.MP4', content: [[{ tag: 'media', file_key: 'file-key-test' }]] },
+  });
+  assert.equal(receipt.artifacts[0].outcome, 'sent');
+  await channel.sendFile('oc_video', { ...videoFile(), mediaType: 'video/quicktime', fileName: 'result.mov' });
+  assert.equal(calls.fileUploads[1].data.file_type, 'stream');
+  assert.equal(calls.messages[1].data.msg_type, 'file');
+});
+
+test('Feishu keeps a video post in the original thread and reports its anchor', async () => {
+  const requests = [];
+  const { client, calls } = fakeClient({ replyMessage: async (request) => {
+    requests.push(request);
+    return { code: 0, data: { message_id: 'om_post', thread_id: 'omt_video' } };
+  } });
+  const channel = new VerifiedFeishuChannel({ client });
+  const threads = [];
+  const receipt = await channel.sendFile('oc_video', { ...videoFile(), fileName: 'clip' }, {
+    replyTo: 'om_root', replyInThread: true, onReplyThreadId: (id) => threads.push(id),
+  });
+  assert.equal(calls.fileUploads.length, 1);
+  assert.equal(calls.fileUploads[0].data.file_type, 'mp4');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].path.message_id, 'om_root');
+  assert.equal(requests[0].data.msg_type, 'post');
+  assert.equal(requests[0].data.reply_in_thread, true);
+  assert.deepEqual(JSON.parse(requests[0].data.content), {
+    zh_cn: { title: 'clip', content: [[{ tag: 'media', file_key: 'file-key-test' }]] },
+  });
+  assert.deepEqual(threads, ['omt_video']);
+  assert.deepEqual(receipt.providerMessageIds, ['om_post']);
+});
+
+test('Feishu never switches video formats on uncertain delivery, rate limits, cancellation or missing permission', async () => {
+  for (const code of [230049, 230020, 99991672, 99992402, 'timeout', 'abort']) {
+    const controller = new AbortController();
+    const requests = [];
+    const { client } = fakeClient({ replyMessage: async (request) => {
+      requests.push(structuredClone(request));
+      if (code === 'timeout') throw new Error('timeout');
+      if (code === 'abort') {
+        controller.abort();
+        return { code: 99992402 };
+      }
+      return { code };
+    } });
+    const channel = new VerifiedFeishuChannel({ client });
+    await assert.rejects(channel.sendFile('oc_video', videoFile(), {
+      replyTo: 'om_root', signal: controller.signal,
+    }));
+    assert.equal(requests.length, code === 230049 ? 2 : 1);
+    assert.equal(requests[0].data.msg_type, 'post');
+    assert.deepEqual(requests[0], requests.at(-1));
+  }
+});
+
 test('VerifiedFeishuChannel uploads an image and replies with a native image message', async () => {
   const { client, calls } = fakeClient();
   const channel = new VerifiedFeishuChannel({ client });

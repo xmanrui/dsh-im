@@ -4,7 +4,7 @@ import { isFeishuMessageId, parseFeishuTopicKey } from './topic-key.mjs';
 import { randomUUID } from 'node:crypto';
 import { FeishuHarnessBridge } from './bridge.mjs';
 import { cardActionProbeCard } from './feishu-cards.mjs';
-import { VerifiedFeishuChannel, waitForFeishuOperation } from './feishu-channel.mjs';
+import { FEISHU_FILE_UPLOAD_TIMEOUT_MS, VerifiedFeishuChannel, waitForFeishuOperation } from './feishu-channel.mjs';
 import { normalizeFeishuGroupResponseMode } from './group-response-mode.mjs';
 import { normalizeFeishuStepPushMode, normalizeFeishuStepCardPanels } from './step-push-mode.mjs';
 import { createVoice } from './voice.mjs';
@@ -52,17 +52,20 @@ function probeError(code, message) {
 
 function httpInstanceWithTimeout(httpInstance, timeoutMs) {
   if (!httpInstance || typeof httpInstance.request !== 'function') return undefined;
-  const optionsWithTimeout = (options) => ({
-    ...(options ?? {}),
-    timeout: options?.timeout ?? timeoutMs,
-  });
+  // The SDK's generated upload methods do not forward request options. Give
+  // multipart POSTs the same budget as the channel instead of cutting off at 15s.
+  const optionsWithTimeout = (options, method = options?.method, url = options?.url) => {
+    const upload = method?.toUpperCase() === 'POST'
+      && /\/open-apis\/im\/v1\/(?:files|images)\/?(?:\?|$)/.test(url);
+    return { ...options, timeout: options?.timeout ?? (upload ? FEISHU_FILE_UPLOAD_TIMEOUT_MS : timeoutMs) };
+  };
   return {
     request: (options) => httpInstance.request(optionsWithTimeout(options)),
     get: (url, options) => httpInstance.get(url, optionsWithTimeout(options)),
     delete: (url, options) => httpInstance.delete(url, optionsWithTimeout(options)),
     head: (url, options) => httpInstance.head(url, optionsWithTimeout(options)),
     options: (url, options) => httpInstance.options(url, optionsWithTimeout(options)),
-    post: (url, data, options) => httpInstance.post(url, data, optionsWithTimeout(options)),
+    post: (url, data, options) => httpInstance.post(url, data, optionsWithTimeout(options, 'POST', url)),
     put: (url, data, options) => httpInstance.put(url, data, optionsWithTimeout(options)),
     patch: (url, data, options) => httpInstance.patch(url, data, optionsWithTimeout(options)),
   };

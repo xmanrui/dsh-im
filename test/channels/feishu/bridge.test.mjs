@@ -9217,7 +9217,7 @@ test('mentionTopicReply opens no topic for a group question denied by the access
   assert.equal(topics.size, 0, 'a denied group question must not register a managed topic');
 });
 
-function topicTurnFixture() {
+function topicTurnFixture(options = {}) {
   const sessions = new Map();
   const topics = new Map();
   const seen = new Set();
@@ -9266,6 +9266,7 @@ function topicTurnFixture() {
     botOpenId: 'ou_bot',
     mentionTopicReply: true,
     logger: { info() {}, warn() {}, error() {} },
+    ...options,
   });
   return { bridge, state, topics, sessions, replies, asked };
 }
@@ -9351,6 +9352,76 @@ test('a follow-up inside the auto-created topic continues the managed dsh sessio
   assert.equal(asked.length, 2);
   assert.equal(asked[1].sessionId, 'session-topic');
   assert.equal(replies[1].data.reply_in_thread, true);
+});
+
+test('mention mode accepts user follow-ups only in this bot’s own group topic', async () => {
+  const { bridge, topics, sessions, asked, replies } = topicTurnFixture({
+    groupResponseMode: 'mention',
+    allowedSenderOpenIds: new Set(['ou_user', 'ou_peer_bot']),
+  });
+  await bridge.accept(groupMentionEvent('om_root', '第一个问题'));
+  await bridge.waitForIdle();
+  assert.deepEqual(topics.get('omt-auto-1'), { rootMessageId: 'om_root', chatId: 'oc_group' });
+  const follow = { thread_id: 'omt-auto-1', root_id: 'om_root', mentions: [] };
+  const next = groupMentionEvent('om_next', '继续说', follow);
+  await bridge.accept(next);
+  await bridge.accept(next);
+  await bridge.waitForIdle();
+  assert.equal(asked.length, 2);
+  assert.equal(asked[1].sessionId, asked[0].sessionId);
+  assert.equal(asked[1].text.at(-1).text, '继续说');
+  assert.deepEqual([...sessions.keys()], ['group:oc_group:managed:om_root']);
+  assert.equal(replies[1].path.message_id, 'om_next');
+  assert.equal(replies[1].data.reply_in_thread, true);
+
+  for (const [id, overrides] of [
+    ['other-topic', { thread_id: 'omt_other' }],
+    ['main-feed', { thread_id: undefined }],
+    ['other-group', { chat_id: 'oc_other' }],
+    ['wrong-root', { root_id: 'om_other' }],
+    ['not-allowed', { senderOpenId: 'ou_other' }],
+  ]) {
+    await bridge.accept(groupMentionEvent(id, '不要处理', { ...follow, ...overrides }));
+  }
+  await bridge.accept(botEvent('bot', '不要处理', { ...follow, chat_type: 'group', chat_id: 'oc_group' }));
+  bridge.setMentionTopicReply(false);
+  await bridge.accept(groupMentionEvent('disabled', '不要处理', follow));
+  await bridge.waitForIdle();
+  assert.equal(asked.length, 2);
+  assert.equal(replies.length, 2);
+});
+
+test('a managed topic never admits anonymous events or self replies on an open allowlist', async () => {
+  const { bridge, topics, asked, replies } = topicTurnFixture({
+    groupResponseMode: 'mention', allowedSenderOpenIds: new Set(['*']),
+  });
+  topics.set('omt_loaded', { rootMessageId: 'om_loaded', chatId: 'oc_group' });
+  const follow = { thread_id: 'omt_loaded', mentions: [] };
+  await bridge.accept(groupMentionEvent('om_unknown', '匿名', { ...follow, senderOpenId: null }));
+  await bridge.accept(groupMentionEvent('om_self', '自己', { ...follow, senderOpenId: 'ou_bot' }));
+  const unknown = groupMentionEvent('om_type', '未知类型', follow);
+  delete unknown.sender.sender_type;
+  await bridge.accept(unknown);
+  await bridge.waitForIdle();
+  assert.equal(asked.length, 0);
+  assert.equal(replies.length, 0);
+});
+
+test('managed topics keep command permissions and reject mentions with unknown bot identity', async () => {
+  const accessPolicy = directAccessPolicy();
+  const { bridge, topics, asked, replies, sessions } = topicTurnFixture({
+    groupResponseMode: 'mention', botOpenId: null, accessPolicy,
+  });
+  accessPolicy.getSettings().group.allowlist.users.push({ id: 'ou_user', canExecuteCommands: false });
+  await bridge.accept(groupMentionEvent('om_unverified', '别人的消息'));
+  topics.set('omt_loaded', { rootMessageId: 'om_loaded', chatId: 'oc_group' });
+  const follow = { mentions: [], thread_id: 'omt_loaded' };
+  await bridge.accept(groupMentionEvent('om_more', '再问', follow));
+  await bridge.accept(groupMentionEvent('om_command', '/new', follow));
+  await bridge.waitForIdle();
+  assert.deepEqual(asked.map(({ text }) => text), ['再问']);
+  assert.equal(sessions.get('group:oc_group:managed:om_loaded'), 'session-topic');
+  assert.equal(JSON.parse(replies.at(-1).data.content).text, COMMAND_PERMISSION_DENIED_MESSAGE);
 });
 
 test('a topic the reply response does not report is read back and registered', async () => {
