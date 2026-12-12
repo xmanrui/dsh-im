@@ -743,11 +743,19 @@ export const outboundArtifactRegistry = new OutboundArtifactRegistry();
 export function createOutboundArtifactTool({ registry = outboundArtifactRegistry } = {}) {
   const staged = new WeakMap();
   const pendingByParent = new Map();
+  // A nested call carries the parent's token directly, but PTC dispatches one
+  // with `parent: { token, environment }` (the token travels with the target so
+  // the child inherits the parent's host and directory). Correlate on the token
+  // either way: onResult() looks the slot up by the parent's `exec.token`.
+  const parentTokenOf = (parent) => (
+    parent !== null && typeof parent === 'object' && 'token' in parent ? parent.token : parent
+  );
   const appendPending = (parent, artifact) => {
-    let pending = pendingByParent.get(parent);
+    const key = parentTokenOf(parent);
+    let pending = pendingByParent.get(key);
     if (!pending) {
       pending = { artifacts: [] };
-      pendingByParent.set(parent, pending);
+      pendingByParent.set(key, pending);
     }
     pending.artifacts.push(artifact);
   };
