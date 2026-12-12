@@ -93,6 +93,21 @@ function interactionResolvedText() {
 }
 const DEFAULT_FILE_UPLOAD_TIMEOUT_MS = 120_000;
 
+/**
+ * Minimum gap between progress notices on one conversation. The turn's own
+ * updates arrive faster than a person can read them, and QQ rate-limits active
+ * sends, so the trace is paced instead of forwarded verbatim.
+ */
+const QQ_TOOL_PROGRESS_MIN_INTERVAL_MS = 10_000;
+
+/**
+ * Ceiling for one progress line, kept only so a pathologically long step cannot
+ * produce a message the platform rejects outright. It is not a content trim: a
+ * normal step's prose sits far below it, and the final answer arrives separately
+ * as Markdown.
+ */
+const QQ_PROGRESS_TEXT_MAX_CHARS = 1000;
+
 export const QQ_IMAGE_HOSTS = Object.freeze([
   '.myqcloud.com',
   '.qpic.cn',
@@ -118,6 +133,7 @@ function helpText() {
     t('直接发送文字、图片或文件即可继续当前会话。'),
     t('/menu 或 /m  打开可点击的功能菜单'),
     t('/new  开启一个全新会话'),
+    t('/progress on 或 /progress off  开关中间步骤、工具调用和失败汇总'),
     t('/compact  压缩当前会话的较早上下文'),
     t('/clear  清空当前会话上下文（保留 Session 绑定和历史记录）'),
     t('/history [数量]  查看最近历史消息（默认 3 条，最多 5 条）'),
@@ -544,6 +560,8 @@ export class QqHarnessBridge {
   #batchInputs = new BatchInputManager();
   #menus = new QqMenuStore();
   #menuTasks = new Map();
+  // Last progress notice per conversation key; see #pushProgress.
+  #toolProgressSentAt = new Map();
 
   constructor({
     bot,
@@ -624,6 +642,7 @@ export class QqHarnessBridge {
     const menuTextOnly = !hasQqImageAttachments(message) && !hasQqFileAttachments(message)
       && !qqReplyReference(message);
     const explicitMenu = menuTextOnly && isQqMenuCommand(commandText);
+    const progressCommand = menuTextOnly && /^\/progress(?:\s|$)/iu.test(commandText);
     const numericMenu = menuTextOnly && /^\d{1,2}$/u.test(commandText)
       && this.#menus.has(key, sender)
       && !this.#pendingInteractions.has(key) && !this.#approvals.hasPending(key)
@@ -638,7 +657,7 @@ export class QqHarnessBridge {
             text: commandText,
             hasImages: hasQqImageAttachments(message),
             hasFiles: hasQqFileAttachments(message),
-            ...(explicitMenu || numericMenu || isPermissionCommand(commandText) ? { isCommand: true } : {}),
+            ...(explicitMenu || numericMenu || progressCommand || isPermissionCommand(commandText) ? { isCommand: true } : {}),
           })
         : senderAllowed(message, this.#ownerUserOpenid)
           ? { allowed: true, reason: 'legacy-owner' }
@@ -708,6 +727,7 @@ export class QqHarnessBridge {
     }
     const commandRunner = explicitMenu || numericMenu
       ? () => this.#runMenuCommand(message, menuInput, key)
+      : progressCommand ? () => this.#runProgressCommand(commandText)
       : isClearCommand(commandText) ? runClearCommand
       : isResetCommand(commandText) ? runResetCommand
       : isHistoryCommand(commandText) ? runHistoryCommand
@@ -1083,6 +1103,7 @@ export class QqHarnessBridge {
       if (isClearCommand(command)) return runClearCommand(command, this.#harness, this.#state, key, options);
       if (isResetCommand(command)) return runResetCommand(command, this.#harness, this.#state, key, options);
       if (command === '/compact') return runCompactCommand(command, this.#harness, this.#state, key, options);
+      if (/^\/progress(?:\s|$)/u.test(command)) return this.#runProgressCommand(command);
       return runWorkspaceCommand(command, this.#harness, key);
     };
     // Stop/steer must stay available while a slower menu mutation is pending.
@@ -1200,6 +1221,46 @@ export class QqHarnessBridge {
     });
     this.#commandTasks.add(task);
     return task;
+  }
+
+  /**
+   * Push one progress line to the chat while the turn is still running.
+   *
+   * Both sources share this path: a tool call (rendered as a short notice) and
+   * the model's own per-step text. They share one rate limit per conversation.
+   * A failed notice must never prevent delivery of the final answer.
+   */
+  async #pushProgress(target, key, text) {
+    // The user can turn progress off while the last step is still buffered.
+    if (!this.#state.includesToolProgressNotices?.()) return;
+    const now = Date.now();
+    const last = this.#toolProgressSentAt.get(key) ?? 0;
+    if (now - last < QQ_TOOL_PROGRESS_MIN_INTERVAL_MS) return;
+    this.#toolProgressSentAt.set(key, now);
+    const line = text.replace(/[\r\n]+/gu, ' ').trim().slice(0, QQ_PROGRESS_TEXT_MAX_CHARS);
+    if (!line) return;
+    try {
+      await this.#bot.sendText(target, line);
+    } catch (error) {
+      this.#logger.warn?.('[dsh-im:qq] progress notice failed:', error);
+    }
+  }
+
+  // The menu and the text command share the same persistent, per-bot setting.
+  async #runProgressCommand(command) {
+    const argument = command.toLowerCase().split(/\s+/u)[1];
+    if (argument === 'on') {
+      await this.#state.setToolProgressNotices(true);
+      return { message: t('进度通知已开启。私聊会显示中间步骤和工具调用，工具失败时会在答案后附上汇总。') };
+    }
+    if (argument === 'off') {
+      await this.#state.setToolProgressNotices(false);
+      return { message: t('进度通知已关闭。最终回复会照常发送。') };
+    }
+    const message = this.#state.includesToolProgressNotices()
+      ? `${t('进度通知当前已开启。')}\n${t('用法：/progress on 或 /progress off')}`
+      : `${t('进度通知当前已关闭。')}\n${t('用法：/progress on 或 /progress off')}`;
+    return { message };
   }
 
   async #deliverArtifacts(target, replyTo, artifacts = [], baseReceipt = null) {
@@ -1390,6 +1451,9 @@ export class QqHarnessBridge {
       // QQ stream_messages can acknowledge a final frame without rendering it in
       // some C2C clients. Standard Markdown delivery is the reliable reply path.
       const toolErrors = [];
+      // The newest per-step assistant text, held back from #pushProgress; see
+      // the assistant-message branch of onUpdate below.
+      let heldStepText = null;
       let answer;
       let artifacts = [];
       try {
@@ -1431,6 +1495,10 @@ export class QqHarnessBridge {
             progressMode: 'all',
             finalAnswerOnly: true,
             onUpdate: (update) => {
+              if (!this.#state.includesToolProgressNotices?.()) {
+                heldStepText = null;
+                return;
+              }
               if (update.error) {
                 const name = (nonEmptyString(update.toolName) ?? t('工具'))
                   .replace(/[\r\n]+/gu, ' ')
@@ -1439,6 +1507,19 @@ export class QqHarnessBridge {
                   '工具调用「{name}」未成功，请检查工具配置或稍后重试。',
                   { name },
                 ));
+              }
+              if (message.kind === 'group') return;
+              if (update.type === 'tool') {
+                const label = nonEmptyString(update.name) ?? t('工具');
+                void this.#pushProgress(target, key, t('🔧 正在执行：{name}', { name: label }));
+              }
+              // Another step confirms that the previous message was intermediate.
+              // Hold the newest one so the final Markdown answer is sent only once.
+              if (update.type === 'assistant-message') {
+                if (heldStepText !== null) {
+                  void this.#pushProgress(target, key, heldStepText);
+                }
+                heldStepText = nonEmptyString(update.text) ?? null;
               }
             },
             onInteraction: (interaction) => this.#handleInteraction(interaction, {
@@ -1452,6 +1533,10 @@ export class QqHarnessBridge {
             images: promptMessage.images,
           },
         }));
+        // Only release the last step if there is no final text to deliver.
+        if (!nonEmptyString(answer) && heldStepText !== null) {
+          void this.#pushProgress(target, key, heldStepText);
+        }
         if (batchSubmission) {
           this.#batchInputs.complete(key, batchSubmission.token);
           batchSettled = true;
@@ -1464,7 +1549,7 @@ export class QqHarnessBridge {
       }
       this.#signal?.throwIfAborted();
       const answerText = answerTextForDelivery(answer, artifacts);
-      const displayAnswer = toolErrors.length > 0
+      const displayAnswer = toolErrors.length > 0 && this.#state.includesToolProgressNotices?.()
         ? `${answerText}\n\n---\n\n${toolErrors.join('\n\n')}`
         : answerText;
       let textReceipt = null;

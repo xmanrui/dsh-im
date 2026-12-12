@@ -94,4 +94,19 @@ export default {
   'QQ 连接当前离线': 'The QQ connection is currently offline',
   'QQ 已授权，但无法安全保存接入配置。':
     'QQ authorization succeeded, but the connection configuration could not be saved safely.',
+  '🔧 正在执行：{name}': '🔧 Running: {name}',
+  '进度通知已开启。私聊会显示中间步骤和工具调用，工具失败时会在答案后附上汇总。':
+    'Progress notifications are on. Private chats will show intermediate steps and tool calls. Tool failures will be summarized after the answer.',
+  '进度通知已关闭。最终回复会照常发送。':
+    'Progress notifications are off. Final answers will still be sent.',
+  '进度通知当前已开启。': 'Progress notifications are currently on.',
+  '进度通知当前已关闭。': 'Progress notifications are currently off.',
+  '用法：/progress on 或 /progress off': 'Usage: /progress on or /progress off',
+  '/progress on 或 /progress off  开关中间步骤、工具调用和失败汇总':
+    '/progress on or /progress off  toggle intermediate steps, tool calls and failure summaries',
+  '🔔 开启进度通知': '🔔 Show progress',
+  '🔕 关闭进度通知': '🔕 Hide progress',
+  '进度通知：{state}': 'Progress notifications: {state}',
+  '开启': 'on',
+  '关闭': 'off',
 };
