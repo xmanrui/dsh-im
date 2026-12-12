@@ -9,6 +9,7 @@ import {
   createBotWorkspaceScope,
   createWorkspaceAwareController,
 } from '../src/channels/shared/bot-workspace-store.mjs';
+import { createFeishuRpcHandler, FEISHU_ENDPOINTS } from '../plugin-src/host/channels/feishu/rpc.mjs';
 import { validReplyContentPayload } from '../plugin-src/host/channels/shared/reply-content-rpc.mjs';
 
 async function fixture(t) {
@@ -90,6 +91,39 @@ test('the controller write path answers with the saved switches and rejects a pa
     () => controller.updateReplyContent('bot_one', { narration: false }),
     (error) => error.code === 'reply-content-invalid',
   );
+});
+
+test('Feishu RPC preserves reply switches across saves, status reads and workspace reloads', async (t) => {
+  const { workspace, path } = await fixture(t);
+  const load = () => new BotWorkspaceStore(path, { defaultWorkspace: workspace }).load();
+  const store = await load();
+  await store.ensure('bot_one');
+  await store.ensure('bot_two');
+  const handler = (workspaces) => createFeishuRpcHandler(createWorkspaceAwareController({
+    status: () => ({ bots: [{ botId: 'bot_one', internalOnly: true }, { botId: 'bot_two' }] }),
+    startRegistration() {}, cancelRegistration() {}, disconnect() {},
+  }, { workspaces, stateFor: async () => ({}) }));
+  const rpc = handler(store);
+  const check = (result, expected) => {
+    assert.equal(result.ok, true);
+    const [one, two] = result.value.bots;
+    assert.deepEqual(one.replyContent, expected);
+    assert.deepEqual(two.replyContent, fullTurn);
+    assert.equal(Object.hasOwn(one, 'internalOnly'), false);
+  };
+  const botId = 'bot_one';
+  for (const replyContent of [
+    { narration: false, tools: false, thinking: false },
+    { narration: true, tools: false, thinking: true },
+    fullTurn,
+  ]) {
+    const saved = await rpc(FEISHU_ENDPOINTS.setReplyContent, { botId, replyContent });
+    check(await rpc(FEISHU_ENDPOINTS.status, {}), replyContent);
+    check(saved, replyContent);
+    check(await rpc(FEISHU_ENDPOINTS.setBusyMessageMode, { botId, busyMessageMode: 'steer' }), replyContent);
+    const reloadedRpc = handler(await load());
+    check(await reloadedRpc(FEISHU_ENDPOINTS.status, {}), replyContent);
+  }
 });
 
 test('the settings endpoint only accepts {botId, replyContent} with boolean switches', () => {

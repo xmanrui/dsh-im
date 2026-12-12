@@ -1,4 +1,5 @@
 import { SET_MESSAGE_MODE_ENDPOINT, validMessageModePayload, normalizeBusyMessageMode } from '../../../../src/channels/shared/message-mode.mjs';
+import { normalizeReplyContent } from '../../../../src/channels/shared/reply-content.mjs';
 import { SET_REPLY_CONTENT_ENDPOINT, validReplyContentPayload } from '../shared/reply-content-rpc.mjs';
 import { diagnosticFields } from '../../../../src/channels/shared/diagnostic-details.mjs';
 import { createConnectionDiagnostics, diagnosticRpcResult } from '../../../../src/channels/shared/connection-error.mjs';
@@ -319,6 +320,7 @@ function publicBotEntry(entry) {
     agentPreset: normalizeAgentPresetId(source.agentPreset),
     contextEnhancement: normalizeContextEnhancementConfig(source.contextEnhancement),
     busyMessageMode: normalizeBusyMessageMode(source.busyMessageMode),
+    replyContent: normalizeReplyContent(source.replyContent),
     accessPolicy: normalizeAccessPolicy(source.accessPolicy),
     conversationDirectory: normalizeConversationDirectory(source.conversationDirectory),
     conversationDirectoryOverride: normalizeConversationDirectory(source.conversationDirectoryOverride),
@@ -829,7 +831,10 @@ export function createFeishuRpcHandler(controller, { encodeQr = qrCodeDataUrl } 
         );
       } else if (endpoint === FEISHU_ENDPOINTS.setReplyContent) {
         if (typeof controller.updateReplyContent !== 'function') throw new Error('Reply content update is unavailable');
-        value = await controller.updateReplyContent(payload.botId, payload.replyContent);
+        value = await controller.updateReplyContent(
+          payload.botId, payload.replyContent,
+          (status) => toPublicFeishuStatus(status, { encodeQr: cachedEncodeQr }),
+        );
       } else if (endpoint === FEISHU_ENDPOINTS.setBusyMessageMode) {
         if (typeof controller.updateBusyMessageMode !== 'function') throw new Error('Message mode update is unavailable');
         value = await controller.updateBusyMessageMode(
