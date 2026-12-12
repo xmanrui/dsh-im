@@ -33,7 +33,7 @@ function providerIds(value) {
   return providerMessageIdsFor(value);
 }
 
-async function sendMaterializedArtifact(file, {
+export async function sendMaterializedArtifact(file, {
   sendFile,
   sendImage,
   sendVideo,
