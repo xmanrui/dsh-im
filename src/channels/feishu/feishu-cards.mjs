@@ -872,24 +872,60 @@ function watchRemoveSelect(entries) {
   };
 }
 
+/**
+ * Card 2.0 only submits a `multi_select_static` through a form container:
+ * the picker itself never fires a callback, so a bare dropdown swallows the
+ * selection and the user has no way to confirm it. Wrap the picker and give
+ * the form a submit button whose callback value carries the batch action.
+ */
+function watchForm(select, { action, submitLabel }) {
+  if (!select) return null;
+  return {
+    tag: 'form',
+    name: `${action}_form`,
+    elements: [
+      select,
+      {
+        tag: 'button',
+        name: `${action}_submit`,
+        text: plainText(submitLabel),
+        type: 'primary',
+        width: 'fill',
+        form_action_type: 'submit',
+        behaviors: [{ type: 'callback', value: { action, kind: 'multi' } }],
+      },
+    ],
+  };
+}
+
 /** The watch list for one conversation (multi-select add/remove + buttons). */
 export function watchListCard(entries, availableSessions) {
   const watching = Array.isArray(entries) ? entries : [];
-  const addSelect = watchAddSelect(watching, availableSessions);
-  const removeSelect = watchRemoveSelect(watching);
+  const addForm = watchForm(watchAddSelect(watching, availableSessions), {
+    action: 'watch_add', submitLabel: t('提交'),
+  });
+  const removeForm = watchForm(watchRemoveSelect(watching), {
+    action: 'watch_remove', submitLabel: t('提交'),
+  });
 
   const elements = [];
   if (watching.length === 0) {
     elements.push({ tag: 'div', text: markdown(t('当前没有关注的会话。任务完成会自动推送结果。')) });
   } else {
     elements.push({ tag: 'div', text: markdown(t('当前关注 **{count}** 个会话：', { count: watching.length })) });
+    // The ids are the only way to `/unwatch <id>` from chat, so surface them.
+    elements.push({
+      tag: 'div',
+      text: markdown(watching.slice(0, 30).map((entry, index) =>
+        `${index + 1}. ${safeTitle(entry.title)}\n\`${entry.sessionId}\``).join('\n\n')),
+    });
   }
 
-  if (addSelect) {
-    elements.push({ tag: 'hr' }, { tag: 'div', text: markdown(t('**➕ 添加关注**（多选下拉勾选）')) }, addSelect);
+  if (addForm) {
+    elements.push({ tag: 'hr' }, { tag: 'div', text: markdown(t('**➕ 添加关注**（多选下拉勾选）')) }, addForm);
   }
-  if (removeSelect) {
-    elements.push({ tag: 'hr' }, { tag: 'div', text: markdown(t('**➖ 取消关注**（多选下拉勾选）')) }, removeSelect);
+  if (removeForm) {
+    elements.push({ tag: 'hr' }, { tag: 'div', text: markdown(t('**➖ 取消关注**（多选下拉勾选）')) }, removeForm);
   }
   elements.push({ tag: 'hr' }, buttonPair(t('📋 会话列表'), 'sessions', t('🔙 返回菜单'), 'back_to_menu'));
   return cardWith(t('👁 关注列表'), elements);
