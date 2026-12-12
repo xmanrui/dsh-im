@@ -397,8 +397,12 @@ export function createDeliveryAdapter({
     // private-chat only.
     const routeOptions = { allowParts: method !== 'presentSessionSyncQuestion', privateOnly: true };
     const original = await syncTarget(botId, targetId, sessionId, routeOptions);
-    if (typeof coreController[method] !== 'function') return false;
+    if (typeof coreController[method] !== 'function') {
+      options.onUnsupported?.();
+      return false;
+    }
     const validate = async () => {
+      if (await options.sessionSyncDisabled?.()) throw sessionSyncUnavailable('Session sync disabled');
       const current = await syncTarget(botId, targetId, sessionId, routeOptions);
       if (current.conversationKey !== original.conversationKey || current.dsBotId !== original.dsBotId
         || options.signal?.aborted) throw sessionSyncUnavailable('The interaction route changed or ended');

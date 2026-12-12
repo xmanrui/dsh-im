@@ -24,6 +24,7 @@ import {
   normalizeThinkingNumbering,
   normalizeSendLimitPerMinute,
   TELEGRAM_ACCESS_MODES,
+  TELEGRAM_USER_ID,
 } from './config-store.mjs';
 
 function commandMenuEntries(catalog, translate) {
@@ -793,7 +794,7 @@ export class TelegramBotClient {
     this.#thinkingIntervalMs = normalizeThinkingIntervalSeconds(thinkingIntervalSeconds) * 1_000;
   }
 
-  async sendText(target, text) {
+  async sendText(target, text, { beforeDispatch } = {}) {
     const chunks = splitTelegramRegularText(text);
     const providerMessageIds = [];
     for (const [index, chunk] of chunks.entries()) {
@@ -802,6 +803,7 @@ export class TelegramBotClient {
         text: chunk,
         replyToMessageId: index === 0 ? target.replyToMessageId : undefined,
         messageThreadId: target.messageThreadId,
+        ...(beforeDispatch ? { beforeDispatch } : {}),
         signal: this.#signal,
       });
       if (Number.isSafeInteger(result?.message_id)) {
@@ -816,13 +818,14 @@ export class TelegramBotClient {
    * Kept separate from sendText so a markup failure can be caught and degraded
    * to the plain-text flow by the caller without losing the text itself.
    */
-  async sendInteractionCard(target, { text, markup, replyToMessageId } = {}) {
+  async sendInteractionCard(target, { text, markup, replyToMessageId, beforeDispatch } = {}) {
     const result = await this.#api.sendMessage({
       chatId: target.chatId,
       text,
       replyToMessageId: replyToMessageId ?? target.replyToMessageId,
       messageThreadId: target.messageThreadId,
       replyMarkup: markup,
+      ...(beforeDispatch ? { beforeDispatch } : {}),
       signal: this.#signal,
     });
     const providerMessageIds = [];
@@ -839,7 +842,10 @@ export class TelegramBotClient {
         chatId: target.chatId,
         messageId: Number(providerMessageId),
         replyMarkup: markup,
-        signal: this.#signal,
+        // Shutdown aborts polling first. Allow a bounded final edit to remove
+        // a synced keyboard before the transport is destroyed.
+        signal: this.#signal?.aborted && markup?.inline_keyboard?.length === 0
+          ? AbortSignal.timeout(1_500) : this.#signal,
       });
     } catch (error) {
       // Clearing a keyboard that is already gone is the desired end state.
@@ -1591,6 +1597,23 @@ export class TelegramRuntime {
     return this.#bridge.presentSessionSyncApproval(interaction, {
       key: options.key, actor, validate: options.validate,
       send: (text) => this.sendProactiveText(target, text),
+    }, options);
+  }
+
+  async presentSessionSyncQuestion(target, interaction, options = {}) {
+    if (!this.#status.ready || !this.#bridge || options.signal?.aborted) return false;
+    // In a private chat the chat id is the only actor allowed to answer.
+    // Keep a private topic's thread in both the destination and the reply key.
+    const actor = target?.route?.chatId;
+    const chatId = Number(actor);
+    const thread = target?.route?.messageThreadId;
+    if (typeof actor !== 'string' || !TELEGRAM_USER_ID.test(actor) || !Number.isSafeInteger(chatId)
+      || (target.kind !== 'chat' && target.kind !== 'topic')
+      || (target.kind === 'topic' ? !Number.isSafeInteger(thread) || thread <= 0 : thread !== undefined)
+      || options.key !== `direct:${actor}${thread === undefined ? '' : `:${thread}`}`) return false;
+    return this.#bridge.presentSessionSyncQuestion(interaction, {
+      key: options.key, actor, validate: options.validate,
+      target: { chatId, ...(thread === undefined ? {} : { messageThreadId: thread }) },
     }, options);
   }
 

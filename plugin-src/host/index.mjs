@@ -114,21 +114,20 @@ export function createImHostPlugin(internals = {}) {
       const deliveryService = makeDeliveryService({
         unavailableSessionSyncChannels: unavailableSessionSyncChannels.map((channel) => channel === 'wecomApp' ? 'wecom-app' : channel),
         dsBot: createDsBotClient(ctx),
-      });
-      // The delivery switches are the master for everything that follows a Session
-      // through its targets: with both off, `listSessionSyncTargets` answers empty,
-      // so neither the coordinator nor a channel's own mirror (Feishu card) sends.
-      // A settings read failure must not disable delivery, so it falls through.
-      if (typeof deliveryService.listSessionSyncTargets === 'function') {
-        const rawListSessionSyncTargets = deliveryService.listSessionSyncTargets.bind(deliveryService);
-        deliveryService.listSessionSyncTargets = async (sessionId) => {
+        logger: typeof ctx?.logger === 'function' ? ctx.logger(name) : ctx?.logger,
+        sessionSyncDisabled: async () => {
           try {
-            if (deliverySwitchesOff(await getDeliverySyncSettingsStore(config).get())) return [];
+            return deliverySwitchesOff(await getDeliverySyncSettingsStore(config).get());
           } catch {
-            // keep the unwrapped behaviour
+            // As before, a settings read failure must not disable delivery.
+            return false;
           }
-          return rawListSessionSyncTargets(sessionId);
-        };
+        },
+      });
+      if (typeof deliveryService.withdrawSessionQuestions === 'function') {
+        ctx.on?.('dsh-im/session-unbind', (binding) => {
+          deliveryService.withdrawSessionQuestions(binding);
+        }, { global: true });
       }
       /** Sessions already reported, so the log stays one line per session. */
       const describedSessions = new Set();

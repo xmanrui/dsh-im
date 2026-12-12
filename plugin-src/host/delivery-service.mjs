@@ -151,10 +151,12 @@ function sessionSyncState(value, available) {
 export class DeliveryService {
   #adapters = new Map();
   #unavailableSessionSyncChannels;
+  #sessionSyncDisabled;
+  #questionRoutes = new Set();
   #logger;
   dsBot;
 
-  constructor({ unavailableSessionSyncChannels = [], dsBot, logger = console } = {}) {
+  constructor({ unavailableSessionSyncChannels = [], dsBot, logger = console, sessionSyncDisabled } = {}) {
     if (!Array.isArray(unavailableSessionSyncChannels)
       || unavailableSessionSyncChannels.some((channel) => (
         typeof channel !== 'string' || !CHANNEL_PATTERN.test(channel)
@@ -162,6 +164,7 @@ export class DeliveryService {
       throw new TypeError('unavailableSessionSyncChannels must contain valid channel ids');
     }
     this.#unavailableSessionSyncChannels = new Set(unavailableSessionSyncChannels);
+    this.#sessionSyncDisabled = sessionSyncDisabled;
     this.#logger = logger ?? console;
     this.dsBot = dsBot;
   }
@@ -214,7 +217,9 @@ export class DeliveryService {
     const id = botIdOf(botId);
     const adapter = await this.#adapterFor(id);
     try {
-      return await adapter.unbindDsBot(id, conversationKeyOf(conversationKey));
+      const removed = await adapter.unbindDsBot(id, conversationKeyOf(conversationKey));
+      if (removed) this.withdrawSessionQuestions({ botId: id, conversationKey });
+      return removed;
     } catch (error) {
       throw publicOperationError(error);
     }
@@ -314,7 +319,12 @@ export class DeliveryService {
     targetObject(replacement);
     const adapter = await this.#adapterFor(id);
     try {
-      return await adapter.updateTarget(id, targetKey, replacement);
+      const updated = await adapter.updateTarget(id, targetKey, replacement);
+      // A rename keeps sync, but a destination change removes it.
+      for (const route of this.#questionRoutes) {
+        if (route.botId === id && route.targetId === targetKey) await route.validate();
+      }
+      return updated;
     } catch (error) {
       throw publicOperationError(error);
     }
@@ -326,6 +336,7 @@ export class DeliveryService {
     const adapter = await this.#adapterFor(id);
     try {
       await adapter.deleteTarget(id, targetKey);
+      this.withdrawSessionQuestions({ botId: id, targetId: targetKey });
       return { deleted: true };
     } catch (error) {
       throw publicOperationError(error);
@@ -342,15 +353,23 @@ export class DeliveryService {
       throw deliveryError('session-sync-unavailable', 'Session sync is unavailable');
     }
     try {
-      return await adapter.setSessionSync(id, targetKey, enabled);
+      const result = await adapter.setSessionSync(id, targetKey, enabled);
+      if (!enabled) this.withdrawSessionQuestions({ botId: id, targetId: targetKey });
+      return result;
     } catch (error) {
       throw publicOperationError(error);
     }
   }
 
-  async listSessionSyncTargets(sessionId) {
+  async listSessionSyncTargets(sessionId, { question = false } = {}) {
     if (typeof sessionId !== 'string' || !sessionId) {
       throw deliveryError('bad-request', 'Invalid Session id');
+    }
+    // Keep the global opt-in for both approvals and questions. Distinguish a
+    // disabled master switch from an enabled but unbound private destination.
+    if (await this.#sessionSyncDisabled?.()) {
+      if (question) this.#logger.info?.('[dsh-im] synced question skipped [sync-disabled]');
+      return [];
     }
     const targets = [];
     for (const { adapter } of this.#adapters.values()) {
@@ -372,13 +391,25 @@ export class DeliveryService {
         );
       }
     }
+    if (question && !targets.length) this.#logger.info?.('[dsh-im] synced question skipped [no-private-target]');
     return targets;
+  }
+
+  /** Retire just the affected IM offer. A later question on the same chat
+   * must survive a delayed unbind event from a previous Session. */
+  withdrawSessionQuestions({ channel, botId, targetId, conversationKey, sessionId }) {
+    for (const route of this.#questionRoutes) {
+      if (route.botId === botId && (!channel || route.channel === channel)
+        && (!targetId || route.targetId === targetId)
+        && (!conversationKey || route.conversationKey === conversationKey)
+        && (!sessionId || route.sessionId === sessionId)) route.withdraw();
+    }
   }
 
   /** Offer a question to one unambiguous bound private chat, like synced approvals. */
   async presentSessionSyncQuestion(sessionId, interaction, options = {}) {
     const { signal } = options;
-    const targets = await this.listSessionSyncTargets(sessionId);
+    const targets = await this.listSessionSyncTargets(sessionId, { question: true });
     if (signal?.aborted || targets.length === 0) return false;
     const candidates = new Map();
     let unresolvedTarget = false;
@@ -390,28 +421,43 @@ export class DeliveryService {
           continue;
         }
         const info = await adapter.describeSessionSyncQuestionTarget(target.botId, target.targetId, sessionId);
-        candidates.set(JSON.stringify([target.channel, target.botId, info.conversationKey]), { adapter, target });
+        candidates.set(JSON.stringify([target.channel, target.botId, info.conversationKey]), {
+          adapter, target, conversationKey: info.conversationKey,
+        });
       } catch {
         unresolvedTarget = true;
       }
     }
     if (signal?.aborted) return false;
     if (!unresolvedTarget && candidates.size === 1) {
-      const { adapter, target } = candidates.values().next().value;
+      const { adapter, target, conversationKey } = candidates.values().next().value;
+      const watchRoute = (withdraw, validate) => {
+        const route = { ...target, conversationKey, sessionId, withdraw, validate };
+        this.#questionRoutes.add(route);
+        return () => this.#questionRoutes.delete(route);
+      };
+      let reason = 'unsupported';
       try {
-        if (await adapter.presentSessionSyncQuestion?.(target.botId, target.targetId, sessionId, interaction, options)) {
-          return true;
+        if (typeof adapter.presentSessionSyncQuestion === 'function') {
+          reason = 'unavailable';
+          if (await adapter.presentSessionSyncQuestion(target.botId, target.targetId, sessionId, interaction, {
+            ...options, watchRoute, sessionSyncDisabled: this.#sessionSyncDisabled,
+            onUnsupported: () => { reason = 'unsupported'; },
+          })) return true;
         }
-      } catch (error) {
-        if (!signal?.aborted) console.warn('[dsh-im] synced question unavailable:', error?.code ?? error?.name);
+      } catch {
+        reason = 'delivery-failed';
       }
+      if (!signal?.aborted) this.#logger.warn?.(`[dsh-im] synced question [${reason}] channel=${target.channel}`);
+    } else {
+      this.#logger.warn?.(`[dsh-im] synced question [${unresolvedTarget ? 'unresolved-target' : 'multiple-chats'}]`);
     }
     if (!signal?.aborted) {
       const results = await Promise.allSettled(targets.map((target) => this.sendSessionSyncText(
         target.botId, target.targetId, sessionId, t('本会话有问题等待回答，请在桌面端回答。'), { signal },
       )));
       if (results.every((result) => result.status === 'rejected')) {
-        console.warn('[dsh-im] synced question notice could not be delivered');
+        this.#logger.warn?.('[dsh-im] synced question notice could not be delivered');
       }
     }
     return false;

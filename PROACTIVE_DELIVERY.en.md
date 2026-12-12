@@ -93,6 +93,14 @@ A service injection never decides where the turn came from: the context snapshot
 
 The **Two-way Session sync** switch on a delivery target now only affects the candidate range of synced approvals and questions; it is no longer a precondition for Session sync. That candidate range stays private-chat only: mirrored text follows any route the channel persisted (a group, a Slack thread, a Telegram forum topic, a Discord channel), but a question or an approval is offered in a private chat only, because in a group any member could answer it. The first version mirrors current-Host text only—no images, files, cards, tool progress, approvals, or history. A channel with an explicit remote `harnessBaseUrl` is still unsupported.
 
+### Answering automatic goal questions in Telegram
+
+To receive `ask_user_question` during an automatic `/goal` round, bind the Session with `/session`, enable **Two-way Session sync** on the Telegram private chat's delivery target, and enable **Deliver model answers** or **Mirror messages typed in the Web UI** under **General settings → Delivery**. Both global switches affect other bound chats. Enable only **Deliver model answers** if you want questions and final answers without mirroring Web input.
+
+When exactly one eligible private chat matches, Telegram and Web accept the same question. The first valid answer wins. Tap a button for a single choice, or reply with text for multiple choices, a free-form answer, or a question delivered without buttons. Answering, cancelling the turn, or unbinding the chat removes the buttons. Switching Sessions with `/new` or `/session` leaves the original question available in Web.
+
+Search the Host logs for `synced question` if a question is missing. The code `sync-disabled` means both global switches are off. The code `no-private-target` means no eligible private chat matched. With `multiple-chats`, each candidate receives only a reminder to answer on the desktop, without the question or its options.
+
 ## Delivery settings
 
 **General settings → Delivery** stores plugin-wide settings rather than per-bot ones, in `<dshHome>/integrations/dsh-im/delivery-sync-settings.json`:

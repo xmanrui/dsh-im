@@ -263,6 +263,19 @@ export class TokenBotController {
     });
   }
 
+  async presentSessionSyncQuestion(botId, target, interaction, options = {}) {
+    if (!this.#configStore.get(botId) || options.signal?.aborted) return false;
+    return this.#withBotTransition(botId, async () => {
+      const runtime = this.#runtimes.get(botId);
+      if (!runtime?.status?.ready || options.signal?.aborted) return false;
+      if (typeof runtime.presentSessionSyncQuestion !== 'function') {
+        options.onUnsupported?.();
+        return false;
+      }
+      return runtime.presentSessionSyncQuestion(target, interaction, options);
+    });
+  }
+
   async deleteBot(botId) {
     const warnings = [];
     const config = this.#configStore.get(botId);

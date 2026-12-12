@@ -659,7 +659,8 @@ function approvalAdapter(channel, keys, { present = async () => true } = {}) {
 
 for (const scenario of ['aliases', 'multiple-chats', 'unresolved', 'unsupported', 'failed']) {
   test(`synced questions: ${scenario} routes to one private chat or sends a desktop notice`, async () => {
-    const service = createDeliveryService();
+    const warnings = [];
+    const service = createDeliveryService({ logger: { warn: (message) => warnings.push(message) } });
     const keys = scenario === 'multiple-chats' ? ['p2p:a', 'p2p:b'] : ['p2p:a', 'p2p:a'];
     const { adapter, notices } = approvalAdapter('feishu', keys);
     const offered = [];
@@ -674,8 +675,13 @@ for (const scenario of ['aliases', 'multiple-chats', 'unresolved', 'unsupported'
     service.registerAdapter(adapter);
     assert.equal(await service.presentSessionSyncQuestion('session', { kind: 'question' }), scenario === 'aliases');
     assert.equal(offered.length, ['aliases', 'failed'].includes(scenario) ? 1 : 0);
-    if (scenario === 'aliases') assert.equal(notices.length, 0);
-    else {
+    if (scenario === 'aliases') {
+      assert.equal(notices.length, 0);
+      assert.deepEqual(warnings, []);
+    } else {
+      const code = { unresolved: 'unresolved-target', failed: 'unavailable' }[scenario] ?? scenario;
+      assert.ok(warnings.some((message) => message.includes(`[${code}]`)));
+      assert.doesNotMatch(warnings.join(' '), /p2p:|target1|binding unavailable/);
       assert.equal(notices.length, 2);
       assert.match(notices[0][3], /桌面端回答/);
     }

@@ -346,7 +346,7 @@ export class TelegramApi {
     return url;
   }
 
-  async sendMessage({ chatId, text, replyToMessageId, messageThreadId, replyMarkup, signal }) {
+  async sendMessage({ chatId, text, replyToMessageId, messageThreadId, replyMarkup, signal, beforeDispatch }) {
     return this.#sendMessageCall('sendMessage', {
       chat_id: chatId,
       text,
@@ -356,7 +356,7 @@ export class TelegramApi {
       } : {}),
       ...(messageThreadId ? { message_thread_id: messageThreadId } : {}),
       ...(replyMarkup === undefined ? {} : { reply_markup: inputReplyMarkup(replyMarkup) }),
-    }, { signal });
+    }, { signal, beforeDispatch });
   }
 
   /** Acknowledge a button press so the client stops showing its progress spinner. */
@@ -509,6 +509,9 @@ export class TelegramApi {
     let waitedMs = 0;
     const attempts = [];
     for (let attempt = 1; ; attempt += 1) {
+      // A synced question can expire during the budget wait or a 429 backoff.
+      // Once dispatched, keep the receipt so a late keyboard can be removed.
+      if (options.beforeDispatch) await options.beforeDispatch();
       try {
         return await (dispatch ?? (() => this.#call(method, payload, options)))();
       } catch (error) {
