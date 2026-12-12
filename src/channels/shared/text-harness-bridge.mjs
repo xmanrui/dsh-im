@@ -363,17 +363,16 @@ export class TextHarnessBridge {
       if (!decision.allowed) {
         this.#status.messagesRejected += 1;
         this.#status.lastRejectedAt = new Date().toISOString();
-        // Mark policy denials so a webhook replay cannot repeat local work or
-        // a command-permission notice.
+        // The event stays denied even when the channel offers setup guidance.
+        const commandDenied = decision.reason === 'command-not-allowed';
+        let reply = null;
+        if (commandDenied) {
+          reply = t(COMMAND_PERMISSION_DENIED_MESSAGE);
+        } else if (kind === 'direct' && decision.emptyAllowlist === true) {
+          reply = this.#descriptor.emptyDirectAllowlistReply?.(senderId);
+        }
         this.#acceptedMessageIds.set(messageId, null);
-        return this.#finishLocalMessage(
-          normalized,
-          messageId,
-          decision.reason === 'command-not-allowed'
-            ? t(COMMAND_PERMISSION_DENIED_MESSAGE)
-            : null,
-          { recordReceived: decision.reason === 'command-not-allowed' },
-        );
+        return this.#finishLocalMessage(normalized, messageId, reply, { recordReceived: commandDenied });
       }
     }
     this.#acceptedMessageIds.set(messageId, contextSnapshot === undefined

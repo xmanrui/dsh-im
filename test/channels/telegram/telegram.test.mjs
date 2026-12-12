@@ -10,6 +10,8 @@ import {
   createOutboundArtifactTool,
 } from '../../../src/channels/shared/semantic/artifact.mjs';
 import { setImHostLanguage } from '../../../src/channels/shared/i18n.mjs';
+import { connectionTestTarget } from '../../../src/channels/shared/connection-test.mjs';
+import { newBotAccessPolicyFor } from '../../../plugin-src/host/channels/shared/access-policy-production.mjs';
 import {
   TELEGRAM_ACCESS_MODES,
   TelegramConfigStore,
@@ -1743,6 +1745,102 @@ test('Telegram runtime still starts when the command menu setup fails', async ()
     await runtime.stop();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('empty Telegram DM allowlist gives setup instructions before any command, download or session', async () => {
+  const state = memoryState();
+  const sent = [];
+  const calls = [];
+  let policy = newBotAccessPolicyFor('telegram');
+  let reads = 0;
+  const bridge = new TelegramHarnessBridge({
+    state,
+    accessPolicy: { getSettings() { reads += 1; return policy; } },
+    bot: new TelegramBotClient({ api: {
+      async sendMessage(request) { sent.push(request); return { message_id: 900 }; },
+      async setMessageReaction() { calls.push('reaction'); },
+    } }),
+    harness: {
+      async ensureRunning() { calls.push('health'); },
+      async createSession() { calls.push('create'); return 'unexpected'; },
+      async ask() { calls.push('ask'); },
+    },
+  });
+  const dm = (id, fields) => normalizeTelegramUpdate({
+    update_id: id,
+    message: {
+      message_id: id + 100, message_thread_id: 8,
+      chat: { id: 42, type: 'private' },
+      from: { id: 6087707998, is_bot: false },
+      ...fields,
+    },
+  }, { loadFile: async () => { calls.push('download'); } });
+
+  const first = dm(1, { text: 'hello from a new user' });
+  await Promise.all([bridge.accept(first), bridge.accept(first)]);
+  await bridge.accept(dm(2, { text: '/status' }));
+  await bridge.accept(dm(3, { photo: [{ file_id: 'not-downloaded' }] }));
+  assert.equal(sent.length, 3);
+  assert.equal(reads, 3, 'use the policy that denied each update, without a second read');
+  assert.deepEqual(sent.map((item) => item.replyToMessageId), [101, 102, 103]);
+  for (const { chatId, messageThreadId, text } of sent) {
+    assert.equal(chatId, 42);
+    assert.equal(messageThreadId, 8);
+    assert.match(text, /Telegram User ID\n6087707998\n/);
+    assert.match(text, /IM机器人 → Telegram → 更多设置 → 访问设置 → 私聊/);
+    assert.match(text, /白名单/);
+    assert.doesNotMatch(text, /hello from|not-downloaded/);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal(bridge.status.messagesRejected, 3);
+  assert.equal(bridge.status.messagesReceived, 0);
+  assert.equal(connectionTestTarget(state), null);
+  assert.equal(state.sessionFor('direct:42:8'), null);
+
+  // A saved policy takes effect on the next update, with no runtime restart.
+  policy = newBotAccessPolicyFor('telegram', { allowedUsers: ['6087707998'] });
+  await bridge.accept(first);
+  await bridge.accept(dm(4, { from: { id: 55 }, text: 'unknown sender' }));
+  assert.equal(sent.length, 3);
+  await bridge.accept(dm(5, { text: '/help' }));
+  assert.equal(sent.length, 4);
+  assert.match(sent.at(-1).text, /\/help/);
+  assert.doesNotMatch(sent.at(-1).text, /6087707998/);
+});
+
+test('Telegram setup replies stay private and require a valid empty DM allowlist', async (t) => {
+  const sent = [];
+  let policy = newBotAccessPolicyFor('telegram');
+  const bridge = new TelegramHarnessBridge({
+    state: memoryState(), harness: {},
+    bot: { sendText: async (_target, text) => sent.push(text) },
+    accessPolicy: { getSettings: () => policy },
+  });
+  let id = 0;
+  const receive = (overrides = {}) => bridge.accept({
+    messageId: String(++id), senderId: '12345', kind: 'direct',
+    conversationId: '12345', replyTarget: { chatId: 12345 }, content: 'hi',
+    ...overrides,
+  });
+  await receive({ kind: 'group', addressed: true });
+  await receive({ kind: 'group', addressed: false });
+  await receive({ senderIsBot: true });
+  await receive({ senderId: '@not-a-user-id' });
+  policy = null;
+  await receive();
+  policy = { direct: { mode: 'allowlist', allowlist: { users: [] } } };
+  await receive();
+  assert.deepEqual(sent, []);
+
+  policy = newBotAccessPolicyFor('telegram');
+  t.after(() => setImHostLanguage('zh'));
+  setImHostLanguage('en');
+  await receive({ content: '/start' });
+  assert.match(sent[0], /12345[\s\S]*More settings → Access settings → Direct message/);
+  setImHostLanguage('ru');
+  await receive({ senderId: '67890', content: '/help' });
+  assert.match(sent[1], /67890[\s\S]*Другие настройки → Доступ → Личное сообщение/);
+  assert.doesNotMatch(sent[1], /12345/);
 });
 
 test('Telegram runtime enforces the unified direct and group access policy', async () => {

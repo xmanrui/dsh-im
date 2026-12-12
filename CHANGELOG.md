@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- Telegram 私聊白名单为空时，发送任意私聊消息即可收到本人的数字 User ID 和设置指引。指引由插件本地回复，不会自动授权、创建会话或调用模型。群聊和白名单已有用户后的陌生人私聊均不会触发指引。([#705](https://github.com/xmanrui/dsh-im/issues/705))
+  When the Telegram DM allowlist is empty, any DM gets a local reply with the sender’s numeric User ID and setup instructions. It grants no access, creates no session, and makes no model call. Groups and unlisted senders after setup never receive this reply.
+
 ### Added / 新增
 
 - Slack 机器人新增按频道与发送者的机器人/应用消息白名单。默认仍过滤所有 bot/app 消息；仅当消息所在频道和发送者（`bot_id`、`app_id` 或机器人用户 ID）同时命中时才接收，配置位于机器人设置的「访问设置 → 群聊」，保存后立即生效，无需重连。

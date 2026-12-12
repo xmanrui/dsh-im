@@ -37,7 +37,7 @@ export const TELEGRAM_ACCESS_MODES = Object.freeze({
   privateAllowlist: 'private-allowlist',
 });
 
-const TELEGRAM_USER_ID = /^[1-9]\d{0,15}$/;
+export const TELEGRAM_USER_ID = /^[1-9]\d{0,15}$/;
 
 export function normalizeTelegramAllowedUsers(value) {
   if (value === undefined) return Object.freeze([]);
