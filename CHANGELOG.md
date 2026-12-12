@@ -10,6 +10,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 - 修复飞书话题绑定的 Session 无法同步最终回答的问题。定时任务、子代理通知和 Web 发起的回答会回复到原话题。（#694）
   Feishu Session sync now delivers final answers from scheduled tasks, subagent notices and Web turns to the original topic.
+- 修复 WhatsApp 发送一张 HD 照片时机器人回复两次的问题。机器人会跳过标清预览，只处理高清照片。（#691）
+  WhatsApp bots now skip the standard-resolution preview of an HD photo and reply only once.
 
 ## [5.13.0] - 2026-12-12
 

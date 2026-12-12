@@ -9,6 +9,7 @@ import {
   jidDecode,
   jidNormalizedUser,
   normalizeMessageContent,
+  proto,
 } from '@whiskeysockets/baileys';
 
 import { createEditableMessageStream, splitMessageText } from '../shared/editable-message-stream.mjs';
@@ -335,6 +336,11 @@ export function normalizeWhatsappMessage(message, accountJid, {
   if (typeof senderJid !== 'string' || !senderJid) return null;
   const viewOnce = hasViewOnceWrapper(message.message);
   const content = normalizeMessageContent(message.message);
+  // A dual upload sends the same photo and caption under two message IDs.
+  // Let the HD child alone trigger a turn, even if the preview arrives later.
+  if (content?.imageMessage?.contextInfo?.pairedMediaType === proto.ContextInfo.PairedMediaType.SD_IMAGE_PARENT) {
+    return null;
+  }
   const context = messageContext(content);
   const mentioned = Array.isArray(context?.mentionedJid)
     && context.mentionedJid.some(matchesAccount);

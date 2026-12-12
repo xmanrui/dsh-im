@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { DisconnectReason } from '@whiskeysockets/baileys';
+import { DisconnectReason, proto } from '@whiskeysockets/baileys';
 
 import {
   OUTBOUND_ARTIFACT_TOOL,
@@ -612,6 +612,39 @@ test('WhatsApp access modes allow self-chat, selected contacts, or the existing 
   assert.equal(whatsappInboundAllowed(linkedAccountGroup, {
     accessMode: WHATSAPP_ACCESS_MODES.open,
   }), true);
+});
+
+test('WhatsApp HD dual uploads keep only the full image and its caption', () => {
+  const { SD_IMAGE_PARENT, HD_IMAGE_CHILD } = proto.ContextInfo.PairedMediaType;
+  const key = { remoteJid: ACCOUNT_JID, fromMe: true, id: 'preview' };
+  const photo = (pairedMediaType, fileLength) => ({
+    imageMessage: {
+      mimetype: 'image/jpeg', caption: '看看这张图', fileLength,
+      contextInfo: { pairedMediaType },
+    },
+  });
+  const preview = photo(SD_IMAGE_PARENT, 105382);
+  const hd = {
+    messageContextInfo: {
+      messageAssociation: {
+        associationType: proto.MessageAssociation.AssociationType.HD_IMAGE_DUAL_UPLOAD,
+        parentMessageKey: key,
+      },
+    },
+    associatedChildMessage: { message: photo(HD_IMAGE_CHILD, 991152) },
+  };
+
+  assert.equal(normalizeWhatsappMessage({ key, message: preview }, ACCOUNT_JID), null);
+  assert.equal(normalizeWhatsappMessage({
+    key, message: { ephemeralMessage: { message: preview } },
+  }, ACCOUNT_JID), null);
+  const kept = normalizeWhatsappMessage({ key: { ...key, id: 'hd' }, message: hd }, ACCOUNT_JID);
+  assert.equal(kept.providerMessageId, 'hd');
+  assert.equal(kept.content, '看看这张图');
+  assert.equal(kept.images[0].size, 991152);
+
+  const ordinary = normalizeWhatsappMessage({ key, message: photo(undefined, 105382) }, ACCOUNT_JID);
+  assert.equal(ordinary.images[0].size, 105382);
 });
 
 test('WhatsApp keeps native and document images as images and exposes ordinary documents as files', async () => {
