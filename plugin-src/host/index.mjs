@@ -150,6 +150,7 @@ export function createImHostPlugin(internals = {}) {
           contractVersion: 1,
           receiptVersion: 1,
           inboundVersion: 1,
+          cardVersion: 1,
           consumeInbound: (botId, options) => deliveryService.consumeInbound(botId, options),
           historyChecked: (botId, route, query, options) => deliveryService.historyChecked(botId, route, query, options),
           replyChecked: (botId, route, text, options) => deliveryService.replyChecked(botId, route, text, options),
@@ -160,6 +161,8 @@ export function createImHostPlugin(internals = {}) {
           describeConversationSync: (sessionId) => deliveryService.describeConversationSync(sessionId),
           describeBot: (botId) => deliveryService.describeBot(botId),
           sendChecked: (botId, targetId, text, options) => deliveryService.sendChecked(botId, targetId, text, options),
+          describeCardTarget: (botId, targetId, options) => deliveryService.describeCardTarget(botId, targetId, options),
+          deliverCard: (botId, targetId, text, options) => deliveryService.deliverCard(botId, targetId, text, options),
           send: (botId, targetId, text, options) => (
             deliveryService.send(botId, targetId, text, options)
           ),

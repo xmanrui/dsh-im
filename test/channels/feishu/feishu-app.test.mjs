@@ -41,6 +41,40 @@ test('verifyFeishuApp validates credentials and returns a safe bot identity', as
   assert.ok(requests[1].signal instanceof AbortSignal);
 });
 
+test('verifyFeishuApp skips authentication when the caller has already cancelled', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let calls = 0;
+  await assert.rejects(verifyFeishuApp({
+    appId: 'cli_test',
+    appSecret: 'secret',
+    signal: controller.signal,
+    httpInstance: {
+      async request() { calls += 1; },
+    },
+  }), { name: 'AbortError' });
+  assert.equal(calls, 0);
+});
+
+test('verifyFeishuApp skips bot info when cancelled as the token request completes', async () => {
+  const controller = new AbortController();
+  const requests = [];
+  await assert.rejects(verifyFeishuApp({
+    appId: 'cli_test',
+    appSecret: 'secret',
+    signal: controller.signal,
+    httpInstance: {
+      async request(options) {
+        requests.push(options);
+        controller.abort();
+        return { code: 0, tenant_access_token: 'tenant-token' };
+      },
+    },
+  }), { name: 'AbortError' });
+  assert.deepEqual(requests.map(({ method }) => method), ['POST']);
+  assert.equal(requests[0].signal.reason, controller.signal.reason);
+});
+
 test('verifyFeishuApp rejects invalid credentials before reading bot info', async () => {
   let calls = 0;
   await assert.rejects(verifyFeishuApp({
