@@ -466,6 +466,11 @@ class ModernHarnessApi {
   }
 
   #modelCatalog(signal) {
+    // DSH 0.3 moved the catalog to a separate controller. Check before dispatch so
+    // an access denial or provider failure never triggers a second request.
+    if (typeof this.#scope.get?.('modelController')?.catalog === 'function') {
+      return this.#invoke('models', 'catalog', {}, signal);
+    }
     return this.#invoke('session', 'modelCatalog', {}, signal);
   }
 
