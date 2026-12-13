@@ -8,6 +8,7 @@ import {
   SET_REPLY_CONTENT_ENDPOINT,
 } from '../../src/channels/shared/reply-content.mjs';
 import { FEISHU_ENDPOINTS } from './channels/feishu/api.js';
+import { DINGTALK_ENDPOINTS } from './channels/dingtalk/api.js';
 
 /** The three switches every channel shares, in the order they are shown. */
 const REPLY_CONTENT_ROWS = Object.freeze([
@@ -22,6 +23,7 @@ function settingsFromResult(result, botId) {
   if (!bot) throw new Error('找不到要修改的机器人。');
   return {
     busyMessageMode: normalizeBusyMessageMode(bot.busyMessageMode),
+    streamingCard: bot.streamingCard !== false,
     stepCardPanels: normalizeFeishuStepCardPanels(bot.stepCardPanels),
     replyContent: normalizeReplyContent(bot.replyContent),
     voice: normalizeQqVoiceSettings(bot.voice),
@@ -31,6 +33,7 @@ function settingsFromResult(result, botId) {
 const SAVE_ENDPOINTS = Object.freeze({
   busyMessageMode: SET_MESSAGE_MODE_ENDPOINT,
   stepCardPanels: FEISHU_ENDPOINTS.setStepCardPanels,
+  streamingCard: DINGTALK_ENDPOINTS.setStreamingCard,
   replyContent: SET_REPLY_CONTENT_ENDPOINT,
   voice: SET_QQ_VOICE_ENDPOINT,
 });
@@ -64,6 +67,7 @@ export function BotGeneralSettingsPage({ channel, account, rpcCall }) {
   const modeId = React.useId();
   const [settings, setSettings] = React.useState(() => ({
     busyMessageMode: 'queue',
+    streamingCard: true,
     stepCardPanels: normalizeFeishuStepCardPanels(),
     replyContent: normalizeReplyContent(),
     voice: normalizeQqVoiceSettings(),
@@ -123,25 +127,31 @@ export function BotGeneralSettingsPage({ channel, account, rpcCall }) {
     }
   };
 
+  const selectRow = (id, label, help, value, onChange, ...options) => h('div', { className: 'dim-botGeneralRow' },
+    h('div', { className: 'dim-botGeneralText' },
+      h('label', { className: 'dim-botGeneralTitle', htmlFor: id }, label),
+      h('p', { className: 'dim-botGeneralHelp', id: `${id}-description` }, help)),
+    h('div', { className: 'dim-botGeneralControl' },
+      h('select', {
+        id, value, disabled: busy || savedSettings === null,
+        'aria-label': label, 'aria-describedby': `${id}-description`,
+        onChange: (event) => void onChange(event.target.value),
+      }, ...options),
+      h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'm4 6 4 4 4-4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }))));
+
   return h('section', { className: 'dim-botGeneralSettings', 'aria-label': '机器人通用设置', 'aria-busy': busy },
     h('div', { className: 'dim-botGeneralList' },
-      h('div', { className: 'dim-botGeneralRow' },
-        h('div', { className: 'dim-botGeneralText' },
-          h('label', { className: 'dim-botGeneralTitle', htmlFor: modeId }, '消息处理方式'),
-          h('p', { className: 'dim-botGeneralHelp', id: `${modeId}-description` }, mode === 'queue'
-            ? '当前任务结束后处理新消息'
-            : '将新消息补充到当前任务')),
-        h('div', { className: 'dim-botGeneralControl' },
-          h('select', {
-            id: modeId, value: mode, disabled: busy || savedSettings === null,
-            'aria-label': '消息处理方式',
-            'aria-describedby': `${modeId}-description`,
-            onChange: (event) => void save('busyMessageMode', event.target.value),
-          },
-          h('option', { value: 'queue' }, '排队'),
-          h('option', { value: 'steer' }, '插话')),
-          h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
-            h('path', { d: 'm4 6 4 4 4-4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' })))),
+      selectRow(modeId, '消息处理方式',
+        mode === 'queue' ? '当前任务结束后处理新消息' : '将新消息补充到当前任务',
+        mode, (value) => save('busyMessageMode', value),
+        h('option', { value: 'queue' }, '排队'),
+        h('option', { value: 'steer' }, '插话')),
+      channel === 'dingtalk' ? selectRow(`${modeId}-card`, '回复格式',
+        '提问或审批后的回答始终以纯文本单独发送。',
+        settings.streamingCard ? 'card' : 'text', (value) => save('streamingCard', value === 'card'),
+        h('option', { value: 'card' }, '流式卡片'),
+        h('option', { value: 'text' }, '纯文本')) : null,
       h('div', { className: 'dim-botGeneralRow dim-botGeneralPanelRow' },
         h('div', { className: 'dim-botGeneralText' },
           h('label', { className: 'dim-botGeneralTitle', htmlFor: `${modeId}-reply-content` }, '投递内容'),

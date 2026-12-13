@@ -84,6 +84,9 @@ function runtimeFactory({ events = [], pendingByClient = new Map(), failStart = 
         pendingSender(requestId) {
           return pending.find((sender) => sender.requestId === requestId) ?? null;
         },
+        setStreamingCard(value) {
+          events.push(['streamingCard', botId, value]);
+        },
         async start() {
           events.push(['start', botId]);
           if (typeof failStart === 'function' ? failStart() : failStart) {
@@ -195,6 +198,30 @@ test('manual DingTalk Client ID and Client Secret binding stores credentials off
   await controller.close();
 });
 
+test('DingTalk reply format applies without reconnecting and survives credential refresh', async (t) => {
+  const events = [];
+  const configs = configFixture([], events);
+  const runtimes = runtimeFactory({ events });
+  const controller = new DingtalkController({
+    deviceAuth: successfulDeviceAuth(), credentials: credentialsFixture(events).provider,
+    configStore: configs.store, createRuntime: runtimes.createRuntime, clock: () => 1_000,
+  });
+  t.after(() => controller.close());
+  const credentials = { clientId: 'one', clientSecret: 'secret' };
+  const status = await controller.bindCredentials(credentials);
+  const { botId, streamingCard } = status.bots[0];
+  assert.equal(streamingCard, true);
+  await controller.bindCredentials({ clientId: 'two', clientSecret: 'other' });
+  const updated = await controller.updateStreamingCard(botId, false);
+  assert.deepEqual(updated.bots.map((bot) => bot.streamingCard), [false, true]);
+  assert.deepEqual(events.at(-1), ['streamingCard', botId, false]);
+  assert.equal(runtimes.runtimes.length, 2);
+  await controller.bindCredentials({ ...credentials, clientSecret: 'new-secret' });
+  assert.equal(runtimes.runtimes.at(-1).config.streamingCard, false);
+  await assert.rejects(controller.updateStreamingCard(botId, 'false'), /boolean/);
+  await assert.rejects(controller.updateStreamingCard('missing', true), /Unknown DingTalk bot/);
+});
+
 test('scanning the same client ID is idempotent and replaces its one runtime', async () => {
   const events = [];
   const credentials = credentialsFixture(events);
@@ -258,7 +285,14 @@ test('sender approval uses opaque request and sender keys while raw staff IDs st
   assert.equal(pending.displayName, '待审批用户');
   assert.doesNotMatch(JSON.stringify(controller.status()), /staff-private-one|secretRef/);
 
-  await controller.approveSender(identity.botId, pending.requestId);
+  // Both updates read and write the same bot config. A queued approval must
+  // not restore the previous reply format when it restarts the runtime.
+  await Promise.all([
+    controller.updateStreamingCard(identity.botId, false),
+    controller.approveSender(identity.botId, pending.requestId),
+  ]);
+  assert.equal(controller.status().bots[0].streamingCard, false);
+  assert.equal(runtimes.runtimes.at(-1).config.streamingCard, false);
   const approvedStatus = controller.status().bots[0].senders;
   assert.equal(approvedStatus.pending.length, 0);
   assert.equal(approvedStatus.approved.length, 1);
@@ -267,7 +301,11 @@ test('sender approval uses opaque request and sender keys while raw staff IDs st
   assert.equal(configs.bots.get(identity.botId).approvedSenders[0].staffId, 'staff-private-one');
   assert.doesNotMatch(JSON.stringify(controller.status()), /staff-private-one|client-secret-private/);
 
-  await controller.revokeSender(identity.botId, approvedStatus.approved[0].senderKey);
+  await Promise.all([
+    controller.updateStreamingCard(identity.botId, true),
+    controller.revokeSender(identity.botId, approvedStatus.approved[0].senderKey),
+  ]);
+  assert.equal(controller.status().bots[0].streamingCard, true);
   assert.equal(configs.bots.get(identity.botId).approvedSenders.length, 0);
   assert.equal(controller.status().bots[0].senders.approved.length, 0);
   await controller.close();

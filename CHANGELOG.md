@@ -13,6 +13,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- 修复钉钉交互式提问后最终回答可能看不到的问题。提问或审批后的回答会单独发送为文本，普通对话默认使用流式卡片，可在各机器人的通用设置中改为纯文本。（#662）
+  DingTalk sends a separate text reply after questions or approvals so the answer appears below your responses. Other turns still use streaming cards by default. You can switch each bot to plain text in General settings.
 - 修复飞书大文件上传在 15 秒时中断的问题。MP4 现在通过富文本中的视频标签回传，并在可用时显示时长。（#618）
   Feishu uploads now allow up to 120 seconds. MP4 results appear as videos in rich text posts with their duration when available.
 - 修复模型未输出正文、未调用工具也未交付附件时仍提示完成的问题。空回合现在显示可重试的错误。（#645）

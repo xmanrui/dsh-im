@@ -4,6 +4,7 @@ import { extname } from 'node:path';
 import { fetchImageBuffer, ImagePromptError } from '../shared/image-prompt.mjs';
 import { t } from '../shared/i18n.mjs';
 import { chunkMarkdownParts } from '../shared/markdown-chunks.mjs';
+import { providerMessageIdsFor } from '../shared/semantic/delivery.mjs';
 import { DINGTALK_MENU_TEMPLATE_ID, dingtalkMenuCardData } from './dingtalk-menu.mjs';
 
 export const DINGTALK_REGISTRATION_BASE_URL = 'https://oapi.dingtalk.com/';
@@ -88,6 +89,57 @@ function rejectedProviderResponse(value) {
   return null;
 }
 
+function deliveryRejection(value) {
+  return rejectedProviderResponse(value)
+    ?? (value?.success === false || value?.result === false ? 'rejected' : null);
+}
+
+export function dingtalkProviderIds(result) {
+  const ids = providerMessageIdsFor(result);
+  for (const value of [result?.msgId, result?.msgid, result?.processQueryKey]) {
+    const id = Number.isSafeInteger(value) ? String(value) : nonEmptyString(value);
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+function checkTextResponse(value, { proactive = false } = {}) {
+  // A proactive request has exactly one recipient. A populated exclusion list
+  // means DingTalk did not accept the message for that user.
+  const excluded = proactive && ['invalidStaffIdList', 'filteredStaffIdList', 'flowControlledStaffIdList']
+    .find((key) => Array.isArray(value?.[key]) && value[key].length);
+  const rejection = deliveryRejection(value) ?? excluded;
+  if (rejection) {
+    throw new DingtalkApiError('send-rejected',
+      proactive ? '钉钉服务拒绝了主动文字消息。' : '钉钉服务拒绝了回复消息。',
+      { providerCode: rejection });
+  }
+  // Session webhooks normally return only errcode 0, with no message id.
+  if (value?.errcode === undefined && value?.code === undefined
+    && value?.success !== true && value?.result !== true && !dingtalkProviderIds(value).length) {
+    throw new DingtalkApiError('invalid-response', 'DingTalk did not confirm the text request.');
+  }
+  return value;
+}
+
+// A successful HTTP request does not mean that the card was delivered or
+// updated. Creation reports each target separately. The two PUTs return
+// boolean success/result flags, not a message id or a read receipt.
+function checkCardResponse(value) {
+  const results = value?.result?.deliverResults;
+  const rejected = deliveryRejection(value);
+  if (rejected || (results !== undefined
+    && (!Array.isArray(results) || !results.length || results.some((row) => row?.success !== true)))) {
+    throw new DingtalkApiError('card-rejected', 'DingTalk rejected the card request.', {
+      providerCode: rejected ?? 'delivery-failed',
+    });
+  }
+  if (value?.success !== true && value?.result !== true && !results?.length) {
+    throw new DingtalkApiError('invalid-response', 'DingTalk did not confirm the card request.');
+  }
+  return value;
+}
+
 function classifyDingtalkFinalDeliveryError(error, signal) {
   if (signal?.aborted) throw abortError(signal);
   const status = Number(error?.status);
@@ -155,8 +207,13 @@ export function splitDingtalkText(value, maxChars = 4_000) {
   let remaining = text;
   while (remaining.length > maxChars) {
     let splitAt = remaining.lastIndexOf('\n', maxChars);
-    if (splitAt < Math.floor(maxChars * 0.6)) splitAt = maxChars;
-    chunks.push(remaining.slice(0, splitAt));
+    if (splitAt < Math.floor(maxChars * 0.6)) {
+      splitAt = maxChars;
+      // A hard boundary must never leave half of a UTF-16 pair in a message.
+      if (remaining.codePointAt(splitAt - 1) > 0xffff) splitAt = splitAt === 1 ? 2 : splitAt - 1;
+    }
+    const chunk = remaining.slice(0, splitAt);
+    if (chunk.trim()) chunks.push(chunk);
     remaining = remaining.slice(splitAt).replace(/^\n+/, '');
   }
   if (remaining) chunks.push(remaining);
@@ -585,14 +642,16 @@ export function createDingtalkApi({
 
   async function cardRequest(pathname, options) {
     await acquireCardRequestSlot(options.signal);
+    let response;
     try {
-      return await requestJson(fetchImpl, endpoint(apiBase, pathname), options);
+      response = await requestJson(fetchImpl, endpoint(apiBase, pathname), options);
     } catch (error) {
       if (!(error instanceof DingtalkApiError) || error.status !== 403) throw error;
       await delay(cardBackoffMs, options.signal);
       await acquireCardRequestSlot(options.signal);
-      return requestJson(fetchImpl, endpoint(apiBase, pathname), options);
+      response = await requestJson(fetchImpl, endpoint(apiBase, pathname), options);
     }
+    return checkCardResponse(response);
   }
 
   async function failCard({ clientId, clientSecret, cardInstanceId, text, target, signal }) {
@@ -925,14 +984,14 @@ export function createDingtalkApi({
       const cardInstanceId = `dsh_${randomUUID()}`;
       const headers = { 'x-acs-dingtalk-access-token': token };
 
-      let delivered = false;
+      let created;
       try {
         // Deliver the thinking copy in the same request that first shows the
         // card. Creating an empty instance and filling it after deliver (the
         // previous three-request sequence) leaves a blank bubble visible in
         // DingTalk for the time between deliver and the follow-up PUT, and
         // leaves a permanently blank card if that PUT ever fails.
-        await cardRequest('v1.0/card/instances/createAndDeliver', {
+        created = await cardRequest('v1.0/card/instances/createAndDeliver', {
           body: {
             ...cardDeliverBody(cardInstanceId, normalizedTarget, appKey),
             cardTemplateId: DINGTALK_AI_CARD_TEMPLATE_ID,
@@ -949,7 +1008,6 @@ export function createDingtalkApi({
           signal,
           action: 'AI Card 创建并投放',
         });
-        delivered = true;
         try {
           await cardRequest('v1.0/card/streaming', {
             method: 'PUT',
@@ -973,7 +1031,7 @@ export function createDingtalkApi({
           // still replace it in place instead of sending a second message.
         }
       } catch (error) {
-        if (delivered) {
+        if (created) {
           const cleanupSignal = AbortSignal.timeout(5_000);
           await failCard({
             clientId: appKey,
@@ -986,7 +1044,10 @@ export function createDingtalkApi({
         }
         throw error;
       }
-      return { cardInstanceId };
+      const providerMessageIds = (created.result?.deliverResults ?? [])
+        .map((row) => nonEmptyString(row.carrierId))
+        .filter(Boolean);
+      return { cardInstanceId, providerMessageIds };
     },
 
     async updateAiCard({ clientId, clientSecret, cardInstanceId, text, target, signal }) {
@@ -1070,11 +1131,7 @@ export function createDingtalkApi({
         signal,
         action: '消息回复',
       });
-      if ((response?.errcode !== undefined && response.errcode !== 0)
-        || (response?.code !== undefined && response.code !== 0)) {
-        throw new DingtalkApiError('send-rejected', '钉钉服务拒绝了回复消息。');
-      }
-      return true;
+      return checkTextResponse(response);
     },
 
     async sendRobotText({ clientId, clientSecret, target, text, signal, format = 'plain' }) {
@@ -1098,13 +1155,7 @@ export function createDingtalkApi({
           signal,
           action: '主动文字消息发送',
         });
-        const rejection = rejectedProviderResponse(response);
-        if (rejection) {
-          throw new DingtalkApiError('send-rejected', '钉钉服务拒绝了主动文字消息。', {
-            providerCode: rejection,
-          });
-        }
-        return response;
+        return checkTextResponse(response, { proactive: true });
       };
       if (format !== 'markdown') return send(text, false);
       // Conservative Unicode payload size; reuse QQ's fence/table-aware split.

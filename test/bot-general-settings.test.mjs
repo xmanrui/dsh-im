@@ -16,6 +16,29 @@ async function mount(t, rpcCall, props = {}) {
   return view;
 }
 
+test('DingTalk general settings default to streaming cards and save text-only replies for this bot', async (t) => {
+  const calls = [];
+  let streamingCard;
+  const rpc = async (endpoint, payload) => {
+    calls.push({ endpoint, payload });
+    if (payload.streamingCard === true) return { ok: false, error: { message: 'disk full' } };
+    if (endpoint !== 'connection.status') streamingCard = payload.streamingCard;
+    return { ok: true, value: { bots: [{ botId: 'one', streamingCard }] } };
+  };
+  const view = await mount(t, rpc, { channel: 'dingtalk' });
+  const format = () => view.root.findByProps({ 'aria-label': '回复格式' });
+  assert.equal(format().props.value, 'card');
+  await act(async () => format().props.onChange({ target: { value: 'text' } }));
+  assert.deepEqual(calls.at(-1), { endpoint: 'bot.streaming-card.set', payload: { botId: 'one', streamingCard: false } });
+  assert.equal(format().props.value, 'text');
+  assert.match(text(view.root), /提问或审批后的回答始终以纯文本单独发送/);
+  await act(async () => format().props.onChange({ target: { value: 'card' } }));
+  assert.equal(format().props.value, 'text');
+  assert.match(text(view.root.findByProps({ role: 'alert' })), /disk full/);
+  const other = await mount(t, rpc, { channel: 'qq' });
+  assert.equal(other.root.findAllByProps({ 'aria-label': '回复格式' }).length, 0);
+});
+
 test('general settings auto-saves changes, rolls back failures, and blocks edits while saving', async (t) => {
   const calls = [];
   let fail = true;

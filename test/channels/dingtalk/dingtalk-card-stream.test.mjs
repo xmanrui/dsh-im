@@ -58,6 +58,7 @@ function fixture(overrides = {}) {
       },
       async finishAiCard(request) {
         calls.finish.push(request);
+        return { delivered: true, completed: true };
       },
       async failAiCard(request) {
         calls.fail.push(request);
@@ -90,7 +91,8 @@ test('finish waits for an in-flight update and discards stale pending progress',
 
   assert.deepEqual(stream.providerMessageIds, []);
   assert.equal(await stream.start('正在处理'), true);
-  assert.deepEqual(stream.providerMessageIds, ['card-one']);
+  assert.equal(stream.cardInstanceId, 'card-one');
+  assert.deepEqual(stream.providerMessageIds, []);
   stream.push('第一段');
   stream.push('应丢弃的旧进度');
   const finishing = stream.finish('最终答案');
@@ -198,4 +200,18 @@ test('a failed final frame closes the delivered card once and requests text fall
   assert.equal(fixtureValue.calls.fail.length, 1);
   assert.equal(fixtureValue.calls.fail[0].text, '卡片已结束，请查看后续消息。');
   assert.notEqual(fixtureValue.calls.fail[0].signal, fixtureValue.calls.finish[0].signal);
+});
+
+test('unconfirmed card completion and synchronous cleanup failure still allow a text reply', async () => {
+  for (const receipt of [undefined, false, { delivered: false }, { delivered: true, completed: false }]) {
+    const { api } = fixture({
+      createAiCard: async () => ({ cardInstanceId: 'local', providerMessageIds: ['carrier'] }),
+      finishAiCard: async () => receipt,
+      failAiCard() { throw new Error('cleanup failed'); },
+    });
+    const stream = createStream(api, { logger: { error() {} } });
+    assert.equal(await stream.start('开始'), true);
+    assert.equal(await stream.finish('最终结果'), false);
+    assert.deepEqual(stream.providerMessageIds, ['carrier']);
+  }
 });

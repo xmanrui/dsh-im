@@ -32,6 +32,7 @@ export const DINGTALK_ENDPOINTS = Object.freeze({
   setContextEnhancement: SET_CONTEXT_ENHANCEMENT_ENDPOINT,
   setBusyMessageMode: SET_MESSAGE_MODE_ENDPOINT,
   setReplyContent: SET_REPLY_CONTENT_ENDPOINT,
+  setStreamingCard: 'bot.streaming-card.set',
   setAccessPolicy: SET_ACCESS_POLICY_ENDPOINT,
   setAlias: SET_ALIAS_ENDPOINT,
   approveSender: 'bot.sender.approve',
@@ -116,6 +117,11 @@ function payloadFailure(endpoint, payload) {
   if (endpoint === DINGTALK_ENDPOINTS.setReplyContent) {
     return validReplyContentPayload(payload)
       ? null : '请选择要投递的回复内容。';
+  }
+  if (endpoint === DINGTALK_ENDPOINTS.setStreamingCard) {
+    return exactKeys(payload, ['botId', 'streamingCard'])
+      && validId(payload.botId) && typeof payload.streamingCard === 'boolean'
+      ? null : 'bot.streaming-card.set requires a botId and a boolean streamingCard.';
   }
   if (endpoint === DINGTALK_ENDPOINTS.setBusyMessageMode) {
     return validMessageModePayload(payload)
@@ -319,6 +325,11 @@ export function createDingtalkRpcHandler(controller, { encodeQr = qrDataUrl } = 
         if (typeof controller.updateModel !== 'function') throw new Error('Model update is unavailable');
         value = await publicStatus(
           await controller.updateModel(payload.botId, payload.model),
+          cachedEncode,
+        );
+      } else if (endpoint === DINGTALK_ENDPOINTS.setStreamingCard) {
+        value = await publicStatus(
+          await controller.updateStreamingCard(payload.botId, payload.streamingCard),
           cachedEncode,
         );
       } else if (endpoint === DINGTALK_ENDPOINTS.setReplyContent) {

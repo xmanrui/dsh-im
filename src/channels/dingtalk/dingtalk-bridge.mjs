@@ -5,6 +5,7 @@ import {
   DINGTALK_DONE_REACTION_NAME,
   DINGTALK_ERROR_REACTION_NAME,
   DINGTALK_THINKING_REACTION_NAME,
+  dingtalkProviderIds,
   normalizeDingtalkSessionWebhook,
   splitDingtalkText,
 } from './dingtalk-api.mjs';
@@ -67,10 +68,7 @@ import {
   hasReplyReference,
   promptContentForInboundMessage,
 } from '../shared/semantic/reply-reference.mjs';
-import {
-  createDeliveryReceipt,
-  providerMessageIdsFor,
-} from '../shared/semantic/delivery.mjs';
+import { createDeliveryReceipt } from '../shared/semantic/delivery.mjs';
 import { recoverAssistantTextByTimestamp } from '../shared/session-reply-recovery.mjs';
 import { DINGTALK_RECENT_OUTBOUND_MATCH_TOLERANCE_MS } from './state-store.mjs';
 import {
@@ -133,11 +131,11 @@ function nonEmptyString(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-function dingtalkFileProviderIds(result) {
-  const ids = providerMessageIdsFor(result);
-  const processQueryKey = nonEmptyString(result?.processQueryKey);
-  if (processQueryKey && !ids.includes(processQueryKey)) ids.push(processQueryKey);
-  return ids;
+function webhookRejected(error) {
+  // A timeout or broken connection may hide a successful send. Do not send
+  // a second copy through the robot endpoint in that case.
+  return error?.code === 'send-rejected'
+    || (error?.status >= 400 && error.status < 500 && error.status !== 408);
 }
 
 function safeErrorDiagnostic(error) {
@@ -429,7 +427,7 @@ function cardTarget(message, sender) {
   return { type: 'user', userId: sender };
 }
 
-function fileTarget(message, sender, clientId) {
+function robotTarget(message, sender, clientId) {
   const robotCode = nonEmptyString(message?.robotCode) ?? clientId;
   if (String(message?.conversationType) === '2') {
     return {
@@ -542,6 +540,7 @@ export class DingtalkHarnessBridge {
   #harness;
   #state;
   #deferred;
+  #streamingCard;
   #contextEnhancement;
   #accessPolicy;
   #status;
@@ -573,6 +572,7 @@ export class DingtalkHarnessBridge {
     status = createDingtalkBridgeStatus(),
     logger = console,
     replyTimeoutMs = 600_000,
+    streamingCard = true,
     reactionTimeoutMs = 5_000,
     maxMessageChars = 4_000,
     signal,
@@ -593,6 +593,7 @@ export class DingtalkHarnessBridge {
     this.#logger = logger;
     this.#approvals = new HarnessApprovalQueue({ label: 'DingTalk', logger });
     this.#replyTimeoutMs = replyTimeoutMs;
+    this.#streamingCard = streamingCard !== false;
     this.#reactionTimeoutMs = Number.isFinite(reactionTimeoutMs) && reactionTimeoutMs > 0
       ? Math.floor(reactionTimeoutMs)
       : 5_000;
@@ -608,6 +609,10 @@ export class DingtalkHarnessBridge {
   get status() {
     this.#refreshPendingSenders();
     return structuredClone(this.#status);
+  }
+
+  setStreamingCard(enabled) {
+    this.#streamingCard = enabled !== false;
   }
 
   accept(message, { contextSnapshot, busyMessageMode } = {}) {
@@ -1156,17 +1161,56 @@ export class DingtalkHarnessBridge {
     return { content: text };
   }
 
-  async #deliverDeferredOutcome(entry, outcome) {
-    const text = deferredOutcomeText(outcome);
-    if (outcome.found && ['createAiCard', 'updateAiCard', 'finishAiCard'].every((name) => typeof this.#api[name] === 'function')) {
-      const card = createDingTalkCardStream({ api: this.#api, clientId: this.#clientId,
-        clientSecret: this.#clientSecret, target: entry.target, signal: this.#signal, logger: this.#logger });
-      if (await card.start(t(CARD_INITIAL_TEXT)) && await card.finish(text)) return true;
-      this.#logger.warn?.('[dsh-dingtalk] deferred card unavailable; sending robot text');
+  #canStreamCards() {
+    return this.#streamingCard
+      && ['createAiCard', 'updateAiCard', 'finishAiCard'].every((name) => typeof this.#api[name] === 'function');
+  }
+
+  async #startCard(target) {
+    const card = createDingTalkCardStream({
+      api: this.#api, clientId: this.#clientId, clientSecret: this.#clientSecret,
+      target, signal: this.#signal, logger: this.#logger,
+    });
+    return await card.start(t(CARD_INITIAL_TEXT)) ? card : null;
+  }
+
+  async #finishCard(card, text) {
+    if (!card) return false;
+    try {
+      return await card.finish(text);
+    } catch (error) {
+      this.#logger.warn?.('[dsh-dingtalk] unable to finalize AI Card', safeErrorDiagnostic(error));
+      return false;
     }
-    await this.#api.sendRobotText({ clientId: this.#clientId, clientSecret: this.#clientSecret,
-      target: entry.target, text, signal: this.#signal });
-    return true;
+  }
+
+  async #deliverAnswer({ key, deliveryId, text, card, cardStartedAt, sessionWebhook, at, target }) {
+    const streamed = await this.#finishCard(card, text);
+    const sentAt = streamed ? cardStartedAt : Date.now();
+    const delivery = streamed
+      ? { presentation: 'dingtalk-card', providerMessageIds: card.providerMessageIds }
+      : await this.#send(sessionWebhook, text, at, target);
+    const receipt = createDeliveryReceipt({ deliveryId, ...delivery });
+    try {
+      await this.#state.rememberOutboundMessage?.({
+        conversationKey: key, text, sentAt, completedAt: Date.now(),
+        presentation: receipt.presentation,
+        ...(streamed ? { cardInstanceId: card.cardInstanceId } : {}),
+        providerMessageIds: receipt.providerMessageIds,
+      });
+    } catch (error) {
+      this.#logger.warn?.('[dsh-dingtalk] failed to remember an outbound message:', safeErrorDiagnostic(error));
+    }
+    return receipt;
+  }
+
+  async #deliverDeferredOutcome(entry, outcome) {
+    const { textOnly, ...target } = entry.target;
+    const text = deferredOutcomeText(outcome);
+    if (!outcome.found) return this.#send(null, text, undefined, target);
+    const cardStartedAt = Date.now();
+    const card = !textOnly && this.#canStreamCards() ? await this.#startCard(target) : null;
+    return this.#deliverAnswer({ key: entry.key, deliveryId: entry.id, text, card, cardStartedAt, target });
   }
 
   async waitForIdle() {
@@ -1326,8 +1370,6 @@ export class DingtalkHarnessBridge {
     const hasReply = hasReplyReference(promptMessage);
     const isPlainText = String(message?.msgtype).toLowerCase() === 'text';
     let cardStream = null;
-    let cardStarted = false;
-    let cardStartedAt = null;
     let batchSettled = batchSubmission === null;
     try {
       if (!text && !hasImages && !hasFiles && !hasReply) {
@@ -1417,21 +1459,26 @@ export class DingtalkHarnessBridge {
         }));
         contextEnhanced = content !== originalContent;
       }
-      if (typeof this.#api.createAiCard === 'function'
-        && typeof this.#api.updateAiCard === 'function'
-        && typeof this.#api.finishAiCard === 'function') {
-        cardStream = createDingTalkCardStream({
-          api: this.#api,
-          clientId: this.#clientId,
-          clientSecret: this.#clientSecret,
-          target: cardTarget(message, sender),
-          signal: this.#signal,
-          logger: this.#logger,
-        });
-        const startedAt = Date.now();
-        cardStarted = await cardStream.start(t(CARD_INITIAL_TEXT));
-        if (cardStarted) cardStartedAt = startedAt;
-      }
+      const target = robotTarget(message, sender, this.#clientId);
+      const cardStartedAt = Date.now();
+      let textOnly = !this.#canStreamCards();
+      if (!textOnly) cardStream = await this.#startCard(cardTarget(message, sender));
+      const interactionContext = {
+        key,
+        actor: sender,
+        requiresMention: String(message.conversationType) === '2',
+        updateWebhook: (webhook) => { sessionWebhook = webhook; },
+        send: (prompt) => {
+          // The original card is now above the user's replies. Retire it once,
+          // without making either the question or the answer wait for a PUT.
+          textOnly = true;
+          if (cardStream) {
+            void this.#finishCard(cardStream, t('卡片已结束，请查看后续消息。'));
+            cardStream = null;
+          }
+          return this.#send(sessionWebhook, prompt);
+        },
+      };
       try {
         await this.#state.rememberAuthor?.(key, {
           senderId: sender,
@@ -1443,7 +1490,10 @@ export class DingtalkHarnessBridge {
       }
       const { answer, artifacts = [] } = await askInWorkspaceSession({
         onNotice: (notice) => this.#send(sessionWebhook, notice, this.#atUsersFor(message)),
-        deferredDelivery: () => ({ coordinator: this.#deferred, target: { ...cardTarget(message, sender), robotCode: this.#clientId } }),
+        deferredDelivery: () => ({
+          coordinator: this.#deferred,
+          target: textOnly ? { ...target, textOnly: true } : { ...cardTarget(message, sender), robotCode: target.robotCode },
+        }),
         harness: this.#harness,
         state: this.#state,
         key,
@@ -1458,15 +1508,10 @@ export class DingtalkHarnessBridge {
           timeoutMs: this.#replyTimeoutMs,
           signal: this.#signal,
           control: { owner: this, key },
-          onUpdate: cardStarted
-            ? (update) => cardStream.push(progressText(update))
+          onUpdate: cardStream
+            ? (update) => cardStream?.push(progressText(update))
             : undefined,
-          onInteraction: (interaction) => this.#handleInteraction(interaction, {
-            key,
-            actor: sender,
-            sessionWebhook,
-            requiresMention: String(message.conversationType) === '2',
-          }),
+          onInteraction: (interaction) => this.#handleInteraction(interaction, interactionContext),
           onInteractionResolved: (resolution) => this.#handleInteractionResolved(resolution),
           files: modelMessage.files,
           images: modelMessage.images,
@@ -1481,41 +1526,16 @@ export class DingtalkHarnessBridge {
         : artifacts.length > 0 ? t('结果文件已生成。') : answer;
       let textDeliveryError = null;
       let textReceipt = null;
-      let streamed = false;
-      const deliveryStartedAt = cardStartedAt ?? Date.now();
       try {
-        streamed = cardStarted && await cardStream.finish(answerText);
-        if (streamed) {
-          textReceipt = createDeliveryReceipt({
-            deliveryId: messageId,
-            presentation: 'dingtalk-card',
-            providerMessageIds: cardStream.providerMessageIds,
-          });
-        } else {
-          // Failed streams close the card with a notice pointing to a
-          // follow-up message. Deliver the answer through that fallback.
-          textReceipt = createDeliveryReceipt({
-            deliveryId: messageId,
-            presentation: 'dingtalk-text',
-            providerMessageIds: await this.#send(sessionWebhook, answerText, this.#atUsersFor(message)),
-          });
-        }
-        try {
-          await this.#state.rememberOutboundMessage?.({
-            conversationKey: key,
-            text: answerText,
-            sentAt: deliveryStartedAt,
-            completedAt: Date.now(),
-            providerMessageIds: providerMessageIdsFor(textReceipt),
-          });
-        } catch (error) {
-          this.#logger.warn?.('[dsh-dingtalk] failed to remember an outbound message:', error);
-        }
+        textReceipt = await this.#deliverAnswer({
+          key, deliveryId: messageId, text: answerText, card: cardStream, cardStartedAt,
+          sessionWebhook, at: this.#atUsersFor(message), target,
+        });
       } catch (error) {
         textDeliveryError = channelDeliveryFailure(error);
       }
       const delivery = await this.#deliverArtifacts(
-        fileTarget(message, sender, this.#clientId),
+        target,
         sessionWebhook,
         messageId,
         artifacts,
@@ -1544,7 +1564,7 @@ export class DingtalkHarnessBridge {
       }
       if (error?.code === 'turn-stopped') {
         this.#finishStatusReaction(statusReaction, 'clear');
-        if (cardStarted) await cardStream.finish(t('已停止。')).catch(() => undefined);
+        await this.#finishCard(cardStream, t('已停止。'));
         return;
       }
       if (this.#signal?.aborted) {
@@ -1568,7 +1588,7 @@ export class DingtalkHarnessBridge {
         const visibleError = batchFailureMessage
           ? `${errorText}\n\n${batchFailureMessage}`
           : errorText;
-        const streamed = cardStarted && await cardStream.finish(visibleError);
+        const streamed = await this.#finishCard(cardStream, visibleError);
         if (!streamed) {
           await this.#send(sessionWebhook, visibleError, this.#atUsersFor(message));
         }
@@ -1647,7 +1667,7 @@ export class DingtalkHarnessBridge {
         statusReaction,
       });
     }
-    pending.sessionWebhook = sessionWebhook;
+    pending.updateWebhook(sessionWebhook);
     if (pending.needsPresentation) {
       try {
         await this.#presentInteraction(pending);
@@ -1729,14 +1749,15 @@ export class DingtalkHarnessBridge {
   async #handleInteraction(interaction, {
     key,
     actor,
-    sessionWebhook,
+    send,
+    updateWebhook,
     requiresMention,
   }) {
     if (await this.#approvals.handleRequested(interaction, {
       key,
       actor,
       requiresMention,
-      send: (text) => this.#send(sessionWebhook, text),
+      send,
     })) return;
 
     // Approval requests return above; the existing question state machine stays unchanged.
@@ -1765,7 +1786,7 @@ export class DingtalkHarnessBridge {
         },
       });
       try {
-        await this.#send(sessionWebhook, t('检测到这个 Session 中遗留的待回答问题，已安全取消并继续处理你刚才的消息。'));
+        await send(t('检测到这个 Session 中遗留的待回答问题，已安全取消并继续处理你刚才的消息。'));
       } catch {
         this.#logger.error?.('[dsh-dingtalk] failed to send an interaction recovery notice');
       }
@@ -1802,7 +1823,8 @@ export class DingtalkHarnessBridge {
       questions,
       answers: [],
       index: 0,
-      sessionWebhook,
+      send,
+      updateWebhook,
       queue: null,
       claimedReplyMessageId: null,
       submitting: false,
@@ -1825,8 +1847,7 @@ export class DingtalkHarnessBridge {
   async #presentInteraction(pending) {
     const question = pending.questions[pending.index];
     if (!question) return;
-    await this.#send(
-      pending.sessionWebhook,
+    await pending.send(
       harnessQuestionText(
         question,
         pending.index,
@@ -1902,25 +1923,50 @@ export class DingtalkHarnessBridge {
         : undefined;
   }
 
-  async #send(sessionWebhook, text, at) {
+  async #send(sessionWebhook, text, at, robotTarget) {
+    const chunks = splitDingtalkText(text, this.#maxMessageChars);
+    if (!chunks.length) throw new TypeError('DingTalk reply text is empty');
     const providerMessageIds = [];
-    for (const chunk of splitDingtalkText(text, this.#maxMessageChars)) {
+    let useRobot = !sessionWebhook;
+    for (const [index, chunk] of chunks.entries()) {
       this.#signal?.throwIfAborted();
-      const result = await this.#api.sendText({
+      const request = {
         clientId: this.#clientId,
         clientSecret: this.#clientSecret,
-        sessionWebhook,
         text: chunk,
-        at,
         signal: this.#signal,
-      });
-      providerMessageIds.push(...providerMessageIdsFor(result));
+      };
+      if (!useRobot) {
+        try {
+          const result = await this.#api.sendText({ ...request, sessionWebhook, at });
+          providerMessageIds.push(...dingtalkProviderIds(result));
+          continue;
+        } catch (error) {
+          this.#signal?.throwIfAborted();
+          if (!robotTarget || typeof this.#api.sendRobotText !== 'function' || !webhookRejected(error)) throw error;
+          this.#logger.warn?.('[dsh-dingtalk] session reply rejected; switching to robot text', safeErrorDiagnostic(error));
+          useRobot = true;
+        }
+      }
+      try {
+        const result = await this.#api.sendRobotText({ ...request, target: robotTarget });
+        providerMessageIds.push(...dingtalkProviderIds(result));
+      } catch (error) {
+        // The deferred coordinator must not retry the entire answer after
+        // DingTalk has accepted a prefix, even if it returned no message ids.
+        if (index > 0) {
+          throw Object.assign(new Error('Partial DingTalk text delivery', { cause: error }), {
+            deliveryOutcome: 'unknown',
+          });
+        }
+        throw error;
+      }
     }
-    return providerMessageIds;
+    return { presentation: useRobot ? 'robot-text' : 'dingtalk-text', providerMessageIds };
   }
 
   async #deliverArtifacts(target, sessionWebhook, replyTo, artifacts, baseReceipt) {
-    const sendArtifact = async (method, file) => dingtalkFileProviderIds(
+    const sendArtifact = async (method, file) => dingtalkProviderIds(
       await this.#api[method]({
         clientId: this.#clientId,
         clientSecret: this.#clientSecret,

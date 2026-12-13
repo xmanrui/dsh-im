@@ -23,6 +23,7 @@ export const DINGTALK_ENDPOINTS = Object.freeze({
   setAgentPreset: SET_AGENT_PRESET_ENDPOINT,
   setContextEnhancement: 'bot.context-enhancement.set',
   setBusyMessageMode: 'bot.message-mode.set',
+  setStreamingCard: 'bot.streaming-card.set',
   setAccessPolicy: 'bot.access-policy.set',
   setAlias: 'bot.alias.set',
 });

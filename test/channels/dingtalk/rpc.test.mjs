@@ -81,6 +81,22 @@ test('RPC validates mutating requests before invoking the controller', async () 
   assert.equal(calls, 0);
 });
 
+test('streaming card RPC accepts only a bot and boolean, and sanitizes its response', async () => {
+  const calls = [];
+  const handler = createDingtalkRpcHandler(controller({
+    updateStreamingCard: async (botId, streamingCard) => {
+      calls.push([botId, streamingCard]);
+      return { bots: [{ botId, streamingCard, secretRef: 'hidden' }] };
+    },
+  }));
+  const payload = { botId: 'dt_abc', streamingCard: false };
+  for (const invalid of [{ ...payload, streamingCard: 'false' }, { ...payload, extra: true }, { streamingCard: true }]) {
+    assert.equal((await handler(DINGTALK_ENDPOINTS.setStreamingCard, invalid)).error.code, 'bad-request');
+  }
+  assert.deepEqual(await handler('bot.streaming-card.set', payload), { ok: true, value: { bots: [payload] } });
+  assert.deepEqual(calls, [['dt_abc', false]]);
+});
+
 test('credential RPC accepts Client ID fields while keeping Client Secret host-only', async () => {
   let received;
   const handler = createDingtalkRpcHandler(controller({

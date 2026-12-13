@@ -65,6 +65,29 @@ test('state store persists sessions, dedupe IDs, and host-only pending sender re
   assert.deepEqual(reloaded.pendingSenders(), []);
 });
 
+test('outbound history separates card tracking ids, provider ids and text presentations across reloads', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-dingtalk-receipts-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'state.json');
+  const store = await new DingtalkStateStore(path).load();
+  const conversationKey = 'p2p:staff';
+  for (const presentation of ['dingtalk-card', 'dingtalk-text', 'robot-text']) {
+    await store.rememberOutboundMessage({
+      conversationKey, presentation, text: presentation + ' reply', cardInstanceId: 'dsh_local',
+      providerMessageIds: [presentation + '-id'], sessionWebhook: 'private',
+    });
+  }
+  const reloaded = await new DingtalkStateStore(path).load();
+  const rows = reloaded.snapshot().recentOutboundMessages;
+  assert.deepEqual(rows.map((row) => row.presentation), ['dingtalk-card', 'dingtalk-text', 'robot-text']);
+  assert.deepEqual(rows.map((row) => row.cardInstanceId), ['dsh_local', undefined, undefined]);
+  assert.doesNotMatch(await readFile(path, 'utf8'), /private|sessionWebhook/);
+  for (const id of ['dsh_local', 'dingtalk-card-id']) {
+    assert.equal(reloaded.recentOutboundTextFor({ conversationKey, processQueryKey: id }), 'dingtalk-card reply');
+  }
+  assert.equal(reloaded.recentOutboundTextFor({ conversationKey, messageId: 'robot-text-id' }), 'robot-text reply');
+});
+
 test('state store persists the last conversation author', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-dingtalk-state-author-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
