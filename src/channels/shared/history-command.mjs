@@ -2,6 +2,7 @@ import { isSessionNotFound } from './session-error.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 import { t } from './i18n.mjs';
+import { guardAssistantText } from './assistant-text-guard.mjs';
 import { splitWorkspaceCommandMessage } from './workspace-command.mjs';
 import { WORKSPACE_SESSION_STALE } from './workspace-session.mjs';
 
@@ -76,7 +77,10 @@ function formatHistory(sessionId, records, requested, hasMore) {
       ? t('本次有限读取中仅找到 {count} 条可预览消息。', { count: records.length })
       : t('当前会话仅有 {count} 条可预览消息。', { count: records.length }));
   }
-  const entries = records.map((record) => ({ ...record, text: previewText(record.content) }));
+  const entries = records.map((record) => {
+    const text = previewText(record.content);
+    return { ...record, text: record.role === 'assistant' ? guardAssistantText(text) : text };
+  });
   let bodyLimit = 500;
   let result;
   do {

@@ -6,6 +6,7 @@ import { isAbsolute } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 import { adoptRegisteredWorkspaceSession } from './harness-session-binding.mjs';
+import { guardAssistantText } from './assistant-text-guard.mjs';
 import { sameWorkspacePath } from './default-workspace.mjs';
 import {
   appendInboundFilesToPrompt,
@@ -460,8 +461,10 @@ export class AssistantTextAccumulator {
   }
 
   get text() {
-    if (this.#steps.size === 0) return this.#legacyText;
-    return [...this.#steps.entries()]
+    // Inspect the assembled snapshot so a tag split across deltas cannot
+    // bypass the guard. Keep the raw parts for later canonical corrections.
+    if (this.#steps.size === 0) return guardAssistantText(this.#legacyText);
+    const text = [...this.#steps.entries()]
       .sort(([left], [right]) => left - right)
       .map(([, parts]) => [...parts.entries()]
         .sort(([left], [right]) => left - right)
@@ -470,6 +473,7 @@ export class AssistantTextAccumulator {
         .trim())
       .filter(Boolean)
       .join('\n\n');
+    return guardAssistantText(text);
   }
 }
 
@@ -856,7 +860,7 @@ export class HarnessReplyTracker {
           pushUpdate({
             type: 'assistant-message',
             step,
-            text,
+            text: guardAssistantText(text),
             ...(live ? { turn: this.#targetTurn } : {}),
           });
         }

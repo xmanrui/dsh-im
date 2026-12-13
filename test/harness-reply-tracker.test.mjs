@@ -36,6 +36,22 @@ function assistantMessage(seq, { turn = 1, step, text }) {
   };
 }
 
+test('split tool tags cannot leak through live previews, canonical steps or final-only replies', () => {
+  const tracker = new HarnessReplyTracker({ promptRpcId: PROMPT_RPC_ID, finalAnswerOnly: true });
+  const raw = '<run_code><parameter name="code">secret_column</parameter></run_code>';
+  const updates = [
+    ...tracker.consumeAll([...turnPrefix(), textDelta(3, { text: '状态\n<run_' })], { live: true }),
+    ...tracker.consumeAll([textDelta(4, { text: raw.slice(5) })], { live: true }),
+    ...tracker.consumeAll([assistantMessage(5, { step: 0, text: raw })], { live: true }),
+  ];
+  assert.ok(updates.some((entry) => entry.type === 'assistant-message'));
+  assert.doesNotMatch(JSON.stringify(updates), /secret_column|run_code|parameter/);
+  assert.match(tracker.answer, /已隐藏/);
+  assert.match(tracker.finalAnswer, /已隐藏/);
+  tracker.consumeAll([assistantMessage(6, { step: 0, text: '已处理' })]);
+  assert.equal(tracker.finalAnswer, '已处理');
+});
+
 test('HarnessReplyTracker accumulates text deltas across steps', () => {
   const tracker = new HarnessReplyTracker({ promptRpcId: PROMPT_RPC_ID });
 

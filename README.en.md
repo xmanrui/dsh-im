@@ -141,6 +141,12 @@ Records are shared by group, independently of bots, AI Sessions, and workspaces.
 
 See the [group history and shared files guide](docs/group-history.en.md) for all six platforms' permissions and setup steps, query examples, storage, file limits, and troubleshooting.
 
+### Hidden tool calls in replies
+
+When the model writes tool-call markup such as `<run_code>` or `<function_calls>` into a reply, the plugin replaces the affected text with a notice in chat. The original remains in DSH. Tool execution and approvals are unchanged.
+
+For isolated debugging, set `DSH_IM_OUTGOING_TOOL_CALL_GUARD=0` in the DSH Host environment and restart. This disables the check across all channels and may expose code and arguments to group members. Remove the variable and restart to restore protection.
+
 ### Results after a reply timeout
 
 If a submission response fails, the plugin checks the current Session for the original message. When it finds a queue receipt or a matching user message, wait for the reply. If the outcome remains unknown, check the Session in DSH before resending.

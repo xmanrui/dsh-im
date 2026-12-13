@@ -311,6 +311,15 @@ test('/title renames a specific ring entry by number', async () => {
   assert.equal(f.state.ringFor(f.key).entries.find((e) => e.n === 2).title, 'two');
 });
 
+test('tailMessages hides raw tool calls only in assistant replies', () => {
+  const [user, reply] = tailMessages([
+    userEvent(1, 'Explain <run_code>'), assistantAppend(2, 1, '<run_code>private-data'), turnEnd(3, 1),
+  ]);
+  assert.equal(user.text, 'Explain <run_code>');
+  assert.match(reply.text, /已隐藏/);
+  assert.doesNotMatch(reply.text, /private-data/);
+});
+
 test('tailMessages keeps only user prompts and assistant finals, merging same-role fragments', () => {
   const events = [
     userEvent(1, '<dsh_im_source>x</dsh_im_source>\nreal question'),

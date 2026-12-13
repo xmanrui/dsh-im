@@ -1,3 +1,5 @@
+import { guardAssistantText } from './assistant-text-guard.mjs';
+
 function assistantText(event) {
   if (event?.type !== 'assistant/message'
     || !Number.isSafeInteger(event.data?.turn)
@@ -44,7 +46,7 @@ function matchingAssistantText(events, quotedAt, toleranceMs) {
       && quotedAt >= entry.startedAt - toleranceMs
       && quotedAt <= entry.completedAt + toleranceMs;
   });
-  return candidates.length === 1 ? candidates[0].text : null;
+  return candidates.length === 1 ? guardAssistantText(candidates[0].text) : null;
 }
 
 /**

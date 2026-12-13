@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { guardAssistantText } from './assistant-text-guard.mjs';
 import { withSessionBindingLock } from './session-binding-lock.mjs';
 import { initialSessionTitle } from './session-title.mjs';
 import { extractConnectionEvidence, messageDiagnosticError } from './connection-error.mjs';
@@ -234,6 +235,19 @@ export async function askInWorkspaceSession({
       // The guidance the channel's captured settings applied, carried out of
       // band so the Host never has to read configuration out of the prompt.
       artifactOptions.sourceGuidance = sourceGuidance;
+      // Alternate Session adapters can bypass HarnessReplyTracker. Keep the
+      // same policy for their previews and finals, without changing actual
+      // tool events, approval payloads, user prompts or file delivery.
+      const onUpdate = artifactOptions.onUpdate;
+      if (typeof onUpdate === 'function') {
+        artifactOptions.onUpdate = (update) => {
+          if (update?.type === 'text' || update?.type === 'assistant-message') {
+            const text = guardAssistantText(update.text);
+            if (text !== update.text) return onUpdate({ ...update, text });
+          }
+          return onUpdate(update);
+        };
+      }
       artifactOptions.onArtifact = async (artifact) => {
         artifacts.push(artifact);
         await originalOnArtifact?.(artifact);
@@ -248,7 +262,7 @@ export async function askInWorkspaceSession({
         // An alternate Harness adapter may not supply finer ask() diagnostics.
         diagnostic.stage = 'operation';
         diagnostic.submissionState = 'unknown';
-        answer = await binding.session.ask(prompt, artifactOptions);
+        answer = guardAssistantText(await binding.session.ask(prompt, artifactOptions));
       } catch (error) {
         if (error?.code === 'harness-reply-timeout' && deferredDelivery) {
           try {

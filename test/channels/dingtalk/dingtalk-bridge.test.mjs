@@ -1960,6 +1960,65 @@ test('DingTalk never replays a possibly accepted webhook reply through the robot
   }
 });
 
+test('DingTalk hides raw tool code in group card previews, final delivery and outbound records', async () => {
+  const fixture = stateFixture();
+  const sent = [];
+  const body = '<run_code>\n<parameter name="code">private_column</parameter></run_code></run_code>';
+  const bridge = new DingtalkHarnessBridge({
+    api: {
+      createAiCard: async () => ({ cardInstanceId: 'card-one' }),
+      updateAiCard: async ({ text }) => sent.push(['preview', text]),
+      finishAiCard: async ({ text }) => {
+        sent.push(['finish', text]);
+        return { delivered: true, completed: true };
+      },
+      sendText: async ({ text }) => sent.push(['text', text]),
+    },
+    clientId: 'ding-client',
+    clientSecret: 'host-secret',
+    harness: {
+      sessionExists: async () => false,
+      createSession: async () => 'session-stream',
+      ask: async (_id, _prompt, options) => {
+        await options.onUpdate({ type: 'text', text: body });
+        await eventually(() => sent.length > 0);
+        return body;
+      },
+    },
+    state: fixture.state,
+  });
+  await bridge.accept(message('tool-code', '查询', { conversationType: '2', isInAtList: true }));
+  assert.deepEqual(sent.map(([phase]) => phase), ['preview', 'finish']);
+  assert.match(sent[1][1], /已隐藏/);
+  assert.doesNotMatch(JSON.stringify([sent, fixture.outbound]), /private_column|run_code|parameter/);
+});
+
+test('DingTalk text fallback cannot re-send the blocked answer and the next reply still works', async () => {
+  const fixture = stateFixture();
+  const sent = [];
+  const answers = ['<run_code>private-data</run_code>', '正常回答'];
+  const bridge = new DingtalkHarnessBridge({
+    api: { sendText: async ({ text }) => sent.push(text) },
+    clientId: 'ding-client',
+    clientSecret: 'host-secret',
+    harness: {
+      sessionExists: async () => true,
+      createSession: async () => 'session-fallback',
+      ask: async () => answers.shift(),
+    },
+    state: fixture.state,
+  });
+  for (const id of ['first', 'second']) {
+    await bridge.accept(message(id, '查询', {
+      conversationType: '2', conversationId: 'same-group', isInAtList: true,
+    }));
+  }
+  assert.equal(sent.length, 2);
+  assert.match(sent[0], /已隐藏/);
+  assert.doesNotMatch(sent[0], /private-data/);
+  assert.equal(sent[1], '正常回答');
+});
+
 test('bridge streams one AI Card and mentions only the group sender without an extra text reply', async (t) => {
   for (const scenario of [
     {

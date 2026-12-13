@@ -1,5 +1,7 @@
 // English translations (shared-a area). Keys are exact Chinese literals passed to t().
 export default {
+  '回复中含有工具调用原文，已隐藏。请在 DSH 中查看本轮记录。':
+    'This reply contained raw tool calls and was hidden. You can review the turn in DSH.',
   '请发送你的问题。': 'Please send your question.',
   '会话目录未生效：无法创建目录（权限或磁盘空间不足）；本次仍在原工作区运行。':
     'Conversation directory isolation did not take effect: the directory could not be created. This session will use the original workspace.',

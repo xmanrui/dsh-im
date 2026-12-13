@@ -39,6 +39,7 @@ import {
 } from '../shared/harness-question.mjs';
 import { HarnessApprovalQueue } from '../shared/harness-approval.mjs';
 import { accumulateFinalAssistantText, AssistantTextAccumulator, textFromHarnessContent } from '../shared/harness-client.mjs';
+import { guardAssistantText } from '../shared/assistant-text-guard.mjs';
 import { registerSessionSyncMirror } from '../shared/session-sync-registry.mjs';
 import { extractCompletedTurnAnswer } from '../shared/deferred-delivery.mjs';
 import {
@@ -4567,7 +4568,7 @@ export class FeishuHarnessBridge {
         arguments: typeof event.data?.arguments === 'string' ? event.data.arguments : '',
       }), { billable: false });
     } else if (type === 'assistant/message' && event.surfaceOp === 'append' && event.data?.interrupted !== true) {
-      const text = textFromHarnessContent(event.data?.message?.content);
+      const text = guardAssistantText(textFromHarnessContent(event.data?.message?.content));
       if (text.trim()) {
         mirror.assistant.setCanonical(event.data?.step, text);
         mirror.pendingStep = text;
@@ -4702,7 +4703,7 @@ export class FeishuHarnessBridge {
     if (type === 'assistant/message'
       && event.surfaceOp === 'append'
       && event.data?.interrupted !== true) {
-      const text = textFromHarnessContent(event.data?.message?.content);
+      const text = guardAssistantText(textFromHarnessContent(event.data?.message?.content));
       if (!text.trim()) return;
       round.assistant.setCanonical(event.data?.step, text);
       round.pendingStep = text;
