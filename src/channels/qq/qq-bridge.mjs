@@ -19,6 +19,7 @@ import {
   validHarnessQuestion,
 } from '../shared/harness-question.mjs';
 import { HarnessApprovalQueue } from '../shared/harness-approval.mjs';
+import { createQqApprovalCard } from './approval-card.mjs';
 import {
   isModelCommand,
   runModelCommand,
@@ -1805,6 +1806,7 @@ export class QqHarnessBridge {
         actor,
         requiresMention,
         send: (text) => this.#bot.sendText(target, text),
+        ...createQqApprovalCard({ bot: this.#bot, target, logger: this.#logger }),
       });
     }
     if (interaction?.kind !== 'question') return;

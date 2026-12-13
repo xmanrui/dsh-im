@@ -67,7 +67,7 @@ export function validHarnessApproval(payload) {
     && (payload.reason === undefined || typeof payload.reason === 'string');
 }
 
-function toolArguments(toolCall) {
+export function toolArguments(toolCall) {
   const source = toolCall?.arguments;
   if (source !== null && typeof source === 'object') {
     try {
