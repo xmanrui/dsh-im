@@ -4,6 +4,7 @@ import { copyFile, lstat, mkdir, mkdtemp, open, realpath, unlink } from 'node:fs
 import { tmpdir } from 'node:os';
 import { basename, extname, isAbsolute, join, resolve } from 'node:path';
 import { detectedImageMediaType } from '../image-prompt.mjs';
+import { activeSessionTurn } from '../session-log.mjs';
 
 export const OUTBOUND_ARTIFACT_TOOL = 'dsh_im_return_file';
 const HOST_PRESENT_TOOL = 'present';
@@ -73,22 +74,6 @@ function artifactError(code, message, cause) {
   const error = new Error(message, cause === undefined ? undefined : { cause });
   error.code = code;
   return error;
-}
-
-function currentTurn(agent) {
-  const events = typeof agent?.session?.snapshotEvents === 'function'
-    ? agent.session.snapshotEvents()
-    : agent?.session?.events;
-  if (!Array.isArray(events)) return null;
-  let turn = null;
-  for (const event of events) {
-    if (event?.type === 'turn/start') {
-      turn = Number.isInteger(event.data?.turn) ? event.data.turn : null;
-    } else if (event?.type === 'turn/end' && event.data?.turn === turn) {
-      turn = null;
-    }
-  }
-  return Number.isInteger(turn) && turn >= 0 ? turn : null;
 }
 
 function sessionIdOf(session) {
@@ -551,7 +536,7 @@ export class OutboundArtifactRegistry {
     const sessionId = sessionIdOf(session);
     return this.#openTurns.has(sessionId)
       ? this.#openTurns.get(sessionId)
-      : currentTurn({ session });
+      : activeSessionTurn(session);
   }
 
   #consumerForTurn(sessionId, turn) {

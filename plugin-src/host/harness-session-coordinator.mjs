@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { latestTurnEvents } from '../../src/channels/shared/session-log.mjs';
 
 import {
   InboundFileError,
@@ -22,31 +23,12 @@ function agentsFromContext(ctx) {
 
 function currentOwnedTurn(agent, expectedTurn, promptRpcId) {
   if (agent?.status !== 'running') return false;
-  const events = typeof agent?.session?.snapshotEvents === 'function'
-    ? agent.session.snapshotEvents()
-    : agent?.session?.events;
-  if (!Array.isArray(events)) return false;
-
-  let openTurn = null;
   let owned = false;
-  for (const event of events) {
-    if (event?.type === 'turn/start') {
-      openTurn = event.data?.turn ?? null;
-      owned = false;
-      continue;
-    }
-    if (event?.type === 'turn/end' && event.data?.turn === openTurn) {
-      openTurn = null;
-      owned = false;
-      continue;
-    }
-    if (openTurn === expectedTurn
-      && event?.type === 'user/message'
-      && event.data?.source?.rpcId === promptRpcId) {
-      owned = true;
-    }
+  for (const event of latestTurnEvents(agent.session)) {
+    if (event.type === 'turn/start') return owned && event.data?.turn === expectedTurn;
+    if (event.type === 'user/message' && event.data?.source?.rpcId === promptRpcId) owned = true;
   }
-  return openTurn === expectedTurn && owned;
+  return false;
 }
 
 function deepFreeze(value) {

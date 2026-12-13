@@ -322,6 +322,19 @@ test('modern workspace baseline detects an archived binding without loading its 
 
 function sessionFixture(api, id = 'session') {
   const events = [];
+  if (api === 'ranged') {
+    return {
+      events,
+      session: {
+        id,
+        get seq() { return 46_000 + events.length; },
+        snapshotEvents(from, to) {
+          assert.ok(from >= 46_000 - 256 && to <= this.seq && to > from && to - from <= 256);
+          return Object.freeze(events.slice(Math.max(0, from - 46_000), to - 46_000));
+        },
+      },
+    };
+  }
   if (api === 'snapshotEvents') {
     return {
       events,
@@ -346,7 +359,7 @@ function sessionFixture(api, id = 'session') {
 }
 
 function forEachSessionApi(interaction, run) {
-  for (const sessionApi of ['snapshotEvents', 'events', 'both']) {
+  for (const sessionApi of ['snapshotEvents', 'events', 'both', 'ranged']) {
     test(
       `modern adapter routes ${interaction} through ${sessionApi} only to the active dsh-im turn`,
       () => run(sessionApi),

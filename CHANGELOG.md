@@ -13,6 +13,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- 长会话按页读取日志，标题更新复用已识别的渠道，减少内存占用和宿主卡顿。（#591）
+  Long sessions read log entries in pages and reuse the known channel on title updates to reduce memory use and stalls.
 - 修复 Discord 等渠道在 DSH 已接收消息、提交回执却报错时误报失败并漏发回复的问题。插件按原请求标识核对会话记录，确认后继续跟踪同一轮，不重复提交。（#669）
   Discord and other channels now check the original request ID in Session history when the submission response fails. Confirmed messages keep their original reply tracking without a second submission.
 - 修复钉钉交互式提问后最终回答可能看不到的问题。提问或审批后的回答会单独发送为文本，普通对话默认使用流式卡片，可在各机器人的通用设置中改为纯文本。（#662）

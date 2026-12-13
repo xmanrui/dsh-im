@@ -1,3 +1,5 @@
+import { activeSessionTurn } from './session-log.mjs';
+
 /** Bind archive access to a live, server-originated prompt, never to text supplied by a model. */
 export class GroupHistoryAccessRegistry {
   #requests = new Map();
@@ -48,26 +50,16 @@ export class GroupHistoryAccessRegistry {
       if (['runtime-context', 'time-context', 'plugin:dsh-im'].includes(source?.kind)
         && ['snapshot', 'notice'].includes(source?.form)) return;
       if (source?.kind === 'skill-catalog' && source?.form === 'catalog') return;
-      const turn = this.#turns.get(id)?.turn ?? this.#activeTurn(session);
+      const turn = this.#turns.get(id)?.turn ?? activeSessionTurn(session);
       this.claim(session, event.data, turn);
     }
     if (event?.type === 'turn/end') this.#turns.delete(id);
   }
 
-  #activeTurn(session) {
-    const events = session?.snapshotEvents?.() ?? session?.events ?? [];
-    let turn = null;
-    for (const event of events) {
-      if (event.type === 'turn/start') turn = event.data?.turn;
-      if (event.type === 'turn/end' && event.data?.turn === turn) turn = null;
-    }
-    return turn;
-  }
-
   resolve(session) {
     const id = session?.id ?? session?.header?.id;
     const scope = this.#turns.get(id);
-    if (!scope || scope.denied || scope.turn !== this.#activeTurn(session) || !scope.keys.size) return null;
+    if (!scope || scope.denied || scope.turn !== activeSessionTurn(session) || !scope.keys.size) return null;
     const requests = [...scope.keys].map((key) => this.#requests.get(key));
     if (requests.some((request) => !request)) return null;
     const context = requests[0].context;
