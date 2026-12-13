@@ -522,7 +522,13 @@ export function apply(ctx) {
     'im-settings: mirror the DSH interface language',
   );
 
-  ctx.effect(() => installSessionChannelLogos(), 'im-settings: Session channel logos');
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['sessions'], (sessionCtx) =>
+      installSessionChannelLogos(globalThis.document, sessionCtx.sessions.list));
+  } else {
+    ctx.effect(() => installSessionChannelLogos(globalThis.document, ctx.sessions?.list),
+      'im-settings: Session channel logos');
+  }
   let dsBotAvatars;
   ctx.effect(() => {
     dsBotAvatars = installDsBotSessionAvatars(ctx, {

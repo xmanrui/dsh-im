@@ -28,7 +28,7 @@ import { installInjectedContext } from './injected-context.mjs';
 import { installSessionSyncCoordinator } from './session-sync-coordinator.mjs';
 import { deliverySwitchesOff } from '../../src/channels/shared/delivery-sync-settings.mjs';
 import { getDeliverySyncSettingsStore } from '../../src/channels/shared/delivery-sync-settings-store.mjs';
-import { installSessionTitlePrefix } from './session-title-prefix.mjs';
+import { sessionChannelProjection } from './session-channel-projection.mjs';
 import { installUpdateRpc } from './update-rpc.mjs';
 import { installChannelListRpc } from './channel-list-rpc.mjs';
 import { rootScope } from './root-scope.mjs';
@@ -195,18 +195,15 @@ export function createImHostPlugin(internals = {}) {
     // command menu a platform stores is already in the interface language.
     const hostLanguage = startHostLanguage(ctx, config);
     await hostLanguage?.ready;
-    const startTitlePrefix = (titleCtx) => {
-      // The installer owns its cleanup through ctx.effect(). Cordis startup
-      // callbacks must not return its controller object as an effect.
-      installSessionTitlePrefix(titleCtx, {
-        logger: typeof titleCtx?.logger === 'function'
-          ? titleCtx.logger('dsh-im:session-title') : (titleCtx?.logger ?? console),
-      });
+    // The registry owns the registration's lifetime. A projection reads
+    // committed events without appending anything to the Session.
+    const registerChannel = async (projectionCtx) => {
+      await projectionCtx.sessionProjections.register(sessionChannelProjection);
     };
     if (typeof ctx?.inject === 'function') {
-      ctx.inject(['sessions'], startTitlePrefix);
-    } else if (ctx?.sessions && typeof ctx.on === 'function') {
-      startTitlePrefix(ctx);
+      ctx.inject(['sessionProjections'], registerChannel);
+    } else if (ctx?.sessionProjections) {
+      await registerChannel(ctx);
     }
     if (typeof ctx?.inject === 'function') {
       ctx.inject(['tools', 'systemPrompt'], (artifactCtx) => {
