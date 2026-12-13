@@ -966,14 +966,23 @@ export class HarnessTransportError extends Error {
   }
 }
 
-/**
- * session.prompt 提交超时（30 秒窗口到期）只说明应答迟到，不代表提交失败：
- * 单进程 Host 忙碌时 prompt 往往已入队。这类错误需要先回查持久账本再定性。
- */
-function isPromptSubmitTimeout(error) {
+// The Host can enqueue the prompt and then fail to return its receipt (#669).
+// Explicit rejections (permissions, invalid input, model, etc.) stay on their
+// existing paths. Never retry the write to resolve an ambiguous submission.
+function isUncertainSessionRpc(error, method) {
+  if (error?.method !== method) return false;
+  if (error instanceof HarnessRpcError) {
+    // Older Hosts can also wrap exceptions thrown after agent.followup()
+    // as "prompt rejected". Other agent-busy errors are explicit refusals.
+    if (error.code === 'session/agent-busy') {
+      return method === 'session.prompt' && /^session\.prompt: prompt rejected(?::|$)/u.test(error.message);
+    }
+    return ['internal', 'gateway/internal', 'gateway/result-invalid'].includes(error.code)
+      && !isSessionLogCorrupt(error);
+  }
   return error instanceof HarnessTransportError
-    && error.code === 'harness-timeout'
-    && error.method === 'session.prompt';
+    && (['harness-timeout', 'harness-connect-failed', 'harness-response-invalid'].includes(error.code)
+      || (error.code === 'harness-http-failed' && error.status >= 500));
 }
 
 export class HarnessHealthError extends Error {
@@ -1584,44 +1593,40 @@ export class HarnessClient {
     }
   }
 
-  /**
-   * 提交超时后的入库确认：session.history 是持久账本，按 promptRpcId 找回我们的
-   * 持久化痕迹（已执行的 user/message，或已入队待执行的 agent/inbox/spliced
-   * 回执）即视为提交已成功，让 ask() 继续等回复而不是误报失败。
-   * 确认探测自身的失败一律吞掉——它们不能掩盖或改变原始提交超时的定性；
-   * 唯独取消例外：取消原因必须优先于超时透出。
-   */
+  // Only a durable receipt for this exact input establishes acceptance. Keep
+  // the confirming page: it may already contain the entire completed turn.
   async #confirmPromptSubmit(sessionId, promptRpcId, { signal } = {}) {
+    // Share one normal history RPC budget across probes. A large Session may
+    // need most of it for one read, and a stalled Host cannot cost five times it.
+    const deadline = performance.now() + 30_000;
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      if (signal?.aborted) return false;
+      if (attempt) {
+        if (performance.now() + 2_000 >= deadline) break;
+        await sleep(2_000, signal);
+      }
+      signal?.throwIfAborted();
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) break;
       try {
-        const history = await this.#sessionRpc('session.history', {
+        const history = await this.rpc('session.history', {
           sessionId,
           maxMessages: 50,
-        }, 30_000, { signal });
+        }, remaining, { signal });
+        signal?.throwIfAborted();
         const confirmed = (history?.events ?? []).some((entry) => {
           const event = entry?.event ?? entry;
-          if (event?.type === 'user/message') {
-            return event?.data?.source?.rpcId === promptRpcId;
-          }
-          // queue 模式下消息可能已持久入队但尚未产生 user/message：
-          // agent/inbox/spliced 的 inserted[].source.rpcId 就是入队回执。
-          if (event?.type === 'agent/inbox/spliced') {
-            return (event?.data?.inserted ?? [])
-              .some((message) => message?.source?.rpcId === promptRpcId);
-          }
-          return false;
+          if (event?.type === 'user/message') return event.data?.source?.rpcId === promptRpcId;
+          return event?.type === 'agent/inbox/spliced'
+            && Array.isArray(event.data?.inserted)
+            && event.data.inserted.some((message) => message?.source?.rpcId === promptRpcId);
         });
-        if (confirmed) return true;
-      } catch (probeError) {
-        // 取消优先于超时定性：最后一次探测期间被取消时，循环后面没有
-        // sleep 再检查 abort，必须在这里把取消原因抛出，不能被超时覆盖。
-        if (signal?.aborted) throw signal.reason ?? probeError;
-        // 其余账本探测失败不改变定性：本轮未确认，继续轮询或最终按原超时上报。
+        if (confirmed) return history;
+      } catch {
+        // An unavailable ledger must not replace the original submission error.
+        signal?.throwIfAborted();
       }
-      if (attempt < 4) await sleep(2_000, signal);
     }
-    return false;
+    return null;
   }
 
   async isSessionArchived(sessionId, options = {}) {
@@ -2160,6 +2165,7 @@ export class HarnessClient {
     let deliveredArtifactCount = 0;
     let artifactHandoffError = null;
     const stagedBatches = options.handoffResources?.stagedBatches ?? [];
+    let confirmedHistory = null;
     let promptAccepted = Boolean(transferredPromptRpcId);
     let turnFinished = false;
     let handedOff = false;
@@ -2268,38 +2274,27 @@ export class HarnessClient {
           throw new TypeError('Harness prompt content is required');
         }
         const timeZoneFields = clientTimeZoneFields();
-        const sendPrompt = (promptContent) => {
+        const submitPrompt = async (promptContent) => {
           diagnostic.stage = 'prompt.submit';
           diagnostic.submissionState = 'unknown';
-          return this.#sessionRpc('session.prompt', {
-            sessionId,
-            mode: 'queue',
-            content: promptContent,
-            ...timeZoneFields,
-          }, 30_000, { rpcId: promptRpcId, signal });
-        };
-        // 30 秒提交窗口到期只说明 Host 忙到没来得及应答，prompt 可能早已入队。
-        // 先按 promptRpcId 回查持久账本，确认入库就继续等回复；确认不到才把
-        // 原始超时错误向上抛，由文案层标注「提交请求超时、是否送达未知」。
-        const submitPrompt = async (promptContent) => {
           try {
-            await sendPrompt(promptContent);
+            await this.#sessionRpc('session.prompt', {
+              sessionId,
+              mode: 'queue',
+              content: promptContent,
+              ...timeZoneFields,
+            }, 30_000, { rpcId: promptRpcId, signal });
+            return null;
           } catch (error) {
-            if (!isPromptSubmitTimeout(error) || signal?.aborted) throw error;
-            let confirmed = false;
-            try {
-              confirmed = await this.#confirmPromptSubmit(sessionId, promptRpcId, { signal });
-            } catch (confirmError) {
-              // 确认途中被取消时恢复调用方的取消语义（与图片暂存路径一致）。
-              if (signal?.aborted) throw signal.reason ?? confirmError;
-              throw error;
-            }
-            if (!confirmed) throw error;
-            diagnostic.submissionState = 'accepted';
+            signal?.throwIfAborted();
+            if (!isUncertainSessionRpc(error, 'session.prompt')) throw error;
+            const history = await this.#confirmPromptSubmit(sessionId, promptRpcId, { signal });
+            if (!history) throw error;
+            return history;
           }
         };
         try {
-          await submitPrompt(content);
+          confirmedHistory = await submitPrompt(content);
         } catch (error) {
           // The Host refuses image blocks for a non-vision model before any
           // durable user message exists. Re-deliver the same bytes the way
@@ -2334,7 +2329,7 @@ export class HarnessClient {
             ...contentWithoutImages(baseContent),
             { type: 'text', text: t(isModelImageRejection(error) ? IMAGE_FILE_FALLBACK_PROMPT : IMAGE_HOST_LIMIT_FALLBACK_PROMPT) },
           ], { files: stagedBatches.flatMap((batch) => batch?.files ?? []) });
-          await submitPrompt(fallbackPrompt);
+          confirmedHistory = await submitPrompt(fallbackPrompt);
         }
       }
       promptAccepted = true;
@@ -2347,10 +2342,25 @@ export class HarnessClient {
         // confirm the Session is still running before renewing the wait.
         // Interaction ownership is intentionally not a liveness signal: it stays
         // active until turn/end and can therefore outlive a stalled turn.
+        let failedReads = 0;
         while (true) {
-          await sleep(300, signal);
+          if (!confirmedHistory) await sleep(300, signal);
+          signal?.throwIfAborted();
           options.assertCurrent?.();
-          const history = await this.#replyHistory(sessionId, tracker.lastSeq, Boolean(transferredPromptRpcId), signal);
+          let history;
+          try {
+            history = confirmedHistory
+              ?? await this.#replyHistory(sessionId, tracker.lastSeq, Boolean(transferredPromptRpcId), signal);
+            confirmedHistory = null;
+            failedReads = 0;
+          } catch (error) {
+            // Keep the durable cursor on a transient error. Retry only the read.
+            signal?.throwIfAborted();
+            failedReads += 1;
+            if (failedReads >= 3 || ownership?.stopRequested
+              || !isUncertainSessionRpc(error, 'session.history')) throw error;
+            continue;
+          }
           options.assertCurrent?.();
           const wasActive = ownership?.active === true;
           if (ownership) {

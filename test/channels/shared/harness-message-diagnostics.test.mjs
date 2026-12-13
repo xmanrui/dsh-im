@@ -172,7 +172,12 @@ for (const phase of ['before', 'submit', 'after']) {
     } });
     const pending = f.client.ask('session-rpc', 'hello').catch(e => e);
     await flush();
-    if (phase === 'after') await tick(300);
+    if (phase === 'submit') {
+      for (let i = 0; i < 4; i++) await tick(2_000);
+    }
+    if (phase === 'after') {
+      for (let i = 0; i < 3; i++) await tick(300);
+    }
     const error = await pending;
     const details = evidence(error);
     assert.equal(details.stage, { before: 'prompt.prepare', submit: 'prompt.submit', after: 'reply.wait' }[phase]);

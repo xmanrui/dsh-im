@@ -32,6 +32,21 @@ export function connectionErrorChain(error) {
   return { chain, truncated: queue.some(e => e && typeof e === 'object' && !seen.has(e)) || chain.some(e => Array.isArray(e.errors) && e.errors.length > 16) };
 }
 
+// Session errors can include identifiers, paths and entire user prompts. Emit
+// only known cause codes and fixed signatures, never the original RPC text.
+function promptFailureDetails(error) {
+  if (error.name !== 'HarnessRpcError' || error.method !== 'session.prompt'
+    || !['gateway/internal', 'internal'].includes(error.code)) return {};
+  const details = normalizeDiagnosticDetails({ reason: error.details?.cause?.code });
+  if (typeof error.message === 'string' && /^session\.prompt: resume failed for session "[^"\n]+":/u.test(error.message)) {
+    details.reason ??= 'session-resume-failed';
+    if (error.message.includes('tool-subagent: toolFilter is no longer supported')) {
+      details.causeMessage = 'tool-subagent: toolFilter is no longer supported';
+    }
+  }
+  return details;
+}
+
 export function extractConnectionEvidence(error) {
   const { chain, truncated } = connectionErrorChain(error);
   const errors = chain.map(e => ({
@@ -47,6 +62,7 @@ export function extractConnectionEvidence(error) {
       httpStatus: e.status ?? e.statusCode ?? e.response?.status,
       providerCode: e.providerCode,
     }),
+    ...promptFailureDetails(e),
     hasCause: Boolean(e.cause && typeof e.cause === 'object'),
     hasErrors: Array.isArray(e.errors),
   }));
@@ -65,6 +81,7 @@ export function extractConnectionEvidence(error) {
     details: normalizeDiagnosticDetails({
       reason: reasons.length > 1 ? 'multiple-causes' : reasons[0] ?? 'unknown',
       ...(reasons.length > 1 ? { reasons } : {}),
+      causeMessage: errors.find(e => e.causeMessage)?.causeMessage,
       httpStatus: errors.find(e => e.httpStatus !== undefined)?.httpStatus,
       providerCode: errors.find(e => e.providerCode !== undefined)?.providerCode,
       method: first('method'), transport: first('transport'),

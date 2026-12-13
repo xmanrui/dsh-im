@@ -13,7 +13,7 @@ const STAGES = new Set([
   'runtime.prepare', 'activation', 'harness.check', 'connection.start', 'connection.poll', 'connection.stop', 'status.read', 'rollback', 'management.request',
 ]);
 const REASONS = new Set([
-  'session-log-corrupt',
+  'session-log-corrupt', 'session-resume-failed',
   'stream-closed-before-open', 'stream-failed-before-open', 'stream-failed',
   'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'EPIPE',
   'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
@@ -66,6 +66,7 @@ const CONFIG_FIELD = /^(?:\$|version|accounts(?:\[\d{1,10}\](?:\.(?:accountId|ow
 // diagnostic are admitted, so a service error carrying a URL, a credential or a
 // piece of user content stays out of the report entirely.
 const DIAGNOSTIC_MESSAGE_SHAPES = [
+  /^tool-subagent: toolFilter is no longer supported$/u,
   // `QRCode.toDataURL is not a function`, `PNG.sync.write is not a constructor`
   /^(?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]* is not a (?:function|constructor)$/u,
   // node-qrcode validating its argument

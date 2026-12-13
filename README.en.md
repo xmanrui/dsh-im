@@ -143,6 +143,8 @@ See the [group history and shared files guide](docs/group-history.en.md) for all
 
 ### Results after a reply timeout
 
+If a submission response fails, the plugin checks the current Session for the original message. When it finds a queue receipt or a matching user message, wait for the reply. If the outcome remains unknown, check the Session in DSH before resending.
+
 Connected IM channels share deferred task tracking. After a model reply timeout, the plugin keeps checking the original task and delivers its final text to the original chat or thread. Checks resume after a plugin restart or reconnection. `/stop` only stops the matching turn submitted by that chat; changing the bound Session prevents old results from being delivered there. No new setting is required, and normal replies keep their existing flow.
 
 Channel permissions and quotas still apply. Definite send failures allow up to three attempts; uncertain delivery is retained without automatic retries to avoid duplicate messages. Recovery covers final text and terminal notices, without replaying questions, approvals, or file-tool calls. See the [deferred delivery notes](docs/deferred-delivery.md).
@@ -318,7 +320,7 @@ DSH versions supporting global panels show **IM bots** in the left sidebar, usin
 | `/menu`, `/m` | Open the Feishu, DingTalk or Enterprise WeChat interactive menu. DingTalk arranges session, workspace, preset and model dropdowns in two columns; selections apply immediately and update the same card. WeCom requires Apply after selecting; open its menu explicitly with `/m` or `/menu`. Entering a direct chat does not open it automatically. Action buttons return their result without sending the menu again. Menus include new session, stop, compact, clear context, status and help buttons. |
 | QQ `/menu`, `/m` | Open a button and numbered menu for session selection, workspace, mode/preset, model, new session, session list, stop, compact, steering, archived-session visibility, status and help. Lists support pagination; reply with a number when buttons are unavailable. Menus are scoped to the chat and actor and expire after 15 minutes or restart. Ordinary messages exit number selection; questions, approvals and batch input retain priority. |
 | `/new [title]` | Start a new Harness Session with an optional title. Feishu rejects switches during an active task and creates the Session immediately when idle. Chats bound to DS Bot must be unbound before switching Sessions. Feishu also sends the Assistant center card after the text receipt by default; turn it off on the bot card. |
-| `/status` | Check the connection between the current bot and DeepSeek Harness. |
+| `/status` | Check the connection and Session activity. This does not resend past replies. |
 | `/version` | Show the version of the running dsh-im plugin. |
 | `/models` | List every currently configured model with a number. |
 | `/model` | Show the model and reasoning effort used by the Session bound to this chat. |
