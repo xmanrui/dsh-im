@@ -474,6 +474,10 @@ function whatsappArtifactError(error) {
   return wrapped;
 }
 
+function isLidSelfChat(target) {
+  return target?.selfChat === true && jidDecode(target.jid)?.server === 'lid';
+}
+
 export class WhatsappBotClient {
   #socket;
   #outboundIds;
@@ -556,6 +560,9 @@ export class WhatsappBotClient {
   }
 
   async openStream(target) {
+    // A linked phone can miss edits in its own LID chat even when Baileys
+    // resolves the send. Let the bridge send the answer as fresh messages.
+    if (isLidSelfChat(target)) return null;
     let messageKey;
     const stream = createEditableMessageStream({
       limit: WHATSAPP_TEXT_LIMIT,
@@ -687,6 +694,8 @@ export class WhatsappBotClient {
   }
 
   async sendTyping(target) {
+    // A stopped turn without a stream has no finish/cancel to clear the timer.
+    if (isLidSelfChat(target)) return;
     if (!target.selfChat && target.quoted?.key) {
       await this.#socket.readMessages([target.quoted.key]).catch(() => undefined);
     }

@@ -1714,6 +1714,48 @@ test('WhatsApp sync bursts and manual reactions do not enqueue replies or proces
   assert.equal(runtime.status.messagesReceived, 1);
 });
 
+test('WhatsApp replies to its device-qualified LID alias once, even with a synchronous self echo', async (t) => {
+  let callbacks;
+  let asks = 0;
+  const sent = [];
+  const socket = {
+    user: { id: ACCOUNT_JID, lid: ACCOUNT_LID.replace('@', ':66@') },
+    sendPresenceUpdate: async () => {},
+    sendMessage: async (jid, content, options) => {
+      const key = { remoteJid: jid, id: options.messageId, fromMe: true };
+      if (content.text) {
+        sent.push({ jid, content });
+        if (sent.length === 1) {
+          await callbacks.onMessage({ key, message: { conversation: content.text } }, { socket });
+        }
+      }
+      return { key, status: 1 };
+    },
+  };
+  const runtime = new WhatsappRuntime({
+    config: linkedConfig({ accessMode: WHATSAPP_ACCESS_MODES.selfOnly }),
+    authDir: '/tmp/test-whatsapp-lid-self',
+    state: artifactState('session-lid-self'),
+    harness: {
+      ensureRunning: async () => {}, sessionExists: async () => true,
+      ask: async () => { asks += 1; return '完整答案'; },
+    },
+    createSession: async (options) => {
+      callbacks = options;
+      return { socket, ready: Promise.resolve({ accountJid: ACCOUNT_JID }), close: async () => {} };
+    },
+  });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  await callbacks.onMessage({
+    key: { remoteJid: ACCOUNT_LID, id: 'owner-lid', fromMe: true },
+    message: { conversation: 'hello from my phone' },
+  }, { socket });
+  assert.equal(asks, 1);
+  assert.equal(runtime.status.messagesReceived, 1);
+  assert.deepEqual(sent, [{ jid: ACCOUNT_LID, content: { text: '完整答案' } }]);
+});
+
 test('WhatsApp runtime answers self-chat without processing its own reply echo', async () => {
   let callbacks;
   let askCount = 0;

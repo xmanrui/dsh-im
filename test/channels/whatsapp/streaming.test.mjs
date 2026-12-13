@@ -65,6 +65,57 @@ const inbound = {
   replyTarget: target,
 };
 
+function directMessage(jid, selfChat) {
+  const quoted = { key: { id: 'question', remoteJid: jid, fromMe: selfChat } };
+  return {
+    ...inbound, kind: 'direct', conversationId: jid, selfChat,
+    replyTarget: { jid, quoted, selfChat },
+  };
+}
+
+test('WhatsApp LID self-chat sends every answer chunk fresh even when edits would resolve as pending', async (t) => {
+  const message = directMessage('123456789012345@lid', true);
+  const f = fixture(t, (_call, response) => ({ ...response, status: 1 }));
+  const first = '答'.repeat(4_000);
+  const receipt = await bridgeFor(f, async () => `${first}\n**最后一段**`).accept(message);
+
+  assert.deepEqual(f.calls.map(({ content }) => content), [
+    { text: first }, { text: '*最后一段*' },
+  ]);
+  assert.equal(f.calls[0].options.quoted, message.replyTarget.quoted);
+  assert.equal(f.calls[1].options.quoted, undefined);
+  assert.equal(receipt.presentation, 'whatsapp-text');
+  assert.deepEqual(receipt.providerMessageIds, f.calls.map(call => call.options.messageId));
+  assert.equal(f.warnings.length, 0);
+});
+
+test('stopping a WhatsApp LID self-chat leaves no placeholder or recurring typing indicator', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = fixture(t);
+  await bridgeFor(f, async () => {
+    throw Object.assign(new Error('stopped'), { code: 'turn-stopped' });
+  }).accept(directMessage('123456789012345:4@lid', true));
+  t.mock.timers.tick(40_000);
+  await settle();
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.presence, []);
+});
+
+test('WhatsApp keeps streaming to another LID and to the linked phone number', async (t) => {
+  for (const message of [
+    directMessage('987654321098765@lid', false),
+    directMessage('16505550123@s.whatsapp.net', true),
+  ]) {
+    const f = fixture(t);
+    const receipt = await bridgeFor(f, async () => 'final').accept(message);
+    assert.equal(receipt.presentation, 'whatsapp-stream');
+    assert.equal(f.calls.length, 2);
+    assert.equal(f.calls[1].content.edit.id, f.calls[0].options.messageId);
+    assert.equal(f.calls[1].content.text, 'final');
+    assert.deepEqual(f.presence.map(([status]) => status), ['composing', 'paused']);
+  }
+});
+
 test('WhatsApp shows coalesced tool and text updates before completion and splits the final reply', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const f = fixture(t);

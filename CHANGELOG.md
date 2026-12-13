@@ -13,6 +13,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- WhatsApp 使用 LID 地址自聊时，机器人改用新消息发送完整回答，避免手机收不到通过编辑占位消息发送的答案。（#620）
+  WhatsApp now sends replies as new messages in LID self-chats so phones that miss edits still receive the full answer.
 - 长会话按页读取日志，标题更新复用已识别的渠道，减少内存占用和宿主卡顿。（#591）
   Long sessions read log entries in pages and reuse the known channel on title updates to reduce memory use and stalls.
 - 模型把工具调用原文写进回复正文时，聊天中会显示提示，避免把程序和参数发到群里。（#652）
