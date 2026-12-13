@@ -11,6 +11,7 @@ import {
   createSessionSyncCoordinator,
   installSessionSyncCoordinator,
   isImOwnedInput,
+  isRelayedReaderInput,
 } from '../plugin-src/host/session-sync-coordinator.mjs';
 import { registerSessionSyncMirror } from '../src/channels/shared/session-sync-registry.mjs';
 
@@ -134,6 +135,41 @@ test('classifyTurnInput splits IM, Web, and internal turns by their first input'
   assert.equal(classifyTurnInput({ kind: 'future-kind' }), 'internal');
   // A notice stays internal even if it borrows the `user` kind.
   assert.equal(classifyTurnInput({ kind: 'user', form: 'notice' }), 'internal');
+});
+
+test('classifyTurnInput accepts a host plugin relaying the reader\u2019s own words', () => {
+  // DS Bot rewrites the reader's typed message as a bot relay and stamps it with
+  // their display name. It was still typed by the reader, so it owns the turn.
+  assert.equal(classifyTurnInput({
+    kind: 'bot', form: 'relay', senderName: 'You', exchangeId: 'x',
+  }), 'web');
+  assert.equal(classifyTurnInput({
+    kind: 'bot', form: 'relay', role: 'user', senderName: 'Ada',
+  }), 'web');
+
+  // A relay the host injects on its own initiative is service framing: its text
+  // is never echoed as if the reader had typed it.
+  for (const role of ['continue', 'resume', 'goal', 'kickoff', 'note', 'post', 'handoff']) {
+    assert.equal(classifyTurnInput({
+      kind: 'bot', form: 'relay', role, senderName: 'You',
+    }), 'internal', `role ${role} is host framing even with a sender name`);
+  }
+
+  // A nameless relay is the host speaking for itself.
+  assert.equal(classifyTurnInput({ kind: 'bot', form: 'relay' }), 'internal');
+  assert.equal(classifyTurnInput({ kind: 'bot', form: 'relay', senderName: '   ' }), 'internal');
+  // Relay shape is required: a bot message outside `form: 'relay'` is not input.
+  assert.equal(classifyTurnInput({ kind: 'bot', senderName: 'You' }), 'internal');
+});
+
+test('isRelayedReaderInput tells a relayed reader message from host framing', () => {
+  assert.equal(isRelayedReaderInput({ kind: 'bot', form: 'relay', senderName: 'You' }), true);
+  assert.equal(isRelayedReaderInput({ kind: 'bot', form: 'relay', role: 'user', senderName: 'A' }), true);
+  assert.equal(isRelayedReaderInput({ kind: 'bot', form: 'relay', role: 'continue', senderName: 'You' }), false);
+  assert.equal(isRelayedReaderInput({ kind: 'bot', form: 'relay' }), false);
+  assert.equal(isRelayedReaderInput({ kind: 'user', form: 'relay', senderName: 'You' }), false);
+  assert.equal(isRelayedReaderInput({ kind: 'bot', senderName: 'You' }), false);
+  assert.equal(isRelayedReaderInput(undefined), false);
 });
 
 test('a Session sync coordinator needs a service that can follow the binding', () => {

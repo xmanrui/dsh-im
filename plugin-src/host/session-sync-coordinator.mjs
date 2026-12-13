@@ -33,6 +33,15 @@ const MEANINGFUL_ORIGINS = new Set([TURN_INPUT_ORIGINS.im, TURN_INPUT_ORIGINS.we
 /** Kinds whose turn is started by the Host rather than by a reader. */
 const INTERNAL_KINDS = new Set(['schedule', 'user-question-reply']);
 
+/**
+ * Relay roles a host plugin injects on its OWN initiative, never on behalf of the
+ * reader. A turn started this way is a service turn: it is framed by the plugin,
+ * not typed, so its input is never echoed.
+ */
+const SERVICE_RELAY_ROLES = new Set([
+  'goal', 'kickoff', 'note', 'post', 'handoff', 'continue', 'resume',
+]);
+
 function completedTurn(reason) {
   return (typeof reason === 'string' ? reason : reason?.kind) === 'completed';
 }
@@ -40,6 +49,25 @@ function completedTurn(reason) {
 function sessionIdOf(session) {
   const value = session?.id ?? session?.sessionId;
   return typeof value === 'string' && value ? value : null;
+}
+
+/**
+ * Whether a message was relayed by a Bot host plugin on the reader's behalf.
+ *
+ * A host that sits between the reader and the model (DS Bot is one) rewrites the
+ * reader's own words as `kind: 'bot'`, `form: 'relay'`, and stamps them with the
+ * reader's display name. DSH itself models a typed message as `kind: 'user'`, so
+ * without this the relayed text reads as a plugin notice and a desktop reader
+ * could never have their input mirrored.
+ *
+ * Only a relay that carries a sender name counts: a nameless relay is the host
+ * speaking for itself, and the service roles above are always its own framing.
+ */
+export function isRelayedReaderInput(source) {
+  if (source?.kind !== 'bot' || source?.form !== 'relay') return false;
+  if (SERVICE_RELAY_ROLES.has(source?.role)) return false;
+  const name = typeof source?.senderName === 'string' ? source.senderName.trim() : '';
+  return name !== '';
 }
 
 /**
@@ -56,6 +84,10 @@ export function classifyTurnInput(source, { imOwned = false } = {}) {
   // future notice kinds must never be echoed as if the reader had typed them.
   if (source?.form === 'notice') return 'internal';
   if (INTERNAL_KINDS.has(source?.kind)) return 'internal';
+  // A host plugin that relays the reader's own words (DS Bot) marks them as a
+  // bot relay. They were typed by the reader, so they own the turn exactly as
+  // `kind: 'user'` does — and their answer may be mirrored back.
+  if (isRelayedReaderInput(source)) return 'web';
   if (source?.kind !== 'user') return 'internal';
   return imOwned ? 'im' : 'web';
 }
