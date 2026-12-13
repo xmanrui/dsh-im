@@ -6,6 +6,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+## [5.14.0] - 2026-12-13
+
 ### Added / 新增
 
 - QQ 机器人可在通用设置中开启语音气泡，按时长上限回传短音频。超长或无法转换的音频仍以原文件发送。收到 QQ 提供的语音转写时，模型也能读取文字。（#661）
@@ -13,6 +15,14 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- 会话列表根据会话来源显示 IM 渠道图标，插件不再给标题添加前缀。手动改名或重新加载后，图标仍可显示。（#619）
+  The session list now uses the session source for IM icons and leaves titles untouched. Icons persist across renames and reloads.
+- 开启私聊双向同步后，投递目标会列出尚未开启的全局选项，并提供直达「通用设置 → 投递」的入口。（#554）
+  Synced private chats now show which global delivery switches are off and link directly to the Delivery tab in General settings.
+- 修复飞书机器人重新加载设置后，回复内容开关未能正确显示已保存状态的问题。（#678）
+  Feishu reply content switches now show each bot’s saved settings after a reload.
+- QQ 网关拒绝新会话时，机器人会逐步延长重试间隔，保留有效令牌，并在连续五次被拒后暂停自动重试。（#621）
+  QQ bots now keep valid tokens and wait longer between attempts when the gateway refuses a new session. Automatic retries pause after five refusals.
 - WhatsApp 使用 LID 地址自聊时，机器人改用新消息发送完整回答，避免手机收不到通过编辑占位消息发送的答案。（#620）
   WhatsApp now sends replies as new messages in LID self-chats so phones that miss edits still receive the full answer.
 - 长会话按页读取日志，标题更新复用已识别的渠道，减少内存占用和宿主卡顿。（#591）
@@ -2379,7 +2389,12 @@ Thanks to [@Dong09](https://github.com/Dong09) for the Matrix conversation-conte
 - 改进 npm 发布包结构，保留 CLI 入口并避免安装脚本拦截。
   Improved npm package contents to preserve the CLI entry point and avoid install-script blocking.
 
-[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.10.0...HEAD
+[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.14.0...HEAD
+[5.14.0]: https://github.com/xmanrui/dsh-im/compare/v5.13.1...v5.14.0
+[5.13.1]: https://github.com/xmanrui/dsh-im/compare/v5.13.0...v5.13.1
+[5.13.0]: https://github.com/xmanrui/dsh-im/compare/v5.12.0...v5.13.0
+[5.12.0]: https://github.com/xmanrui/dsh-im/compare/v5.11.0...v5.12.0
+[5.11.0]: https://github.com/xmanrui/dsh-im/compare/v5.10.0...v5.11.0
 [5.10.0]: https://github.com/xmanrui/dsh-im/compare/v5.9.1...v5.10.0
 [5.9.1]: https://github.com/xmanrui/dsh-im/compare/v5.9.0...v5.9.1
 [5.9.0]: https://github.com/xmanrui/dsh-im/compare/v5.8.0...v5.9.0
