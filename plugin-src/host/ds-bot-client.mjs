@@ -79,6 +79,45 @@ export function createDsBotClient(ctx) {
     answerQuestion(sessionId, questionId, answer) {
       return call('answer-question', { sessionId, questionId, answer });
     },
+    /**
+     * Pending secret requests of the Bot that owns `sessionId`.
+     *
+     * DS Bot stores them per Bot as a list, and the Host is the only side that
+     * may read them. An entry is offered to a chat only while it is still
+     * `pending`: once the reader typed the value on the computer or phone, the
+     * record settles and the chat has nothing left to show.
+     */
+    async secretRequests(sessionId) {
+      const value = await call('state');
+      if (value?.readOnly) throw dsBotError();
+      const bot = value?.bots?.find((entry) => entry.sessionId === sessionId);
+      if (!bot) return [];
+      const list = value.secretRequests?.[bot.id];
+      if (!Array.isArray(list)) return [];
+      return list.filter((request) => (
+        typeof request?.id === 'string'
+        && request.id.length > 0
+        && request.id.length <= 512
+        && request.status === 'pending'
+        // A request made inside a group room is the group's, not this chat's.
+        && request.roomId === undefined
+      ));
+    },
+    /**
+     * The view this Bot currently shows for `sessionId`, if any.
+     *
+     * DS Bot keeps one view per Bot session. It carries the id that makes a
+     * notice idempotent, plus the title and kind that let a chat describe it.
+     */
+    async view(sessionId) {
+      const value = await call('state');
+      if (value?.readOnly) throw dsBotError();
+      const bot = value?.bots?.find((entry) => entry.sessionId === sessionId);
+      if (!bot) return null;
+      const view = value.views?.[bot.id] ?? value.views?.[sessionId];
+      if (typeof view?.id !== 'string' || view.id.length === 0 || view.id.length > 512) return null;
+      return view;
+    },
     async updateBotModel(id, selection, options = {}) {
       if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id)
         || typeof selection?.provider !== 'string' || !selection.provider
