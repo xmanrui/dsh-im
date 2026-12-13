@@ -80,6 +80,8 @@ import {
 } from '../shared/inbound-access.mjs';
 import { ApiError } from '@tencent-connect/qqbot-nodejs';
 import { sendMarkdownReply } from './markdown-reply.mjs';
+import { normalizeQqVoiceSettings } from './voice-settings.mjs';
+import { prepareQqVoice } from './voice.mjs';
 import {
   isQqMenuCommand, parseQqMenuCommand, QqMenuStore,
   qqMenuPage, qqMenuView, sendQqMenu,
@@ -207,9 +209,13 @@ function hasQqFileAttachments(message) {
 function qqAttachmentKind(attachment) {
   const mediaType = attachmentMediaType(attachment);
   if (mediaType?.startsWith('image/')) return 'image';
-  if (mediaType?.startsWith('audio/')) return 'audio';
+  if (mediaType?.startsWith('audio/') || mediaType === 'voice') return 'audio';
   if (mediaType?.startsWith('video/')) return 'video';
   return 'file';
+}
+
+function voiceTranscript(attachment) {
+  return qqAttachmentKind(attachment) === 'audio' ? nonEmptyString(attachment?.asr_refer_text) : null;
 }
 
 // A quoted image or file arrives in msgElements[0] with its own download URL,
@@ -227,8 +233,7 @@ function qqReplyReference(message, { fetchImpl } = {}) {
   });
   const media = qqQuotedMediaSources(sourceAttachments, { fetchImpl });
   const asrText = sourceAttachments
-    .filter((attachment) => qqAttachmentKind(attachment) === 'audio')
-    .map((attachment) => nonEmptyString(attachment?.asr_refer_text))
+    .map(voiceTranscript)
     .filter(Boolean)
     .join('\n');
   const content = asrText || nonEmptyString(element?.content);
@@ -262,6 +267,7 @@ function qqAttachmentSources(attachments, { fetchImpl } = {}) {
   const files = [];
   for (const attachment of attachments ?? []) {
     const url = nonEmptyString(attachment?.url);
+    if (!url && voiceTranscript(attachment)) continue;
     const name = nonEmptyString(attachment?.filename) ?? undefined;
     const mediaType = attachmentMediaType(attachment);
     const declaredSize = Number(attachment?.size);
@@ -329,8 +335,14 @@ export function qqInboundMessage(message, { fetchImpl = fetch } = {}) {
   if (typeof fetchImpl !== 'function') throw new TypeError('fetchImpl must be a function');
   const { images, files } = qqAttachmentSources(message?.attachments, { fetchImpl });
   const replyTo = qqReplyReference(message, { fetchImpl });
+  // Keep ASR as labelled model input, never as an executable slash command.
+  const text = safeText(message);
+  const transcripts = (message?.attachments ?? []).map(voiceTranscript).filter(Boolean);
+  const content = transcripts.length
+    ? [...transcripts.map((line) => `[voice] ${line}`), ...(!text || transcripts.includes(text) ? [] : [text])].join('\n')
+    : text;
   return {
-    content: safeText(message),
+    content,
     images,
     files,
     ...(replyTo ? { replyTo } : {}),
@@ -445,16 +457,13 @@ function waitWithSignal(promise, signal) {
   });
 }
 
-/** Send one materialized artifact through QQ's native image message. */
-export async function sendQqImage(
-  bot,
-  target,
-  file,
-  { signal, timeoutMs = DEFAULT_FILE_UPLOAD_TIMEOUT_MS } = {},
+async function sendQqMedia(
+  bot, target, file, method,
+  { signal, timeoutMs = DEFAULT_FILE_UPLOAD_TIMEOUT_MS, buffer = file.bytes } = {},
 ) {
   signal?.throwIfAborted();
-  if (typeof bot?.sendImage !== 'function') {
-    const unavailable = new Error('QQ image delivery is unavailable');
+  if (typeof bot?.[method] !== 'function') {
+    const unavailable = new Error('QQ media delivery is unavailable');
     unavailable.code = 'artifact-provider-unavailable';
     throw unavailable;
   }
@@ -462,11 +471,10 @@ export async function sendQqImage(
   try {
     const timeout = AbortSignal.timeout(timeoutMs);
     const waitSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const pending = bot.sendImage(
-      target,
-      { buffer: file.bytes },
-      { onProgress: () => signal?.throwIfAborted() },
-    );
+    const pending = bot[method](target, { buffer }, {
+      ...(method === 'sendFile' ? { fileName: file.fileName } : {}),
+      onProgress: () => waitSignal.throwIfAborted(),
+    });
     trackOutboundArtifactProviderPromise(file, pending);
     return await waitWithSignal(pending, waitSignal);
   } catch (error) {
@@ -475,35 +483,47 @@ export async function sendQqImage(
   }
 }
 
-async function sendQqFile(
-  bot,
-  target,
-  file,
-  { signal, timeoutMs = DEFAULT_FILE_UPLOAD_TIMEOUT_MS } = {},
-) {
+export function sendQqImage(bot, target, file, options) {
+  return sendQqMedia(bot, target, file, 'sendImage', options);
+}
+
+function sendQqFile(bot, target, file, options) {
+  return sendQqMedia(bot, target, file, 'sendFile', options);
+}
+
+export async function sendQqVoice(bot, target, file, {
+  signal, timeoutMs = DEFAULT_FILE_UPLOAD_TIMEOUT_MS, maxSeconds, logger,
+} = {}) {
   signal?.throwIfAborted();
-  if (typeof bot?.sendFile !== 'function') {
-    const unavailable = new Error('QQ file delivery is unavailable');
+  // A preparation timeout is safe to fall back from. Once sendVoice starts,
+  // an unacknowledged send must remain uncertain to avoid duplicate messages.
+  let prepared = { reason: 'sdk-unavailable' };
+  if (typeof bot?.sendVoice === 'function') {
+    const timeout = AbortSignal.timeout(Math.min(timeoutMs, 20_000));
+    const prepareSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    try {
+      prepared = await waitWithSignal(
+        prepareQqVoice(file, { signal: prepareSignal, maxSeconds }), prepareSignal,
+      );
+    } catch {
+      if (signal?.aborted) throw abortReason(signal);
+      prepared = { reason: timeout.aborted ? 'conversion-timeout' : 'conversion-failed' };
+    }
+  }
+  if (!prepared.buffer) {
+    logger?.warn?.(`[dsh-im:qq] sending original audio file (${prepared.reason})`);
+    const unavailable = new Error('QQ voice preparation unavailable');
     unavailable.code = 'artifact-provider-unavailable';
     throw unavailable;
   }
 
   try {
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const waitSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const pending = bot.sendFile(
-      target,
-      { buffer: file.bytes },
-      {
-        fileName: file.fileName,
-        onProgress: () => signal?.throwIfAborted(),
-      },
-    );
-    trackOutboundArtifactProviderPromise(file, pending);
-    return await waitWithSignal(pending, waitSignal);
+    return await sendQqMedia(bot, target, file, 'sendVoice', { signal, timeoutMs, buffer: prepared.buffer });
   } catch (error) {
-    if (signal?.aborted) throw abortReason(signal);
-    throw qqArtifactError(error, { dispatched: true });
+    if (error.code === 'artifact-provider-rejected' || error.code === 'artifact-too-large') {
+      logger?.warn?.('[dsh-im:qq] voice rejected, sending original audio file');
+    }
+    throw error;
   }
 }
 
@@ -546,6 +566,7 @@ export class QqHarnessBridge {
   #signal;
   #fetchImpl;
   #fileUploadTimeoutMs;
+  #voice;
   #queues = new Map();
   // Crash-recovery for #queues, started with the bridge; see recoverPendingMessages().
   #pendingRecovery = null;
@@ -577,6 +598,7 @@ export class QqHarnessBridge {
     signal,
     fetchImpl = fetch,
     fileUploadTimeoutMs = DEFAULT_FILE_UPLOAD_TIMEOUT_MS,
+    voice,
   }) {
     if (!bot || typeof bot.sendText !== 'function') throw new TypeError('QQ bot client is required');
     if (!ownerUserOpenid) throw new TypeError('QQ scanner identity is required');
@@ -601,6 +623,7 @@ export class QqHarnessBridge {
       deliver: (entry, outcome) => this.#deliverDeferredOutcome(entry, outcome),
     });
     this.#fetchImpl = fetchImpl;
+    this.#voice = voice;
     this.#fileUploadTimeoutMs = Math.min(fileUploadTimeoutMs, DEFAULT_FILE_UPLOAD_TIMEOUT_MS);
     this.#approvals = new HarnessApprovalQueue({ label: 'qq', logger });
     // A queued message lives only in #queues. If the process dies before its
@@ -1267,6 +1290,8 @@ export class QqHarnessBridge {
     if (artifacts.length === 0) {
       return { receipt: baseReceipt, failureNoticeVisible: false, artifactSendErrors: 0 };
     }
+    const voice = normalizeQqVoiceSettings(typeof this.#voice === 'function' ? this.#voice() : this.#voice);
+    const upload = { signal: this.#signal, timeoutMs: this.#fileUploadTimeoutMs };
     const delivery = await deliverOutboundArtifacts({
       artifacts,
       baseReceipt,
@@ -1275,14 +1300,11 @@ export class QqHarnessBridge {
       alwaysMerge: true,
       channelKey: 'qq',
       signal: this.#signal,
-      sendImage: (file) => sendQqImage(this.#bot, target, file, {
-        signal: this.#signal,
-        timeoutMs: this.#fileUploadTimeoutMs,
-      }),
-      sendFile: (file) => sendQqFile(this.#bot, target, file, {
-        signal: this.#signal,
-        timeoutMs: this.#fileUploadTimeoutMs,
-      }),
+      sendImage: (file) => sendQqImage(this.#bot, target, file, upload),
+      sendVoice: voice.enabled ? (file) => sendQqVoice(this.#bot, target, file, {
+        ...upload, maxSeconds: voice.maxSeconds, logger: this.#logger,
+      }) : undefined,
+      sendFile: (file) => sendQqFile(this.#bot, target, file, upload),
       onFailure: (artifact, error) => setLastMessageFailure(this.#status, error, {
         userMessage: artifactFailureText(artifact?.fileName, error),
         reason: error?.code,

@@ -52,6 +52,7 @@ const required = [
   'src/channels/weixin/weixin-runtime.mjs',
   'src/channels/dingtalk/dingtalk-runtime.mjs',
   'src/channels/qq/qq-runtime.mjs',
+  'src/channels/qq/voice-worker.mjs',
   'src/channels/slack/slack-runtime.mjs',
   'src/channels/wecom/wecom-runtime.mjs',
   'src/channels/telegram/telegram-runtime.mjs',
@@ -183,9 +184,9 @@ if (client.includes('settings.plugins.tab') || clientSources.includes('settings.
 // template; the delivery target adds one ordinary checkbox template; the
 // delivery-target picker adds one checkbox template mapped over suggestions.
 // Telegram thinking-traces block adds two ordinary checkbox templates (traces
-// and frame numbering). General settings adds two mapped switch templates: one
-// for the shared reply-content switches, one for the two Feishu panel
-// preferences. Conversation-directory settings adds one
+// and frame numbering). General settings adds three switch templates for
+// shared reply content, Feishu panel preferences and QQ voice messages.
+// Conversation-directory settings adds one
 // switch template reused for the bot override and channel default. The Delivery
 // tab adds one ordinary checkbox template mapped over its two switches (mirror
 // Web input, deliver model answers).
@@ -212,15 +213,19 @@ if (/role:\s*["']switch|type:\s*["']checkbox/.test(otherClientSources)
   || /role:\s*["']switch["']/u.test(deliverySettingsSource)
   || (thinkingTracesSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 2
   || /role:\s*["']switch["']/u.test(thinkingTracesSource)
-  || (botGeneralSettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 2
-  || (botGeneralSettingsSource.match(/role:\s*["']switch["']/g) ?? []).length !== 2
+  || (botGeneralSettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 3
+  || (botGeneralSettingsSource.match(/role:\s*["']switch["']/g) ?? []).length !== 3
   || (conversationDirectorySettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
   || (conversationDirectorySettingsSource.match(/role:\s*["']switch["']/g) ?? []).length !== 1
   || (deliverySyncSettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
   || /role:\s*["']switch["']/u.test(deliverySyncSettingsSource)
-  || (client.match(/role:\s*["']switch["']/g) ?? []).length !== 4
-  || (client.match(/type:\s*["']checkbox["']/g) ?? []).length !== 10) {
-  throw new Error('checkable inputs must be limited to context enhancement, Session sync, email settings, Telegram thinking traces, Feishu panel settings, reply content, conversation-directory settings, the delivery-target picker, and the Delivery tab');
+  || (client.match(/role:\s*["']switch["']/g) ?? []).length !== 5
+  || (client.match(/type:\s*["']checkbox["']/g) ?? []).length !== 11) {
+  throw new Error('checkable inputs must be limited to context enhancement, Session sync, email settings, Telegram thinking traces, Feishu panel settings, QQ voice, reply content, conversation-directory settings, the delivery-target picker, and the Delivery tab');
+}
+if (!host.includes('bot.voice.set') || !client.includes('bot.voice.set')
+  || !host.includes('src/channels/qq/voice-worker.mjs')) {
+  throw new Error('QQ voice settings or encoder worker missing from the plugin bundle');
 }
 for (const marker of ['bot.conversation-directory.set', 'bot.conversation-directory.default.set']) {
   if (!host.includes(marker) || !client.includes(marker)) {

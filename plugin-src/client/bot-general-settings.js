@@ -2,6 +2,7 @@ import * as React from 'react';
 import { h } from './i18n.js';
 import { SET_MESSAGE_MODE_ENDPOINT, normalizeBusyMessageMode } from '../../src/channels/shared/message-mode.mjs';
 import { normalizeFeishuStepCardPanels } from '../../src/channels/feishu/step-push-mode.mjs';
+import { normalizeQqVoiceSettings, QQ_VOICE_MAX_SECONDS, SET_QQ_VOICE_ENDPOINT } from '../../src/channels/qq/voice-settings.mjs';
 import {
   normalizeReplyContent,
   SET_REPLY_CONTENT_ENDPOINT,
@@ -23,6 +24,7 @@ function settingsFromResult(result, botId) {
     busyMessageMode: normalizeBusyMessageMode(bot.busyMessageMode),
     stepCardPanels: normalizeFeishuStepCardPanels(bot.stepCardPanels),
     replyContent: normalizeReplyContent(bot.replyContent),
+    voice: normalizeQqVoiceSettings(bot.voice),
   };
 }
 
@@ -30,7 +32,33 @@ const SAVE_ENDPOINTS = Object.freeze({
   busyMessageMode: SET_MESSAGE_MODE_ENDPOINT,
   stepCardPanels: FEISHU_ENDPOINTS.setStepCardPanels,
   replyContent: SET_REPLY_CONTENT_ENDPOINT,
+  voice: SET_QQ_VOICE_ENDPOINT,
 });
+
+function QqVoiceSettings({ id, voice, disabled, save }) {
+  const durations = new Set([5, 15, 30, QQ_VOICE_MAX_SECONDS, voice.maxSeconds]);
+  return h(React.Fragment, null,
+    h('div', { className: 'dim-botGeneralRow dim-botGeneralPanelRow' },
+      h('div', { className: 'dim-botGeneralText' },
+        h('label', { className: 'dim-botGeneralTitle', htmlFor: id }, 'QQ 语音气泡'),
+        h('p', { className: 'dim-botGeneralHelp', id: `${id}-description` },
+          '将短音频作为语音发送。超时长或无法转换时发送原文件。')),
+      h('div', { className: 'dim-botGeneralControl' },
+        h('input', {
+          id, type: 'checkbox', role: 'switch', className: 'dim-contextSwitch',
+          checked: voice.enabled, disabled, 'aria-label': 'QQ 语音气泡', 'aria-describedby': `${id}-description`,
+          onChange: (event) => void save('voice', { ...voice, enabled: event.target.checked }),
+        }))),
+    voice.enabled ? h('div', { className: 'dim-botGeneralRow dim-botGeneralPanelRow' },
+      h('label', { className: 'dim-botGeneralTitle', htmlFor: `${id}-limit` }, '语音时长上限（秒）'),
+      h('div', { className: 'dim-botGeneralControl' },
+        h('select', {
+          id: `${id}-limit`, value: voice.maxSeconds, disabled, 'aria-label': '语音时长上限（秒）',
+          onChange: (event) => void save('voice', { ...voice, maxSeconds: Number(event.target.value) }),
+        }, ...[...durations].sort((a, b) => a - b).map((value) => h('option', { key: value, value }, String(value)))),
+        h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+          h('path', { d: 'm4 6 4 4 4-4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' })))) : null);
+}
 
 export function BotGeneralSettingsPage({ channel, account, rpcCall }) {
   const modeId = React.useId();
@@ -38,6 +66,7 @@ export function BotGeneralSettingsPage({ channel, account, rpcCall }) {
     busyMessageMode: 'queue',
     stepCardPanels: normalizeFeishuStepCardPanels(),
     replyContent: normalizeReplyContent(),
+    voice: normalizeQqVoiceSettings(),
   }));
   const [savedSettings, setSavedSettings] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
@@ -135,6 +164,9 @@ export function BotGeneralSettingsPage({ channel, account, rpcCall }) {
             ...settings.replyContent, [field]: event.target.checked,
           }),
         })))),
+      channel === 'qq' ? h(QqVoiceSettings, {
+        id: `${modeId}-voice`, voice: settings.voice, disabled: busy || savedSettings === null, save,
+      }) : null,
       channel === 'feishu' ? [
         ['thinkingExpanded', '展开思考过程'],
         ['toolsExpanded', '展开工具摘要'],

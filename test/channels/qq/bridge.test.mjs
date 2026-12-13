@@ -3345,3 +3345,97 @@ test('QQ group batch commands are rejected without reaching Harness', async () =
   assert.equal(asks, 0);
   assert.match(sent.at(-1), /仅支持私聊/);
 });
+
+test('QQ routes audio per bot and falls back once with the exact snapshot and name', async (t) => {
+  const header = Buffer.from('\x02#!SILK_V3');
+  const packet = Buffer.from('0b00e9b7038144fe03742cfb7f', 'hex');
+  const short = Buffer.concat([header, packet]);
+  const long = Buffer.concat([header, ...Array(51).fill(packet)]);
+  const calls = [];
+  const warnings = [];
+  let artifact;
+  let voice;
+  let status;
+  const bot = {
+    sendText: async () => ({ id: 'text' }),
+    sendFile: async (target, { buffer }, { fileName }) => {
+      calls.push({ type: 'file', buffer, target, fileName });
+      return { message: { id: 'file' } };
+    },
+    sendVoice: async (target, { buffer }) => {
+      calls.push({ type: 'voice', buffer, target });
+      if (status) throw Object.assign(new Error('private-token'), { httpStatus: status });
+      return { message: { id: 'voice' } };
+    },
+  };
+  const bridge = new QqHarnessBridge({
+    bot, ownerUserOpenid: 'owner-openid', voice: () => voice,
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_sessionId, _text, options) => {
+        await options.onArtifact(artifact);
+        return '已准备好。';
+      },
+    },
+    state: stateFixture([['c2c:owner-openid', 'session-voice']]).state,
+    logger: { warn: (line) => warnings.push(line), error() {} },
+  });
+
+  const scenarios = [
+    [undefined, 'recording.SILK', short, 0, ['file']],
+    [true, 'recording.SILK', short, 0, ['voice']],
+    [true, 'long.slk', long, 0, ['file']],
+    [true, 'broken.silk', Buffer.from('invalid'), 0, ['file']],
+    [true, 'rejected.silk', short, 415, ['voice', 'file']],
+    [true, 'oversize.silk', short, 413, ['voice', 'file']],
+    [true, 'notes.txt', short, 0, ['file']],
+    [false, 'disabled.mp3', short, 0, ['file']],
+    [true, 'no-sdk.wav', short, 0, ['file']],
+  ];
+  for (const [i, [enabled, fileName, bytes, httpStatus, expected]] of scenarios.entries()) {
+    calls.length = 0;
+    voice = enabled === undefined ? undefined : { enabled, maxSeconds: 1 };
+    status = httpStatus;
+    if (fileName === 'no-sdk.wav') delete bot.sendVoice;
+    artifact = await committedArtifact(t, fileName, bytes, 'voice-' + i);
+    const messageId = 'voice-' + i;
+    const replyTarget = { scope: 'c2c', targetId: 'owner-openid', msgId: messageId };
+    const receipt = await bridge.accept(message({ messageId, replyTarget }));
+    assert.deepEqual(calls.map(call => call.type), expected, fileName);
+    assert.equal(calls.at(-1).target, replyTarget);
+    assert.deepEqual(calls.at(-1).buffer, bytes);
+    if (expected.at(-1) === 'file') assert.equal(calls.at(-1).fileName, fileName);
+    assert.deepEqual(receipt.artifacts, [{ artifactId: artifact.artifactId, outcome: 'sent' }]);
+    assert.ok(receipt.providerMessageIds.includes(expected.at(-1)));
+  }
+  assert.equal(bridge.status.artifactsSent, scenarios.length);
+  assert.equal(bridge.status.artifactSendErrors, 0);
+  assert.match(warnings.join('\n'), /duration/);
+  assert.doesNotMatch(warnings.join('\n'), /private-token|owner-openid|\.silk/);
+});
+
+test('QQ includes a current voice transcript without treating the transcript as a local command', async () => {
+  const inbound = qqInboundMessage(message({
+    content: '帮我整理',
+    attachments: [
+      { content_type: 'audio/silk', url: 'https://example.invalid/voice', asr_refer_text: '测试发言' },
+      { content_type: 'application/pdf', url: 'https://example.invalid/file', asr_refer_text: 'ignored' },
+    ],
+  }));
+  assert.equal(inbound.content, '[voice] 测试发言\n帮我整理');
+  assert.equal(inbound.files.length, 2);
+  const prompts = [];
+  const bridge = new QqHarnessBridge({
+    ownerUserOpenid: 'owner-openid',
+    bot: { sendText: async () => ({ id: 'text' }) },
+    state: stateFixture([['c2c:owner-openid', 'session-voice']]).state,
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_sessionId, text) => { prompts.push(text); return '已收到。'; },
+    },
+  });
+  await bridge.accept(message({
+    content: '', attachments: [{ content_type: 'voice', asr_refer_text: '/new' }],
+  }));
+  assert.deepEqual(prompts, ['[voice] /new']);
+});

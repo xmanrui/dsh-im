@@ -12,6 +12,8 @@ This package depends at runtime on [`dingtalk-stream`](https://github.com/open-d
 
 The experimental Matrix channel loads [`@matrix-org/olm`](https://www.npmjs.com/package/@matrix-org/olm) 3.2.15 as an external runtime dependency, including its WebAssembly binary. Its package manifest declares the Apache-2.0 License. The dependency is installed separately; no libolm source or WebAssembly binary is copied into the Host bundle.
 
+QQ voice delivery uses [`silk-wasm`](https://www.npmjs.com/package/silk-wasm) 3.7.1 and [`mpg123-decoder`](https://www.npmjs.com/package/mpg123-decoder) 1.0.3 as optional external runtime dependencies. Both packages declare the MIT License. FFmpeg is used when installed separately on the host.
+
 QQ QR binding uses Tencent Connect's official [`@tencent-connect/qqbot-connector`](https://www.npmjs.com/package/@tencent-connect/qqbot-connector) 1.2.0 package as an external runtime dependency. Its npm metadata declares `UNLICENSED`; no connector source is copied into this project.
 
 The WhatsApp channel uses Baileys to implement WhatsApp Web linked-device QR login and messaging. This is an unofficial WhatsApp Web integration; users should use a dedicated bot number and understand that WhatsApp protocol changes can require connector updates.

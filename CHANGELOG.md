@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Added / 新增
+
+- QQ 机器人可在通用设置中开启语音气泡，按时长上限回传短音频。超长或无法转换的音频仍以原文件发送。收到 QQ 提供的语音转写时，模型也能读取文字。（#661）
+  QQ bots can send short audio results as voice messages with a configurable duration limit. Longer clips and conversion failures fall back to the original file. Incoming QQ transcripts are included in model input.
+
 ### Fixed / 修复
 
 - 修复飞书大文件上传在 15 秒时中断的问题。MP4 现在通过富文本中的视频标签回传，并在可用时显示时长。（#618）

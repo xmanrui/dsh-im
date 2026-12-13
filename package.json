@@ -145,6 +145,8 @@
   },
   "optionalDependencies": {
     "@tencent-qqmail/agently-cli": "^1.0.18",
-    "sharp": "0.35.5"
+    "mpg123-decoder": "1.0.3",
+    "sharp": "0.35.5",
+    "silk-wasm": "3.7.1"
   }
 }

@@ -131,8 +131,9 @@ export async function createProductionController(ctx, config = {}, internals = {
     qrAuth,
     credentials: ctx.credentials,
     configStore: observedConfigStore,
+    voice: config.voice,
     logger,
-    createRuntime: async ({ botId, config: botConfig, appSecret }) => {
+    createRuntime: async ({ botId, config: botConfig, appSecret, voice }) => {
       const state = await stateFor(botId);
       await workspaces.ensure(botId, {
         defaultAgentPreset: config.agentPreset,
@@ -144,6 +145,7 @@ export async function createProductionController(ctx, config = {}, internals = {
       });
       return new Runtime({
         config: botConfig,
+        voice,
         appSecret,
         harness: workspaceScope.harness,
         state: workspaceScope.state,

@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { t } from '../shared/i18n.mjs';
+import { normalizeQqVoiceSettings } from './voice-settings.mjs';
 
 const EMPTY_DOCUMENT = Object.freeze({ version: 1, bots: Object.freeze([]) });
 
@@ -52,6 +53,7 @@ function normalizeBot(value) {
     ownerUserOpenid,
     createdAt: cleanString(value.createdAt) ?? new Date().toISOString(),
     connectedAt: cleanString(value.connectedAt),
+    ...(value.voice ? { voice: Object.freeze(normalizeQqVoiceSettings(value.voice)) } : {}),
   });
 }
 
@@ -118,9 +120,13 @@ export class QqConfigStore {
       );
       if (appCollision || refCollision) throw new Error('Duplicate QQ bot identity');
       const index = bots.findIndex((bot) => bot.botId === normalized.botId);
-      if (index === -1) bots.push(normalized);
-      else bots[index] = normalized;
-      return structuredClone(normalized);
+      // Credential and QR rebinds replace the connection details only.
+      const previousVoice = bots[index]?.voice;
+      const saved = previousVoice && !normalized.voice
+        ? Object.freeze({ ...normalized, voice: previousVoice }) : normalized;
+      if (index === -1) bots.push(saved);
+      else bots[index] = saved;
+      return structuredClone(saved);
     });
   }
 

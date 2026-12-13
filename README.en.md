@@ -166,6 +166,14 @@ After the model calls the file-return tool, the plugin hands the specified file 
 | WhatsApp | The linked session must support Document Messages; the WhatsApp/Baileys response determines the actual range. |
 | Matrix | The homeserver must allow media uploads; its media repository configuration decides the real per-file limit. When an upload is rejected, the plugin asks you to check the media size limit and upload permissions. |
 
+### QQ voice messages
+
+Enable **QQ voice messages** in a QQ bot's general settings and choose a maximum duration of 5, 15, 30 or 60 seconds. This is off by default, with a 60-second limit when enabled. Changes apply immediately. In private and group chats, short audio returned through `dsh_im_return_file` or `present` can play directly in QQ. Text replies stay as text.
+
+The plugin converts audio to Tencent SILK locally. The optional `silk-wasm` and `mpg123-decoder` packages support standard 16-bit PCM WAV and MP3 without FFmpeg. Tencent SILK can be sent directly. With FFmpeg, the plugin also accepts M4A, AAC, AMR, OGG, Opus and FLAC. It tries the original file when the clip exceeds the duration or size limit, a required codec is unavailable, conversion fails or QQ rejects the voice format. An unconfirmed send is never repeated as a file.
+
+Host defaults are `qq.voice.enabled` and `qq.voice.maxSeconds` (an integer from 1 to 60). Per-bot settings take priority. When QQ supplies an incoming voice transcript, the plugin labels it with `[voice]` for the model.
+
 ## AI Office Connector
 
 [Read the AI Office Connector guide](docs/AI-Office-Connector.en.md)

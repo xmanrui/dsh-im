@@ -6,6 +6,7 @@ import { t } from '../shared/i18n.mjs';
 import { publicMessageFailure } from '../shared/message-failure.mjs';
 import { deriveQqBotIdentity, maskQqAppId } from './config-store.mjs';
 import { publicQqStateError } from './state-error.mjs';
+import { normalizeQqVoiceSettings, validQqVoiceSettings } from './voice-settings.mjs';
 
 const ACTIVE_ATTEMPT_STATES = new Set(['starting', 'pending', 'refreshing', 'connecting']);
 const TERMINAL_ATTEMPT_STATES = new Set(['connected', 'failed', 'cancelled']);
@@ -41,6 +42,7 @@ export class QqController {
   #qrAuth;
   #credentials;
   #configStore;
+  #voiceDefaults;
   #createRuntime;
   #deleteState;
   #logger;
@@ -57,6 +59,7 @@ export class QqController {
     qrAuth,
     credentials,
     configStore,
+    voice,
     createRuntime,
     deleteState = async () => {},
     logger = console,
@@ -74,6 +77,7 @@ export class QqController {
     this.#qrAuth = qrAuth;
     this.#credentials = credentials;
     this.#configStore = configStore;
+    this.#voiceDefaults = normalizeQqVoiceSettings(voice);
     this.#createRuntime = createRuntime;
     this.#deleteState = deleteState;
     this.#logger = logger;
@@ -255,6 +259,18 @@ export class QqController {
     return publicAttempt(record);
   }
 
+  async updateVoice(botId, voice) {
+    if (!validQqVoiceSettings(voice)) throw new TypeError('Invalid QQ voice settings');
+    await this.#withBotTransition(botId, async () => {
+      if (this.#closed) throw new Error('QQ controller is closed');
+      const config = this.#configStore.get(botId);
+      if (!config) throw new Error('Unknown QQ bot');
+      await this.#configStore.save({ ...config, voice });
+      this.#touch();
+    });
+    return this.status();
+  }
+
   async reconnectBot(botId) {
     const config = this.#configStore.get(botId);
     if (!config) throw new Error('Unknown QQ bot');
@@ -365,6 +381,7 @@ export class QqController {
         state,
         connected,
         configured: true,
+        voice: normalizeQqVoiceSettings(config.voice ?? this.#voiceDefaults),
         bot: { name: t('QQ机器人'), appIdMasked: maskQqAppId(config.appId) },
         health: {
           status: connected ? 'healthy' : state === 'error' ? 'error' : 'offline',
@@ -490,7 +507,10 @@ export class QqController {
     if (this.#closed) throw new Error('QQ controller is closed');
     await this.#stopRuntime(config.botId);
     if (this.#closed) throw new Error('QQ controller is closed');
-    const runtime = await atConnectionStage('runtime.prepare', () => this.#createRuntime({ botId: config.botId, config, appSecret }));
+    const runtime = await atConnectionStage('runtime.prepare', () => this.#createRuntime({
+      botId: config.botId, config, appSecret,
+      voice: () => this.#configStore.get(config.botId)?.voice ?? this.#voiceDefaults,
+    }));
     if (!runtime || typeof runtime.start !== 'function' || typeof runtime.stop !== 'function') {
       throw new TypeError('createRuntime returned an invalid QQ runtime');
     }

@@ -42,6 +42,7 @@ export class QqRuntime {
   #contextEnhancement;
   #groupHistory;
   #accessPolicy;
+  #voice;
   #logger;
   #diagnostics;
   #replyTimeoutMs;
@@ -66,6 +67,7 @@ export class QqRuntime {
     contextEnhancement,
     groupHistory,
     accessPolicy,
+    voice = config?.voice,
     logger = console,
     replyTimeoutMs = 600_000,
     connectTimeoutMs = 20_000,
@@ -82,6 +84,7 @@ export class QqRuntime {
     this.#contextEnhancement = contextEnhancement;
     this.#groupHistory = groupHistory;
     this.#accessPolicy = accessPolicy;
+    this.#voice = voice;
     this.#logger = logger; this.#diagnostics = createConnectionDiagnostics({ channel: 'qq', logger });
     this.#replyTimeoutMs = replyTimeoutMs;
     this.#connectTimeoutMs = connectTimeoutMs;
@@ -234,6 +237,7 @@ export class QqRuntime {
       contextEnhancement: this.#contextEnhancement,
       groupHistory: this.#groupHistory,
       accessPolicy: this.#accessPolicy,
+      voice: this.#voice,
       status: this.#status,
       logger: this.#logger,
       replyTimeoutMs: this.#replyTimeoutMs,

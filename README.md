@@ -171,6 +171,14 @@ WhatsApp、飞书、Telegram、Discord、Slack、QQ 支持自动保存实际收�
 | WhatsApp | 当前绑定会话需支持 Document Message，实际可发送范围以 WhatsApp/Baileys 返回为准。 |
 | Matrix | homeserver 需允许媒体上传，单文件实际上限由其媒体仓库配置决定；被拒绝时插件会明确提示检查媒体大小限制与上传权限。 |
 
+### QQ 语音气泡
+
+在 QQ 机器人的「通用设置」中开启「QQ 语音气泡」，再选择时长上限（5、15、30 或 60 秒）。默认关闭，开启后默认 60 秒，保存即生效。私聊和群聊中，模型通过 `dsh_im_return_file` 或 `present` 回传的短音频可以直接点开播放。普通文字回复不会自动合成语音。
+
+插件在本机把音频转换为腾讯 SILK。标准 PCM 16 位 WAV 和 MP3 可通过可选依赖 `silk-wasm`、`mpg123-decoder` 处理，腾讯 SILK 可以直接发送。安装 FFmpeg 后还支持 M4A、AAC、AMR、OGG、Opus 和 FLAC。超出时长或语音大小限制、缺少所需编解码器、转换失败或 QQ 明确拒绝语音格式时，插件会尝试发送原文件。若无法确认发送结果，插件不会重复投递。
+
+Host 可通过 `qq.voice.enabled` 和 `qq.voice.maxSeconds`（1 至 60 的整数）设置默认值，单个机器人的设置优先。收到语音时，如果 QQ 提供了转写文字，插件会将其标为 `[voice]` 交给模型。
+
 ## AI Office Connector
 
 [查看 AI Office Connector 说明](docs/AI-Office-Connector.md)
