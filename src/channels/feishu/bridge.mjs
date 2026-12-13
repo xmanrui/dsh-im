@@ -115,6 +115,8 @@ import {
   modelCard,
   presetCard,
   answeredQuestionCard,
+  answeredSecretCard,
+  secretRequestFormCard,
   questionCard,
   sessionListCard,
   splitStepStreamCardBlocks,
@@ -737,6 +739,10 @@ export class FeishuHarnessBridge {
   #menus = new Map();
   /** Interactive-card message id → route context for button callbacks. */
   #cardKeys = new Map();
+  /** Secret request id → the name shown on its card, for the answered title. */
+  #secretRequestNames = new Map();
+  /** Host callback that submits one typed secret to the asking Bot. */
+  #answerSecret = null;
   /** The global event-mux watcher (one per bridge). */
   #eventWatcher = null;
   #deferred;
@@ -798,6 +804,10 @@ export class FeishuHarnessBridge {
     replyTimeoutMs = 600_000,
     interactionCards = true,
     sessionSyncTargetsFor = null,
+    // Host-provided: submit one typed secret to the Bot that asked for it.
+    // The bridge never reads DS Bot state itself; it only renders the card and
+    // forwards the value, exactly as `sessionSyncTargetsFor` works.
+    answerSecret = null,
     logger = console,
     voice = null,
     signal,
@@ -865,6 +875,7 @@ export class FeishuHarnessBridge {
     this.#sessionSyncTargetsFor = typeof sessionSyncTargetsFor === 'function'
       ? sessionSyncTargetsFor
       : null;
+    this.#answerSecret = typeof answerSecret === 'function' ? answerSecret : null;
     this.#logger = logger;
     this.#approvals = new HarnessApprovalQueue({ label: 'Feishu', logger });
     this.#signal = signal;
@@ -2633,6 +2644,11 @@ export class FeishuHarnessBridge {
       && option !== STEER_CUSTOM_SENTINEL)
       || (action === 'steer' && source === 'form' && formText !== null)
       || (rawSteer !== null && rawSteer !== '' && !isCustomSteer);
+    // A secret submitted through the card form: the request id rides in the
+    // callback value, the value itself only in the form payload.
+    const secretRequestId = nonEmptyString(actionValue.requestId);
+    const secretValue = nonEmptyString(formValue.secret_value);
+    const isSecretSubmit = action === 'secret_submit' && secretRequestId !== null;
 
     return this.#queueCardAction(entry, identity, async () => {
       // 补充指令卡片：快捷下拉(source=quick, option=指令) / 表单提交(source=form)
@@ -2657,13 +2673,52 @@ export class FeishuHarnessBridge {
           return;
         }
       }
+      // 密钥卡片：把输入值交给 DS Bot，并立刻替换卡片，让输入框消失。
+      if (isSecretSubmit) {
+        await this.#submitSecret(entry, secretRequestId, secretValue);
+        return;
+      }
       await this.#handleCardAction(resolvedAction, { ...entry, actor: entry.operatorOpenId });
     }, {
-      lane: isStop || isRealSteer ? 'control' : 'regular',
+      lane: isStop || isRealSteer || isSecretSubmit ? 'control' : 'regular',
       coalesceStop: isStop,
       eventId,
       operatorOpenId,
     });
+  }
+
+  /**
+   * Hand one typed secret to DS Bot and replace the asking card.
+   *
+   * The value goes to DS Bot only; this method never logs it, never puts it in
+   * a message, and the replacement card carries just the outcome. A failed
+   * submit keeps the request pending, so the reader can try again on the same
+   * card rather than starting over.
+   */
+  async #submitSecret(entry, requestId, value) {
+    const name = this.#secretRequestNames.get(requestId) ?? null;
+    if (!value) {
+      await this.#send(entry.chatId, t('请输入密钥后再提交。'), { replyTo: entry.messageId ?? null });
+      return;
+    }
+    if (!this.#answerSecret) {
+      await this.#send(entry.chatId, t('这个聊天没有权限提交密钥，请在电脑或手机上填写。'), { replyTo: entry.messageId ?? null });
+      return;
+    }
+    let ok = false;
+    try {
+      // The value crosses into the Host exactly once and is never kept here.
+      await this.#answerSecret(requestId, value);
+      ok = true;
+    } catch (error) {
+      this.#logger.warn?.('[dsh-feishu] secret submit failed:', error?.code ?? error?.name);
+    }
+    if (ok) this.#secretRequestNames.delete(requestId);
+    if (!entry.messageId) return;
+    await this.#sendCard(entry.chatId, answeredSecretCard({ name, failed: !ok }), {
+      key: entry.key,
+      updateMessageId: entry.messageId,
+    }).catch(() => undefined);
   }
 
   #pruneCompletedCardActions(now = Date.now()) {

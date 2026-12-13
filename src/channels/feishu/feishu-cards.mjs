@@ -1441,3 +1441,62 @@ export function answeredQuestionCard({ interactionId, header, question, detail, 
   elements.push({ tag: 'div', text: markdown(t('回答已提交，对话将继续。')) });
   return cardWith(t('✅ 已回答{progress}', { progress }), elements);
 }
+
+/**
+ * Ask for one secret value in the chat itself.
+ *
+ * Feishu Card 2.0 renders `input` inside a `form`, and a submit button carries
+ * the typed value back as `action.form_value`. That is the shape the custom-steer
+ * card already relies on, so a key can be entered from a phone without opening
+ * the desktop app.
+ *
+ * The card is replaced by `answeredSecretCard` the moment the value arrives, so
+ * the field the reader typed into does not stay on screen. Action value carries
+ * the request id only; the value itself is never echoed back into a message.
+ */
+export function secretRequestFormCard({ requestId, name, purpose }) {
+  const label = typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : t('密钥');
+  const why = typeof purpose === 'string' && purpose.trim() ? purpose.trim().slice(0, 400) : '';
+  const elements = [
+    { tag: 'div', text: markdown(t('🔑 需要填写密钥「{name}」', { name: label })) },
+  ];
+  if (why) elements.push({ tag: 'div', text: markdown(why) });
+  elements.push({ tag: 'hr' });
+  elements.push({
+    tag: 'form',
+    name: 'secret_form',
+    elements: [
+      {
+        tag: 'input',
+        name: 'secret_value',
+        // Keep the value masked while typing.
+        input_type: 'password',
+        placeholder: { tag: 'plain_text', content: t('粘贴或输入密钥，点「提交」') },
+      },
+      {
+        tag: 'button',
+        name: 'secret_submit',
+        text: { tag: 'plain_text', content: t('提交') },
+        type: 'primary',
+        width: 'fill',
+        form_action_type: 'submit',
+        behaviors: [{ type: 'callback', value: { action: 'secret_submit', requestId } }],
+      },
+    ],
+  });
+  elements.push({ tag: 'hr' });
+  elements.push({ tag: 'div', text: markdown(t('提交后本卡片会被替换，密钥不会留在聊天里。')) });
+  return cardWith(t('🔑 填写密钥'), elements);
+}
+
+/** Replacement for `secretRequestFormCard` once the value was accepted. */
+export function answeredSecretCard({ name, failed = false }) {
+  const label = typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : t('密钥');
+  const elements = [{
+    tag: 'div',
+    text: markdown(failed
+      ? t('❌ 密钥「{name}」提交失败，请重新发起请求。', { name: label })
+      : t('✅ 密钥「{name}」已提交，对话将继续。', { name: label })),
+  }];
+  return cardWith(failed ? t('❌ 提交失败') : t('✅ 已提交'), elements);
+}

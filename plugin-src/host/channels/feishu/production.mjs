@@ -284,6 +284,11 @@ export async function createProductionController(ctx, config = {}, internals = {
         stepCardPanels: botConfig.stepCardPanels,
         voice: voiceSource,
         sessionSyncTargetsFor: sessionSyncTargetsFor,
+        // A secret typed into a card is submitted to the Bot that asked for it.
+        // Resolved lazily so the card keeps working after the delivery service
+        // is replaced on a rebind.
+        answerSecret: (requestId, value) => config.deliveryService?.dsBot
+          ?.answerSecretRequest?.(requestId, value),
         ownerOpenIds: botConfig.ownerOpenIds ?? [botConfig.ownerOpenId],
         harness: workspaceScope.harness,
         state: workspaceScope.state,

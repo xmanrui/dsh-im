@@ -13,7 +13,15 @@
  * and a view is interacted with in whichever client renders it. What the chat
  * owes the reader is the fact that something is waiting and where to look.
  */
-export function installDsBotNoticeSync(ctx, deliveryService, { logger = console } = {}) {
+export function installDsBotNoticeSync(ctx, deliveryService, {
+  logger = console,
+  /**
+   * Per-channel card builders: `{ feishu: ({requestId, name, purpose}) => cardJson }`.
+   * A channel without a builder (or one whose builder throws) gets the plain
+   * text notice instead, so every chat keeps working.
+   */
+  channelCards = null,
+} = {}) {
   /** Last announced record per session: `{ secret: Set<id>, view: string }`. */
   const announced = new Map();
   let closed = false;
@@ -39,6 +47,25 @@ export function installDsBotNoticeSync(ctx, deliveryService, { logger = console 
     return `🔑 需要填写密钥${label}${purpose}\n请在电脑或手机 DSH 上填写，聊天里不会显示密钥内容。`;
   };
 
+  /**
+   * The same request as an interactive card when the channel can render one.
+   *
+   * A channel that accepts a typed value (Feishu Card 2.0 `input` inside a
+   * `form`) lets the reader submit from the chat itself; the card is replaced on
+   * submit so the typed field does not stay on screen. A channel without that
+   * capability falls back to the text notice.
+   */
+  const secretCard = (target, request) => {
+    const build = channelCards?.[target?.channel];
+    if (typeof build !== 'function') return null;
+    try {
+      return build({ requestId: request.id, name: request.name, purpose: request.purpose });
+    } catch {
+      return null;
+    }
+  };
+
+  /** The same request as a viewable card when the channel can render one. */
   const viewNotice = (view) => {
     const title = typeof view?.title === 'string' && view.title.trim()
       ? `「${view.title.trim().slice(0, 80)}」`
@@ -47,11 +74,28 @@ export function installDsBotNoticeSync(ctx, deliveryService, { logger = console 
   };
 
   /** Deliver one notice to each chat currently syncing this Session. */
-  const send = async (sessionId, text) => {
+  const send = async (sessionId, text, card) => {
     const targets = await deliveryService.listSessionSyncTargets?.(sessionId) ?? [];
     if (targets.length === 0) return false;
     let sent = false;
     for (const target of targets) {
+      // A card needs its target fingerprint before the delivery service accepts
+      // it; a channel that cannot describe one simply gets the text.
+      const cardJson = card ? card(target) : null;
+      if (cardJson) {
+        try {
+          const described = await deliveryService.describeCardTarget?.(target.botId, target.targetId, {});
+          if (described?.targetKey) {
+            await deliveryService.deliverCard(
+              target.botId, target.targetId, cardJson, { targetKey: described.targetKey },
+            );
+            sent = true;
+            continue;
+          }
+        } catch (error) {
+          logger.warn?.('[dsh-im] DS Bot card notice failed, falling back to text:', error?.code ?? error?.name);
+        }
+      }
       try {
         await deliveryService.sendSessionSyncText(
           target.botId, target.targetId, sessionId, text, {},
@@ -77,7 +121,11 @@ export function installDsBotNoticeSync(ctx, deliveryService, { logger = console 
       if (entry.secret.has(request.id)) continue;
       // Mark before sending so a slow chat cannot produce two notices.
       entry.secret.add(request.id);
-      const sent = await send(sessionId, secretNotice(request));
+      const sent = await send(
+        sessionId,
+        secretNotice(request),
+        (target) => secretCard(target, request),
+      );
       if (!sent) {
         // Not announced after all: let a later turn retry it.
         entry.secret.delete(request.id);

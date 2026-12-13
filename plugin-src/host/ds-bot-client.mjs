@@ -104,6 +104,27 @@ export function createDsBotClient(ctx) {
       ));
     },
     /**
+     * Answer one pending secret request with the value the reader typed.
+     *
+     * DS Bot's own `secret-set` accepts a `requestId`, which is the card path:
+     * it settles the request, stores the value under the delivery mode the
+     * request asked for, and tells the Bot the value arrived. The value never
+     * comes back through `state`, so nothing here can read it again.
+     */
+    async answerSecretRequest(requestId, value) {
+      if (typeof requestId !== 'string' || !requestId || requestId.length > 512) {
+        throw dsBotError('secret-request-not-pending');
+      }
+      if (typeof value !== 'string' || !value) {
+        throw dsBotError('secret-value-required');
+      }
+      const result = await call('secret-set', { requestId, value });
+      if (result?.status !== 'saved' && result?.status !== 'allowed') {
+        throw dsBotError('secret-request-not-saved');
+      }
+      return result;
+    },
+    /**
      * The view this Bot currently shows for `sessionId`, if any.
      *
      * DS Bot keeps one view per Bot session. It carries the id that makes a

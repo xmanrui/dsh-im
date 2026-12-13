@@ -22,6 +22,7 @@ import { createDeliveryService } from './delivery-service.mjs';
 import { createDsBotClient } from './ds-bot-client.mjs';
 import { installDsBotQuestionSync } from './ds-bot-question-sync.mjs';
 import { installDsBotNoticeSync } from './ds-bot-notice-sync.mjs';
+import { secretRequestFormCard } from '../../src/channels/feishu/feishu-cards.mjs';
 import { installInboundTtlRpc } from './inbound-ttl-rpc.mjs';
 import { installDeliverySyncRpc } from './delivery-sync-rpc.mjs';
 import { installSidebarSettingsRpc } from './sidebar-settings.mjs';
@@ -280,7 +281,11 @@ export function createImHostPlugin(internals = {}) {
           config,
         });
         installDsBotQuestionSync(ctx, deliveryService, { logger });
-        installDsBotNoticeSync(ctx, deliveryService, { logger });
+        installDsBotNoticeSync(ctx, deliveryService, {
+          logger,
+          // Feishu renders a real input; every other channel keeps the text.
+          channelCards: { feishu: secretRequestFormCard },
+        });
       } catch (error) {
         logger.error?.('[dsh-im] failed to activate Session sync; continuing with channels', error);
       }

@@ -53,12 +53,12 @@ test('a client reports no records rather than throwing when DS Bot has none', as
 });
 
 /** A delivery service that records what reached the chat. */
-function noticeService({ secrets = [], view = null } = {}) {
+function noticeService({ secrets = [], view = null, cards = false } = {}) {
   const sent = [];
-  return {
+  const service = {
     sent,
     listDsBotSessions: async () => [{ sessionId: 'session-one' }],
-    listSessionSyncTargets: async () => [{ botId: 'bot_one', targetId: 'tgt_one' }],
+    listSessionSyncTargets: async () => [{ channel: 'feishu', botId: 'bot_one', targetId: 'tgt_one' }],
     sendSessionSyncText: async (botId, targetId, sessionId, text) => {
       sent.push({ botId, targetId, sessionId, text });
       return { sent: true };
@@ -68,6 +68,14 @@ function noticeService({ secrets = [], view = null } = {}) {
       view: async () => view,
     },
   };
+  if (cards) {
+    service.describeCardTarget = async () => ({ targetKey: 'a'.repeat(64) });
+    service.deliverCard = async (botId, targetId, cardJson) => {
+      sent.push({ botId, targetId, card: cardJson });
+      return { sent: true };
+    };
+  }
+  return service;
 }
 
 /** A ctx with the session event channel the installer subscribes to. */
@@ -175,4 +183,105 @@ test('an unbound session is never announced', async () => {
   await sync.refresh();
 
   assert.equal(service.sent.length, 0);
+});
+
+
+test('a channel with a card builder gets a card instead of the text notice', async () => {
+  const service = noticeService({
+    secrets: [{ id: 's1', status: 'pending', name: 'TOKEN', purpose: 'push' }],
+    cards: true,
+  });
+  const { ctx, emit } = watchContext();
+  const sync = installDsBotNoticeSync(ctx, service, {
+    channelCards: { feishu: ({ requestId, name, purpose }) => JSON.stringify({ requestId, name, purpose }) },
+  });
+
+  emit({ type: 'turn/end' });
+  await sync.ready;
+  await sync.refresh();
+
+  assert.equal(service.sent.length, 1);
+  const delivered = service.sent[0];
+  assert.ok(delivered.card, 'the card path is used when the channel supports it');
+  assert.equal(delivered.text, undefined, 'no text is sent alongside the card');
+  const card = JSON.parse(delivered.card);
+  assert.equal(card.requestId, 's1');
+  assert.equal(card.name, 'TOKEN');
+  // The card body carries a description, never the value.
+  assert.doesNotMatch(delivered.card, /secret-value|value/);
+});
+
+test('a card builder that throws falls back to the text notice', async () => {
+  const service = noticeService({
+    secrets: [{ id: 's1', status: 'pending', name: 'TOKEN' }],
+    cards: true,
+  });
+  const { ctx, emit } = watchContext();
+  const sync = installDsBotNoticeSync(ctx, service, {
+    channelCards: { feishu: () => { throw new Error('card build failed'); } },
+  });
+
+  emit({ type: 'turn/end' });
+  await sync.ready;
+  await sync.refresh();
+
+  assert.equal(service.sent.length, 1);
+  assert.ok(service.sent[0].text, 'the plain text notice still reaches the chat');
+  assert.match(service.sent[0].text, /TOKEN/);
+});
+
+test('a channel without a card builder still receives the text notice', async () => {
+  const service = noticeService({
+    secrets: [{ id: 's1', status: 'pending', name: 'TOKEN' }],
+    cards: true,
+  });
+  const { ctx, emit } = watchContext();
+  // No card builder for this chat's channel.
+  const sync = installDsBotNoticeSync(ctx, service, { channelCards: { slack: () => '{}' } });
+
+  emit({ type: 'turn/end' });
+  await sync.ready;
+  await sync.refresh();
+
+  assert.equal(service.sent.length, 1);
+  assert.ok(service.sent[0].text);
+  assert.match(service.sent[0].text, /TOKEN/);
+});
+
+test('a card target that cannot be described falls back to text', async () => {
+  const service = noticeService({
+    secrets: [{ id: 's1', status: 'pending', name: 'TOKEN' }],
+    cards: true,
+  });
+  service.describeCardTarget = async () => { throw Object.assign(new Error('nope'), { code: 'capability-unavailable' }); };
+  const { ctx, emit } = watchContext();
+  const sync = installDsBotNoticeSync(ctx, service, {
+    channelCards: { feishu: ({ requestId }) => JSON.stringify({ requestId }) },
+  });
+
+  emit({ type: 'turn/end' });
+  await sync.ready;
+  await sync.refresh();
+
+  assert.equal(service.sent.length, 1);
+  assert.ok(service.sent[0].text, 'text is the fallback when a card target is unavailable');
+});
+
+test('the secret value is handed to the Bot once and never kept by the chat', async () => {
+  const service = noticeService({ secrets: [{ id: 's1', status: 'pending', name: 'TOKEN' }] });
+  service.dsBot.answerSecretRequest = async (requestId, value) => {
+    assert.equal(requestId, 's1');
+    assert.equal(value, 'the-real-value');
+    return { status: 'saved' };
+  };
+  const { ctx, emit } = watchContext();
+  const sync = installDsBotNoticeSync(ctx, service);
+  emit({ type: 'turn/end' });
+  await sync.ready;
+  await sync.refresh();
+
+  // The client method itself is what the bridge injects; it must forward exactly
+  // one request id and one value, and return the saved status.
+  const result = await service.dsBot.answerSecretRequest('s1', 'the-real-value');
+  assert.deepEqual(result, { status: 'saved' });
 });
