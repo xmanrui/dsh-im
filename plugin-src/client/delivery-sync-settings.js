@@ -6,6 +6,13 @@ import {
   normalizeDeliverySyncSettings,
 } from '../../src/channels/shared/delivery-sync-settings.mjs';
 import { h } from './i18n.js';
+import {
+  DELIVERY_SYNC_SETTINGS_ENDPOINTS,
+  readDeliverySyncSettings,
+  unwrapDeliverySyncResult,
+} from './delivery-sync-rpc.js';
+
+export { DELIVERY_SYNC_SETTINGS_ENDPOINTS, DELIVERY_SYNC_SETTINGS_RPC_CHANNEL } from './delivery-sync-rpc.js';
 
 /**
  * Delivery-sync settings: which turns the chat mirrors even though they did not
@@ -13,19 +20,6 @@ import { h } from './i18n.js';
  * reminder or a subagent notice), the two prefix icons, and the language the
  * plugin's own chat messages are written in.
  */
-/**
- * Management channel serving these endpoints. Separate from the loopback-only
- * `/dsh-im-settings` so the page also works when the dashboard is opened
- * through its own domain.
- */
-export const DELIVERY_SYNC_SETTINGS_RPC_CHANNEL = '/dsh-im-delivery-sync';
-
-export const DELIVERY_SYNC_SETTINGS_ENDPOINTS = Object.freeze({
-  get: 'settings.delivery-sync.get',
-  set: 'settings.delivery-sync.set',
-  getLanguage: 'settings.language.get',
-  setLanguage: 'settings.language.set',
-});
 
 /** The languages the plugin ships chat-message dictionaries for, plus "follow DSH". */
 export const MESSAGE_LANGUAGE_OPTIONS = Object.freeze([
@@ -34,16 +28,6 @@ export const MESSAGE_LANGUAGE_OPTIONS = Object.freeze([
   { value: 'en', label: 'English' },
   { value: 'ru', label: 'Русский' },
 ]);
-
-function unwrap(result) {
-  if (result?.ok === true) return result.value;
-  if (result?.ok === false) {
-    const error = new Error(result.error?.message || '无法读取或保存会话同步设置，请稍后重试。');
-    error.code = result.error?.code;
-    throw error;
-  }
-  return result;
-}
 
 /**
  * The select shows the pinned language only while it is actually in force: a
@@ -73,15 +57,9 @@ export function DeliverySyncSettings({ rpcCall, languageRpcCall = null }) {
     setError(null);
     setSaved(false);
     try {
-      // There is no fallback channel: without the delivery-sync one the page
-      // says so instead of silently reading another document.
-      if (typeof rpcCall !== 'function') throw new Error('投递同步设置通道不可用。');
-      const settings = normalizeDeliverySyncSettings(
-        unwrap(await rpcCall(DELIVERY_SYNC_SETTINGS_ENDPOINTS.get, {}, signal)),
-      );
-      if (!settings) throw new Error('会话同步设置返回了无法识别的响应。');
+      const settings = await readDeliverySyncSettings(rpcCall, signal);
       const snapshot = languageAvailable
-        ? unwrap(await languageRpcCall(DELIVERY_SYNC_SETTINGS_ENDPOINTS.getLanguage, {}, signal))
+        ? unwrapDeliverySyncResult(await languageRpcCall(DELIVERY_SYNC_SETTINGS_ENDPOINTS.getLanguage, {}, signal))
         : null;
       if (signal?.aborted || !mounted.current) return;
       setValues(settings);
@@ -118,7 +96,7 @@ export function DeliverySyncSettings({ rpcCall, languageRpcCall = null }) {
     setSaved(false);
     try {
       if (languageAvailable && language !== savedLanguage) {
-        unwrap(await languageRpcCall(
+        unwrapDeliverySyncResult(await languageRpcCall(
           DELIVERY_SYNC_SETTINGS_ENDPOINTS.setLanguage,
           { language },
         ));
@@ -126,7 +104,7 @@ export function DeliverySyncSettings({ rpcCall, languageRpcCall = null }) {
       }
       // Send the icons already trimmed: the Host normalizes them anyway, and
       // the echoed document then matches the field the reader is looking at.
-      const settings = normalizeDeliverySyncSettings(unwrap(await rpcCall(
+      const settings = normalizeDeliverySyncSettings(unwrapDeliverySyncResult(await rpcCall(
         DELIVERY_SYNC_SETTINGS_ENDPOINTS.set,
         {
           ...values,
@@ -252,6 +230,7 @@ export function DeliverySyncSettings({ rpcCall, languageRpcCall = null }) {
     'aria-busy': phase === 'loading' || phase === 'saving',
   },
   head,
+  h('p', { className: 'dim-deliverySyncHelp' }, '以下投递开关对所有机器人生效。勾选需要同步的内容后，请保存投递设置。'),
   h('form', { onSubmit: save },
     h('div', { className: 'dim-deliverySyncFields' }, languageField, ...iconFields),
     actions),

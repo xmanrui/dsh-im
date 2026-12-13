@@ -427,8 +427,10 @@ function AttachmentSettingsPanel({ rpcCall }) {
     h(ImageInputSettings, { rpcCall }));
 }
 
-export function GlobalSettingsPanel({ rpcCall, deliverySyncRpcCall = null, languageRpcCall = null }) {
-  const [tab, setTab] = React.useState('general');
+export function GlobalSettingsPanel({
+  rpcCall, deliverySyncRpcCall = null, languageRpcCall = null, initialTab = 'general',
+}) {
+  const [tab, setTab] = React.useState(initialTab);
   const tabs = GLOBAL_SETTINGS_TABS;
   const selectTab = (next) => {
     setTab(next);
@@ -468,6 +470,7 @@ export function GlobalSettingsPanel({ rpcCall, deliverySyncRpcCall = null, langu
       h('div', { className: 'dim-generalSettingsTabs', role: 'tablist', 'aria-label': '通用设置分类' },
         ...tabs.map((item) => h('button', {
           key: item.key, type: 'button', id: `dim-general-settings-tab-${item.key}`,
+          autoFocus: initialTab === 'delivery' && item.key === initialTab,
           className: 'dim-generalSettingsTab', role: 'tab', 'aria-selected': tab === item.key,
           'aria-controls': `dim-general-settings-panel-${item.key}`, tabIndex: tab === item.key ? 0 : -1,
           onClick: () => setTab(item.key), onKeyDown: (event) => {

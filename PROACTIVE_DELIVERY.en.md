@@ -80,7 +80,7 @@ If the group Chat ID is edited later, callers can continue using the same `botId
 
 ## Two-way sync for any Session conversation
 
-Session sync needs no delivery target in advance: the address comes from the Session's current chat binding, that is, the conversation key this Session has in a connected chat (a direct message, a group, a Slack thread, a Telegram forum topic, a Discord channel). **General settings → Delivery** is the only place where the sync is switched on; the delivery-targets page is only for manual delivery and for the candidate range of synced approvals and questions.
+If your bot has saved delivery targets, turn on **Two-way Session sync** for the relevant direct message under **More bot settings → Delivery settings**. A notice below the target lists any global switches that are off. Select **Go to General settings → Delivery**, choose **Mirror messages typed in the Web UI** or **Deliver model answers** or both, then select **Save delivery settings**. Both switches default to off and apply to all bots. To receive just the final answer, turn on **Deliver model answers** alone.
 
 1. Ordinary prompts and `/steer` inside that chat keep using the normal reply path. They are neither duplicated nor forwarded to another target.
 2. After a successful turn from another source, only the **final answer** is sent to the chat — the text after the last tool call, not every step joined together and not the talk that precedes the tools: a turn submitted in the DSH Web GUI, a scheduled task (`schedule`, `deliveryMode: host`), an answered-question receipt, or a turn started by an internal notice such as `subagent-settled`.
@@ -91,7 +91,7 @@ Session sync needs no delivery target in advance: the address comes from the Ses
 
 A service injection never decides where the turn came from: the context snapshot the Host prepends, a schedule reminder or an internal notice is only "one message of this turn", never proof that a service started it. The answer is delivered as a service turn only when no message of the turn came from the reader (the Web GUI or this chat); as soon as one message came from this chat, the chat answers for itself and the sync delivers nothing at all.
 
-The **Two-way Session sync** switch on a delivery target now only affects the candidate range of synced approvals and questions; it is no longer a precondition for Session sync. That candidate range stays private-chat only: mirrored text follows any route the channel persisted (a group, a Slack thread, a Telegram forum topic, a Discord channel), but a question or an approval is offered in a private chat only, because in a group any member could answer it. The first version mirrors current-Host text only—no images, files, cards, tool progress, approvals, or history. A channel with an explicit remote `harnessBaseUrl` is still unsupported.
+Bots without saved targets can deliver to the chat currently bound to the Session. The global switches still apply. Only eligible private chats receive synced approvals and questions. Channels with an explicit remote `harnessBaseUrl` do not support current-Host Session sync.
 
 ### Feishu topics
 
@@ -123,7 +123,7 @@ Search the Host logs for `synced question` if a question is missing. The code `s
 }
 ```
 
-- `mirrorUserInput`: mirror user text submitted in the Web GUI into the chat the Session is bound to; off by default. While it is off nothing is echoed, but the model answer is still delivered.
+- `mirrorUserInput` mirrors text from the web or desktop app to the chat. It defaults to off. You can leave it off and enable `deliverModelAnswers` to receive only model answers.
 - `deliverModelAnswers`: deliver model answers of turns that did not start in this chat; off by default, like the input mirror. Both switches are off in a fresh install, and an unreadable document is treated as both off: the coordinator logs a warning and delivers nothing rather than starting to mirror on its own.
 - `inputIcon` / `modelIcon`: prefix icons for the mirrored input and for the model answer. Trimmed, at most 32 characters, no line breaks or control characters; an invalid value becomes the empty string, and an empty icon means no prefix. A non-empty icon renders as "icon, blank line, text".
 

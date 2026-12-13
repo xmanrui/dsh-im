@@ -9,6 +9,7 @@ import { FeishuVoiceSettingsPage } from './channels/feishu/voice-settings.js';
 import { FeishuSlashPanelSettingsPage } from './channels/feishu/slash-panel-settings.js';
 import { FeishuConversationDirectorySettingsPage } from './channels/feishu/conversation-directory-settings.js';
 import { TelegramGroupTriggersSettings } from './channels/telegram/group-triggers-settings.js';
+import { readDeliverySyncSettings } from './delivery-sync-rpc.js';
 import { h, imLocale, localizeTemplate, localizeText } from './i18n.js';
 
 export const DELIVERY_RPC_CHANNEL = '/dsh-im-delivery';
@@ -347,7 +348,7 @@ function TargetForm({
     h('div', { className: 'dim-targetFormHeading' },
       h('h3', null, editing ? '编辑投递目标' : '新建投递目标'),
       h('p', { style: { color: '#92400e', background: '#fffbeb', padding: '8px 10px', borderRadius: '6px', fontSize: '12px', lineHeight: 1.5 } },
-        '目标是细粒度设置：某个机器人一旦配置了目标（哪怕关闭会话同步），该机器人的投递就按目标走。如需使用「通用设置 → 投递」里的简单开关，请先删除该机器人的全部目标。'),
+        '保存目标后，请为需要同步的私聊开启「会话双向同步」，再到「通用设置 → 投递」选择要同步的内容。'),
       editing
         ? initialValue?.sessionSync?.enabled
           ? h('p', null, '修改接收位置会关闭会话双向同步。')
@@ -588,13 +589,29 @@ function TargetSuggestionPicker({
         : localizeText('创建选中目标'))));
 }
 
-function TargetRow({ definition, target, botId, connected, rpcCall, onChanged, onEdit }) {
+function canCheckSync(target) {
+  return target.sessionSync?.enabled === true && target.sessionSync.state !== 'unavailable';
+}
+
+function syncNoticeFor({ mirrorUserInput, deliverModelAnswers }) {
+  if (!mirrorUserInput && !deliverModelAnswers) {
+    return '全局投递已关闭，Web 和桌面端的提问与回答都不会同步。请开启「镜像 Web 中输入的消息」和「投递模型回答」。';
+  }
+  if (!mirrorUserInput) return '如需同步 Web 和桌面端的提问，请开启「镜像 Web 中输入的消息」。';
+  if (!deliverModelAnswers) return '如需同步模型的最终回答，请开启「投递模型回答」。';
+  return null;
+}
+
+function TargetRow({
+  definition, target, botId, connected, rpcCall, onChanged, onEdit, syncNotice, onOpenDeliverySettings,
+}) {
   const [action, setAction] = React.useState(null);
   const [testState, setTestState] = React.useState(null);
   const [syncFeedback, setSyncFeedback] = React.useState(null);
   const [copyState, setCopyState] = React.useState(null);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const sessionSync = target.sessionSync ?? { enabled: false, state: 'unavailable' };
+  const noticeId = React.useId();
   const syncDescription = sessionSync.state === 'active'
     ? '自动跟随该私聊的当前会话'
     : sessionSync.state === 'waiting'
@@ -690,7 +707,13 @@ function TargetRow({ definition, target, botId, connected, rpcCall, onChanged, o
           || (sessionSync.enabled !== true && sessionSync.state === 'unavailable'),
         onChange: (event) => void setSessionSync(event.target.checked),
         'aria-label': '会话双向同步',
+        'aria-describedby': syncNotice ? noticeId : undefined,
       })),
+    syncNotice ? h('div', { className: 'dim-targetSyncNotice', role: 'status' },
+      h('span', { id: noticeId }, syncNotice),
+      onOpenDeliverySettings
+        ? h(DeliveryButton, { onClick: onOpenDeliverySettings }, '前往通用设置 → 投递')
+        : null) : null,
     copyState ? h('p', { className: 'dim-targetFeedback', role: 'status' }, copyState) : null,
     syncFeedback ? h('p', {
       className: 'dim-targetFeedback',
@@ -725,6 +748,8 @@ export function DeliveryTargetSettingsPage({
   channel,
   account,
   rpcCall,
+  deliverySyncRpcCall,
+  onOpenDeliverySettings,
   accessRpcCall,
   onBack,
 }) {
@@ -732,6 +757,7 @@ export function DeliveryTargetSettingsPage({
   const [activeTabId, setActiveTabId] = React.useState(BOT_SETTINGS_TABS[0].id);
   const [phase, setPhase] = React.useState('loading');
   const [targets, setTargets] = React.useState([]);
+  const [syncNotice, setSyncNotice] = React.useState(null);
   const [suggestionPhase, setSuggestionPhase] = React.useState('idle');
   const [suggestions, setSuggestions] = React.useState([]);
   const [suggestionError, setSuggestionError] = React.useState(null);
@@ -808,6 +834,21 @@ export function DeliveryTargetSettingsPage({
       controller.abort();
     };
   }, [loadTargets]);
+
+  // One read per target list, including the refresh after a successful toggle.
+  // A failed settings read must not turn a successful target save into an error.
+  React.useEffect(() => {
+    setSyncNotice(null);
+    if (activeTabId !== 'delivery' || !targets.some(canCheckSync)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void readDeliverySyncSettings(deliverySyncRpcCall, signal).then((settings) => {
+      if (!signal.aborted) setSyncNotice(syncNoticeFor(settings));
+    }, () => {
+      if (!signal.aborted) setSyncNotice('无法读取全局投递设置，请在「通用设置 → 投递」检查同步开关。');
+    });
+    return () => controller.abort();
+  }, [activeTabId, targets, deliverySyncRpcCall]);
 
   if (!definition) {
     return h('section', { className: 'dim-deliveryPage' },
@@ -1091,6 +1132,8 @@ export function DeliveryTargetSettingsPage({
               botId: account.botId,
               connected: account.connected,
               rpcCall: invoke,
+              syncNotice: canCheckSync(target) ? syncNotice : null,
+              onOpenDeliverySettings,
               onChanged: () => loadTargets({ silent: true }),
               onEdit: () => setEditor({ mode: 'edit', target, source: 'edit' }),
             })))))));
