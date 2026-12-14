@@ -153,7 +153,8 @@ export class DeliveryService {
   #adapters = new Map();
   #unavailableSessionSyncChannels;
   #sessionSyncDisabled;
-  #questionRoutes = new Set();
+  #interactionRoutes = new Set();
+  #submittingSecrets = new Set();
   #logger;
   dsBot;
 
@@ -170,7 +171,7 @@ export class DeliveryService {
     this.dsBot = dsBot;
   }
 
-  async listDsBotSessions() {
+  async listDsBotSessions({ strict = false } = {}) {
     const ids = new Set();
     for (const { adapter } of this.#adapters.values()) {
       if (!this.#supportsSessionSync(adapter)) continue;
@@ -178,6 +179,8 @@ export class DeliveryService {
     }
     if (!ids.size) return [];
     const result = await this.dsBot?.status();
+    // Notice sync must distinguish a temporary outage from a confirmed unbind.
+    if (strict && result?.state === 'unavailable') throw deliveryError('ds-bot-unavailable');
     if (result?.state !== 'ready') return [];
     // Only current, bound sessions and public appearance; no private routes,
     // account configuration, conversation contents, or historical parts.
@@ -322,7 +325,7 @@ export class DeliveryService {
     try {
       const updated = await adapter.updateTarget(id, targetKey, replacement);
       // A rename keeps sync, but a destination change removes it.
-      for (const route of this.#questionRoutes) {
+      for (const route of this.#interactionRoutes) {
         if (route.botId === id && route.targetId === targetKey) await route.validate();
       }
       return updated;
@@ -396,10 +399,10 @@ export class DeliveryService {
     return targets;
   }
 
-  /** Retire just the affected IM offer. A later question on the same chat
-   * must survive a delayed unbind event from a previous Session. */
+  /** Retire only questions and secret forms for this binding. A later offer
+   * on the same chat must survive a delayed unbind from another Session. */
   withdrawSessionQuestions({ channel, botId, targetId, conversationKey, sessionId }) {
-    for (const route of this.#questionRoutes) {
+    for (const route of this.#interactionRoutes) {
       if (route.botId === botId && (!channel || route.channel === channel)
         && (!targetId || route.targetId === targetId)
         && (!conversationKey || route.conversationKey === conversationKey)
@@ -434,8 +437,8 @@ export class DeliveryService {
       const { adapter, target, conversationKey } = candidates.values().next().value;
       const watchRoute = (withdraw, validate) => {
         const route = { ...target, conversationKey, sessionId, withdraw, validate };
-        this.#questionRoutes.add(route);
-        return () => this.#questionRoutes.delete(route);
+        this.#interactionRoutes.add(route);
+        return () => this.#interactionRoutes.delete(route);
       };
       let reason = 'unsupported';
       try {
@@ -843,7 +846,77 @@ export class DeliveryService {
     return messageId;
   }
 
-  async deliverCard(botId, targetId, text, options = {}) {
+  // Private to DS Bot sync. The public deliverCard API always wraps literal
+  // text, even when its caller provides JSON that looks like a Feishu form.
+  async deliverSecretCard(target, sessionId, request, card, { signal } = {}) {
+    const { channel, botId, targetId } = target;
+    const { id: requestId, dsBotId, name, purpose } = request;
+    if (channel !== 'feishu' || !dsBotId || !requestId || !sessionId
+      || typeof this.dsBot?.answerSecretRequest !== 'function' || await this.#sessionSyncDisabled?.()) return null;
+    const registration = await this.#cardRegistration(botId, signal);
+    const { adapter } = registration;
+    if (!this.#supportsSessionSync(adapter)) return null;
+    const resolve = () => adapter.secretCardTargetFor?.(botId, targetId, dsBotId);
+    const binding = resolve();
+    if (!binding) return null;
+    const controller = new AbortController();
+    const lifetime = AbortSignal.any([registration.controller.signal, controller.signal, ...(signal ? [signal] : [])]);
+    const withdraw = () => controller.abort();
+    const current = () => {
+      if (lifetime.aborted) return false;
+      const active = resolve();
+      return active?.targetId === binding.targetId
+        && active.conversationKey === binding.conversationKey && active.actor === binding.actor;
+    };
+    const route = {
+      channel, botId, sessionId, requestId, targetId: binding.targetId, conversationKey: binding.conversationKey,
+      withdraw, validate: () => { if (!current()) withdraw(); },
+    };
+    lifetime.throwIfAborted();
+    this.#interactionRoutes.add(route);
+    lifetime.addEventListener('abort', () => this.#interactionRoutes.delete(route), { once: true });
+    // Capture the original request and recipient here. The callback supplies
+    // only the typed value, never a destination or an authoritative request id.
+    const submit = async (value, runtimeSignal, canSubmit) => {
+      const active = runtimeSignal ? AbortSignal.any([lifetime, runtimeSignal]) : lifetime;
+      if (active.aborted || !current()) throw deliveryError('interaction-not-pending');
+      if (this.#submittingSecrets.has(requestId)) throw deliveryError('secret-submit-busy');
+      this.#submittingSecrets.add(requestId);
+      try {
+        const pending = await this.dsBot.secretRequests(sessionId, { signal: active });
+        const matches = pending.filter((item) => item.id === requestId);
+        if (matches.length !== 1 || matches[0].dsBotId !== dsBotId || matches[0].name !== name
+          || matches[0].purpose !== purpose || await this.#sessionSyncDisabled?.()
+          || active.aborted || !current() || !canSubmit()) {
+          throw deliveryError('interaction-not-pending');
+        }
+        const result = await this.dsBot.answerSecretRequest(requestId, value, { signal: active });
+        if (result?.status !== 'saved' && result?.status !== 'allowed') throw deliveryError('ds-bot-unavailable');
+        // Another Feishu account may have received the same request. Retire
+        // every copy before releasing the lock, even if state is still stale.
+        for (const other of this.#interactionRoutes) {
+          if (other.requestId === requestId && other.sessionId === sessionId) other.withdraw();
+        }
+      } finally {
+        this.#submittingSecrets.delete(requestId);
+      }
+    };
+    try {
+      const { targetKey } = await this.describeCardTarget(botId, binding.targetId, { signal: lifetime });
+      return await this.#deliverCard(botId, binding.targetId, card, { targetKey, signal: lifetime }, {
+        actor: binding.actor, requestId, name, signal: lifetime, current, withdraw, submit,
+      });
+    } catch (error) {
+      withdraw();
+      throw error;
+    }
+  }
+
+  deliverCard(botId, targetId, text, options = {}) {
+    return this.#deliverCard(botId, targetId, text, options);
+  }
+
+  async #deliverCard(botId, targetId, text, options, secret) {
     let dispatched = false;
     try {
       if (!options || typeof options !== 'object' || Array.isArray(options) || !Object.hasOwn(options, 'targetKey')
@@ -862,9 +935,12 @@ export class DeliveryService {
       const resultId = await registration.adapter.sendCard(id, text, {
         signal: signal ? AbortSignal.any([signal, lifetime]) : lifetime,
         messageId,
+        secret,
         resolveTarget: (fingerprint) => {
           const current = this.#cardTarget(registration, id, alias, fingerprint, signal);
           if (current.targetKey !== targetKey) throw deliveryError('target-changed');
+          if (secret && (!secret.current() || current.target.kind !== 'user'
+            || current.target.route.openId !== secret.actor)) throw deliveryError('target-changed');
           return current.target;
         },
         onDispatch: () => { dispatched = true; },

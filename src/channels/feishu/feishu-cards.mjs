@@ -1441,3 +1441,51 @@ export function answeredQuestionCard({ interactionId, header, question, detail, 
   elements.push({ tag: 'div', text: markdown(t('回答已提交，对话将继续。')) });
   return cardWith(t('✅ 已回答{progress}', { progress }), elements);
 }
+
+/** Only the request id travels with the button. The password is a form field. */
+export function secretRequestFormCard({ requestId, name, purpose }) {
+  const label = typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : t('密钥');
+  const why = typeof purpose === 'string' && purpose.trim() ? purpose.trim().slice(0, 400) : '';
+  const elements = [
+    { tag: 'div', text: plainText(t('🔑 需要填写密钥「{name}」', { name: label })) },
+  ];
+  if (why) elements.push({ tag: 'div', text: plainText(why) });
+  elements.push({ tag: 'hr' });
+  elements.push({
+    tag: 'form',
+    name: 'secret_form',
+    elements: [
+      {
+        tag: 'input',
+        name: 'secret_value',
+        // Keep the value masked while typing.
+        input_type: 'password',
+        placeholder: { tag: 'plain_text', content: t('粘贴或输入密钥，点「提交」') },
+      },
+      {
+        tag: 'button',
+        name: 'secret_submit',
+        text: { tag: 'plain_text', content: t('提交') },
+        type: 'primary',
+        width: 'fill',
+        form_action_type: 'submit',
+        behaviors: [{ type: 'callback', value: { action: 'secret_submit', requestId } }],
+      },
+    ],
+  });
+  elements.push({ tag: 'hr' });
+  elements.push({ tag: 'div', text: plainText(t('密钥会通过飞书表单提交。也可以在 DSH 上填写，请勿直接回复密钥。')) });
+  return cardWith(t('🔑 填写密钥'), elements);
+}
+
+/** Replacement for `secretRequestFormCard` once the request has settled. */
+export function answeredSecretCard({ name, expired = false }) {
+  const label = typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : t('密钥');
+  const elements = [{
+    tag: 'div',
+    text: plainText(expired
+      ? t('密钥「{name}」的请求已失效。', { name: label })
+      : t('✅ 密钥「{name}」已提交，对话将继续。', { name: label })),
+  }];
+  return cardWith(expired ? t('密钥请求已失效。') : t('✅ 已提交'), elements);
+}

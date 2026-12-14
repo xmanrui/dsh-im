@@ -456,6 +456,24 @@ export function createDeliveryAdapter({
         const target = workspaces.deliveryTargetFor(botId, targetId);
         return target && normalizeDeliveryTarget(channel, targetWithoutSessionSync(target));
       },
+      // A form requires a live DS Bot binding and a single verified saved
+      // destination for the very same private chat. An alias alone is not proof.
+      secretCardTargetFor(botId, bindingTargetId, dsBotId) {
+        if (!dsBotId) return null;
+        const binding = configuredSessionSyncTargets(workspaces, botId).find((entry) => (
+          entry.targetId === bindingTargetId && entry.dsBotId === dsBotId
+        ));
+        if (!binding) return null;
+        const { conversationKey } = binding;
+        const saved = sessionSyncConfigs(workspaces, botId).filter((entry) => (
+          entry.conversationKey === conversationKey
+        ));
+        if (saved.length !== 1) return null;
+        const { targetId } = saved[0];
+        const target = workspaces.deliveryTargetFor(botId, targetId);
+        if (!privateConversationKeyMatchesTarget(channel, conversationKey, target)) return null;
+        return { targetId, conversationKey, actor: target.route.openId };
+      },
       sendCard: (botId, text, options) => coreController.deliverProactiveCard(botId, text, options),
     } : {}),
     ownsBot: (botId) => workspaces.has(botId),

@@ -79,6 +79,73 @@ export function createDsBotClient(ctx) {
     answerQuestion(sessionId, questionId, answer) {
       return call('answer-question', { sessionId, questionId, answer });
     },
+    /**
+     * Pending secret requests of the Bot that owns `sessionId`.
+     *
+     * DS Bot stores them per Bot as a list, and the Host is the only side that
+     * may read them. An entry is offered to a chat only while it is still
+     * `pending`: once the reader typed the value on the computer or phone, the
+     * record settles and the chat has nothing left to show.
+     */
+    async secretRequests(sessionId, options = {}) {
+      const value = await call('state', {}, options);
+      if (value?.readOnly || !Array.isArray(value?.bots)) throw dsBotError();
+      const owners = value.bots.filter((entry) => entry.sessionId === sessionId);
+      if (owners?.length !== 1 || !owners[0].id) return [];
+      const [bot] = owners;
+      const list = value.secretRequests?.[bot.id];
+      if (list == null) return [];
+      if (!Array.isArray(list)) throw dsBotError();
+      return list.filter((request) => (
+        typeof request?.id === 'string'
+        && request.id.trim().length > 0 && request.id.trim() === request.id
+        && request.id.length <= 512
+        && request.status === 'pending'
+        // A request made inside a group room is the group's, not this chat's.
+        && request.roomId === undefined
+      )).map(({ id, name, purpose }) => ({
+        id, dsBotId: bot.id,
+        ...(typeof name === 'string' ? { name } : {}),
+        ...(typeof purpose === 'string' ? { purpose } : {}),
+      }));
+    },
+    /**
+     * Answer one pending secret request with the value the reader typed.
+     *
+     * DS Bot's own `secret-set` accepts a `requestId`, which is the card path:
+     * it settles the request, stores the value under the delivery mode the
+     * request asked for, and tells the Bot the value arrived. The value never
+     * comes back through `state`, so nothing here can read it again.
+     */
+    async answerSecretRequest(requestId, value, options = {}) {
+      if (typeof requestId !== 'string' || !requestId || requestId.length > 512) {
+        throw dsBotError('secret-request-not-pending');
+      }
+      if (typeof value !== 'string' || !value.trim()) {
+        throw dsBotError('secret-value-required');
+      }
+      const result = await call('secret-set', { requestId, value }, options);
+      if (result?.status !== 'saved' && result?.status !== 'allowed') {
+        throw dsBotError('secret-request-not-saved');
+      }
+      return { status: result.status };
+    },
+    /**
+     * The view this Bot currently shows for `sessionId`, if any.
+     *
+     * DS Bot keeps one view per Bot session. It carries the id that makes a
+     * notice idempotent, plus the title and kind that let a chat describe it.
+     */
+    async view(sessionId) {
+      const value = await call('state');
+      if (value?.readOnly || !Array.isArray(value?.bots)) throw dsBotError();
+      const owners = value.bots.filter((entry) => entry.sessionId === sessionId);
+      if (owners.length !== 1 || !owners[0].id) return null;
+      const [bot] = owners;
+      const view = value.views?.[bot.id] ?? value.views?.[sessionId];
+      if (typeof view?.id !== 'string' || view.id.length === 0 || view.id.length > 512) return null;
+      return { id: view.id, ...(typeof view.title === 'string' ? { title: view.title } : {}) };
+    },
     async updateBotModel(id, selection, options = {}) {
       if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id)
         || typeof selection?.provider !== 'string' || !selection.provider

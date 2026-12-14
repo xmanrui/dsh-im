@@ -115,6 +115,7 @@ import {
   modelCard,
   presetCard,
   answeredQuestionCard,
+  answeredSecretCard,
   questionCard,
   sessionListCard,
   splitStepStreamCardBlocks,
@@ -2532,6 +2533,30 @@ export class FeishuHarnessBridge {
     const action = nonEmptyString(actionValue.action)
       ?? nonEmptyString(event?.action?.action);
     if (!action) return Promise.resolve();
+    const messageId = nonEmptyString(event?.context?.open_message_id)
+      ?? nonEmptyString(event?.open_message_id)
+      ?? nonEmptyString(event?.message_id);
+    const route = messageId ? this.#cardKeys.get(messageId) : null;
+    const eventId = nonEmptyString(event?.event_id)
+      ?? nonEmptyString(event?.header?.event_id)
+      ?? nonEmptyString(event?.uuid)
+      ?? nonEmptyString(event?.header?.uuid);
+    // A secret callback can only address the exact private form we sent.
+    // Keep its value out of menu actions, chat history and deduplication keys.
+    if (route?.secret || action === 'secret_submit') {
+      const actor = nonEmptyString(event?.operator?.open_id)
+        ?? nonEmptyString(event?.operator?.operator_id?.open_id);
+      const chatId = nonEmptyString(event?.context?.open_chat_id)
+        ?? nonEmptyString(event?.open_chat_id) ?? nonEmptyString(event?.chat_id);
+      const secret = route?.secret;
+      if (!secret || actionValue.action !== 'secret_submit' || actionValue.requestId !== secret.requestId
+        || actor !== secret.actor || actor !== operatorOpenId || !this.canReceiveSecretCard(actor)
+        || (chatId && route.chatId !== actor && chatId !== route.chatId)) return Promise.resolve();
+      const entry = { ...route, messageId };
+      return this.#queueCardAction(entry, `secret:${messageId}`,
+        () => this.#submitSecret(entry, formValue.secret_value),
+        { lane: 'control', eventId, operatorOpenId });
+    }
     // select_static dropdown: resolve pickers to their target actions
     const option = callbackSingleOption(event?.action?.option)
       ?? (action.endsWith('_pick') ? callbackMultiOptionValues(event?.action?.options)[0] : null);
@@ -2560,10 +2585,6 @@ export class FeishuHarnessBridge {
               : action === 'steer_pick' && typeof option === 'string'
                 ? `steer:${option}`
                 : action;
-    const messageId = nonEmptyString(event?.context?.open_message_id)
-      ?? nonEmptyString(event?.open_message_id)
-      ?? nonEmptyString(event?.message_id);
-    const route = messageId ? this.#cardKeys.get(messageId) : null;
     const modelPage = route?.modelPage ?? 0;
     if (!route) {
       // A route is also the trusted direct/group scope for the unified policy.
@@ -2609,10 +2630,6 @@ export class FeishuHarnessBridge {
     const entry = { ...route, messageId, selections: multiValues, operatorOpenId, newSessionActionId, modelPage };
     const source = nonEmptyString(actionValue.source);
     const formText = nonEmptyString(formValue.steer_text);
-    const eventId = nonEmptyString(event?.event_id)
-      ?? nonEmptyString(event?.header?.event_id)
-      ?? nonEmptyString(event?.uuid)
-      ?? nonEmptyString(event?.header?.uuid);
     const identity = JSON.stringify({
       messageId,
       newSessionActionId,
@@ -2664,6 +2681,45 @@ export class FeishuHarnessBridge {
       eventId,
       operatorOpenId,
     });
+  }
+
+  canReceiveSecretCard(actor) {
+    return this.#interactionCards && !this.#signal?.aborted
+      && (this.#accessPolicy || this.#allowedSenderOpenIds.has('*') || this.#allowedSenderOpenIds.has(actor))
+      && evaluateInboundAccess(this.#accessPolicy, {
+        conversationType: 'direct', senderIds: actor, isCommand: true,
+      }).allowed;
+  }
+
+  rememberSecretCard(messageId, chatId, secret) {
+    this.#rememberCardRoute(messageId, chatId ?? secret.actor, { key: `p2p:${secret.actor}`, secret });
+    // Unbinding or settling on another device permanently invalidates this form.
+    secret.signal.addEventListener('abort', () => {
+      if (this.#cardKeys.get(messageId)?.secret === secret) this.#cardKeys.delete(messageId);
+      this.#signal?.removeEventListener('abort', secret.withdraw);
+    }, { once: true });
+    this.#signal?.addEventListener('abort', secret.withdraw, { once: true });
+  }
+
+  async #submitSecret({ messageId, chatId, secret }, value) {
+    if (this.#cardKeys.get(messageId)?.secret !== secret || !this.canReceiveSecretCard(secret.actor)) return;
+    const reply = (text) => this.#send(chatId, text, { replyTo: messageId });
+    if (typeof value !== 'string' || !value.trim()) return reply(t('请输入密钥后再提交。'));
+    let expired = false;
+    try {
+      await secret.submit(value, this.#signal, () => this.canReceiveSecretCard(secret.actor));
+    } catch (error) {
+      // Do not pass an upstream error (which could contain the input) to
+      // the generic failure handler. Retryable failures keep the form usable.
+      if (this.#signal?.aborted || secret.signal.aborted) return;
+      expired = error?.code === 'interaction-not-pending' || error?.code === 'secret-request-not-pending';
+      if (!expired) return reply(t('密钥提交失败，请在原卡片上重试。'));
+    }
+    secret.withdraw();
+    const card = answeredSecretCard({ name: secret.name, expired });
+    if (!await this.#patchCardMessage(chatId, messageId, card)) {
+      await reply(expired ? t('密钥请求已失效。') : t('✅ 已提交'));
+    }
   }
 
   #pruneCompletedCardActions(now = Date.now()) {
@@ -3374,10 +3430,12 @@ export class FeishuHarnessBridge {
 
   #rememberCardRoute(messageId, chatId, options) {
     if (!options.key || !messageId) return;
+    this.#cardKeys.get(messageId)?.secret?.withdraw();
     this.#cardKeys.delete(messageId);
     this.#cardKeys.set(messageId, {
       key: options.key,
       chatId,
+      secret: options.secret,
       conversationWorkspace: options.conversationWorkspace,
       menuContext: options.menuContext ?? null,
       sessionWorkspace: typeof options.sessionWorkspace === 'string' && options.sessionWorkspace
@@ -3395,7 +3453,10 @@ export class FeishuHarnessBridge {
     });
     if (this.#cardKeys.size > 200) {
       const oldest = this.#cardKeys.keys().next().value;
-      if (oldest !== undefined) this.#cardKeys.delete(oldest);
+      if (oldest !== undefined) {
+        this.#cardKeys.get(oldest)?.secret?.withdraw();
+        this.#cardKeys.delete(oldest);
+      }
     }
   }
 

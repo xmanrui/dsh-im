@@ -693,7 +693,7 @@ export class MultiBotDshFeishuController {
     });
   }
 
-  async deliverProactiveCard(botId, text, { signal, resolveTarget, messageId, onDispatch }) {
+  async deliverProactiveCard(botId, text, { signal, resolveTarget, messageId, onDispatch, secret }) {
     return this.#withBotTransition(botId, async () => {
       this.#assertOpen('capability-unavailable');
       signal.throwIfAborted();
@@ -706,7 +706,7 @@ export class MultiBotDshFeishuController {
         throw Object.assign(new Error('bot-not-connected'), { code: 'bot-not-connected' });
       }
       return runtime.deliverProactiveCard(text, {
-        signal, messageId, onDispatch,
+        secret, signal, messageId, onDispatch,
         account: { appId: config.appId, domain: config.domain, botOpenId: config.botOpenId },
         resolveTarget: () => {
           this.#assertOpen('capability-unavailable');

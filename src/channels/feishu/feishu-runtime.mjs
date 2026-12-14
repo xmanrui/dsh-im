@@ -751,20 +751,26 @@ export class FeishuRuntime {
     }, options);
   }
 
-  async deliverProactiveCard(text, { signal, account, resolveTarget, messageId, onDispatch }) {
+  async deliverProactiveCard(text, { signal, account, resolveTarget, messageId, onDispatch, secret }) {
     if (this.#appId !== account.appId || this.#botOpenId !== account.botOpenId || this.#domain !== account.domain) {
       throw probeError('account-changed', 'account-changed');
     }
     const client = this.#client;
     if (!this.#status.ready || !client) throw probeError('bot-not-connected', 'bot-not-connected');
     const activeSignal = AbortSignal.any([signal, this.#abortController.signal]);
-    const content = JSON.stringify({
+    // Only DS Bot sync supplies a trusted form route. Public card deliveries
+    // always render the caller's text literally, including JSON-shaped text.
+    const content = secret ? text : JSON.stringify({
       config: { update_multi: true },
       elements: [{ tag: 'div', text: { tag: 'plain_text', content: text } }],
     });
     let target;
     const response = await waitForFeishuOperation(() => {
       target = resolveTarget();
+      if (secret && (messageId !== undefined || target.kind !== 'user'
+        || target.route.openId !== secret.actor || !this.#bridge?.canReceiveSecretCard(secret.actor))) {
+        throw probeError('capability-unavailable', 'capability-unavailable');
+      }
       if (messageId !== undefined) {
         onDispatch();
         return client.im.v1.message.patch({ path: { message_id: messageId }, data: { content } });
@@ -784,7 +790,11 @@ export class FeishuRuntime {
     if (target.kind === 'group' && response.data?.chat_id !== target.route.chatId) {
       throw probeError('send-result-unknown', 'send-result-unknown');
     }
-    return response.data?.message_id;
+    const sentId = response.data?.message_id;
+    if (secret && nonEmptyString(sentId) && secret.current()) {
+      this.#bridge?.rememberSecretCard(sentId, nonEmptyString(response.data?.chat_id), secret);
+    }
+    return sentId;
   }
 
   // Old state files carry only the native thread_id. Read at most the first
