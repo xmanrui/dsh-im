@@ -6,10 +6,19 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Added / 新增
+
+- Slack 的机器人/应用消息白名单新增「免 @ 白名单」：命中频道与发送者白名单的机器人消息，只有发送者同时列入免 @ 白名单时才不需要 @ 本机器人即可触发；该列表必须是机器人/应用白名单的子集，留空保持原有必须 @ 的行为。
+  Slack's bot/app message whitelist gains an explicit no-mention list: an admitted bot message triggers without a mention only when its sender is also listed there. The list must be a subset of the bot/app whitelist, and an empty list keeps the original mention requirement.
+
+## [5.14.1] - 2026-12-15
+
 ### Fixed / 修复
 
 - Discord 在提问或审批结束后会在交互消息下方显示后续进度和完整回答。长回答的首段和续段按顺序显示，普通对话仍在原消息中更新。（#682、#638）
   Discord now shows progress and the complete reply below the last question or approval. Long replies appear in order from the first chunk onward. Other conversations still update the original message in place.
+- Discord 分段发送长回答时，若后续消息发送失败，已送达的内容不会重复发送。
+  If a later part of a Discord reply fails to send, the bot no longer repeats the parts already delivered.
 
 ## [5.14.0] - 2026-12-13
 
@@ -2394,7 +2403,8 @@ Thanks to [@Dong09](https://github.com/Dong09) for the Matrix conversation-conte
 - 改进 npm 发布包结构，保留 CLI 入口并避免安装脚本拦截。
   Improved npm package contents to preserve the CLI entry point and avoid install-script blocking.
 
-[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.14.0...HEAD
+[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.14.1...HEAD
+[5.14.1]: https://github.com/xmanrui/dsh-im/compare/v5.14.0...v5.14.1
 [5.14.0]: https://github.com/xmanrui/dsh-im/compare/v5.13.1...v5.14.0
 [5.13.1]: https://github.com/xmanrui/dsh-im/compare/v5.13.0...v5.13.1
 [5.13.0]: https://github.com/xmanrui/dsh-im/compare/v5.12.0...v5.13.0

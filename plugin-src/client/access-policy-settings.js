@@ -177,9 +177,11 @@ function parseWhitelistText(value) {
 function SlackBotMessageAccessEditor({
   channelsText,
   sendersText,
+  unmentionedText,
   disabled = false,
   onChannelsChange,
   onSendersChange,
+  onUnmentionedChange,
 }) {
   return h('div', { className: 'dim-accessUsers dim-accessBotMessages' },
     h('div', { className: 'dim-accessUsersHeading' },
@@ -187,6 +189,8 @@ function SlackBotMessageAccessEditor({
         h('strong', null, '机器人消息白名单'))),
     h('p', { className: 'dim-accessBotHint' },
       '仅当消息所在频道与发送者同时命中时才接收机器人/应用消息；两项留空则保持默认全部过滤。'),
+    h('p', { className: 'dim-accessBotHint' },
+      '免 @ 白名单只对上面命中的发送者生效；留空则仍要求 @ 本机器人。'),
     h('div', { className: 'dim-accessBotGrid' },
       h('label', { className: 'dim-accessField' },
         h('span', null, 'Channel 白名单'),
@@ -213,6 +217,19 @@ function SlackBotMessageAccessEditor({
           autoCorrect: 'off',
           spellCheck: false,
           onChange: (event) => onSendersChange(event.target.value),
+        })),
+      h('label', { className: 'dim-accessField' },
+        h('span', null, '免 @ 白名单'),
+        h('textarea', {
+          rows: 3,
+          value: unmentionedText,
+          disabled,
+          placeholder: 'U0123456789（每行一个，必须是机器人/应用白名单里的 ID）',
+          'aria-label': '群聊 机器人消息免 @ 白名单',
+          autoCapitalize: 'none',
+          autoCorrect: 'off',
+          spellCheck: false,
+          onChange: (event) => onUnmentionedChange(event.target.value),
         }))));
 }
 
@@ -570,6 +587,9 @@ export function AccessPolicySettingsPage({
   const [sendersText, setSendersText] = React.useState(
     () => whitelistText(initialBotMessageAccess.senders),
   );
+  const [unmentionedText, setUnmentionedText] = React.useState(
+    () => whitelistText(initialBotMessageAccess.unmentionedSenders),
+  );
   const [saving, setSaving] = React.useState(false);
   const [feedback, setFeedback] = React.useState(null);
 
@@ -583,6 +603,7 @@ export function AccessPolicySettingsPage({
     const next = safeNormalizeSlackBotMessageAccess(account?.botMessageAccess);
     setChannelsText(whitelistText(next.channels));
     setSendersText(whitelistText(next.senders));
+    setUnmentionedText(whitelistText(next.unmentionedSenders));
   }, [account?.botId, initialBotMessageAccessKey, channel]);
 
   React.useEffect(() => {
@@ -600,6 +621,14 @@ export function AccessPolicySettingsPage({
     setSaving(true);
     try {
       const policy = validateAccessPolicy(draft);
+      // Both settings must pass local validation before the first write.
+      const access = channel === 'slack'
+        ? normalizeSlackBotMessageAccess({
+            channels: parseWhitelistText(channelsText),
+            senders: parseWhitelistText(sendersText),
+            unmentionedSenders: parseWhitelistText(unmentionedText),
+          })
+        : null;
       if (typeof rpcCall !== 'function') throw new Error('访问设置暂不可用。');
       const value = unwrapRpcResult(await rpcCall(ACCESS_POLICY_ENDPOINT, {
         botId: account.botId,
@@ -609,11 +638,7 @@ export function AccessPolicySettingsPage({
       if (!saved) throw new Error('服务没有返回已保存的访问策略，请刷新后重试。');
       setDraft(clonePolicy(saved));
       onSaved?.(saved);
-      if (channel === 'slack') {
-        const access = normalizeSlackBotMessageAccess({
-          channels: parseWhitelistText(channelsText),
-          senders: parseWhitelistText(sendersText),
-        });
+      if (access) {
         const accessValue = unwrapRpcResult(await rpcCall(SLACK_BOT_MESSAGE_ACCESS_ENDPOINT, {
           botId: account.botId,
           access,
@@ -621,6 +646,7 @@ export function AccessPolicySettingsPage({
         const savedAccess = botMessageAccessFromSnapshot(accessValue, account.botId) ?? access;
         setChannelsText(whitelistText(savedAccess.channels));
         setSendersText(whitelistText(savedAccess.senders));
+        setUnmentionedText(whitelistText(savedAccess.unmentionedSenders));
         onBotMessageAccessSaved?.(savedAccess);
       }
       setFeedback({ tone: 'success', message: '访问设置已保存。' });
@@ -669,9 +695,11 @@ export function AccessPolicySettingsPage({
       ? h(SlackBotMessageAccessEditor, {
           channelsText,
           sendersText,
+          unmentionedText,
           disabled: saving,
           onChannelsChange: (value) => { setChannelsText(value); setFeedback(null); },
           onSendersChange: (value) => { setSendersText(value); setFeedback(null); },
+          onUnmentionedChange: (value) => { setUnmentionedText(value); setFeedback(null); },
         })
       : null,
     onChange: (group) => { setDraft((current) => ({ ...current, group })); setFeedback(null); },

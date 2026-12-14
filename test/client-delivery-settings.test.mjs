@@ -748,7 +748,11 @@ test('Slack access settings save channel and sender whitelists with the access p
     ...connectedAccount,
     botId: 'slack_1234567890abcdef12345678',
     botName: 'Slack 通知机器人',
-    botMessageAccess: { channels: ['C0123456789'], senders: ['B0123456789'] },
+    botMessageAccess: {
+      channels: ['C0123456789'],
+      senders: ['B0123456789'],
+      unmentionedSenders: ['B0123456789'],
+    },
   };
   const renderer = await mount(t, {
     channel: 'slack',
@@ -789,6 +793,12 @@ test('Slack access settings save channel and sender whitelists with the access p
     }).props.value,
     'B0123456789',
   );
+  assert.equal(
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人消息免 @ 白名单',
+    }).props.value,
+    'B0123456789',
+  );
 
   await act(async () => {
     renderer.root.findByProps({
@@ -797,6 +807,9 @@ test('Slack access settings save channel and sender whitelists with the access p
     renderer.root.findByProps({
       'aria-label': '群聊 机器人/应用白名单',
     }).props.onChange({ target: { value: 'B0123456789\nA9999999999' } });
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人消息免 @ 白名单',
+    }).props.onChange({ target: { value: 'B0123456789\nB0123456789' } });
     await flush();
   });
   await act(async () => {
@@ -816,11 +829,49 @@ test('Slack access settings save channel and sender whitelists with the access p
     access: {
       channels: ['C0123456789', 'C9999999999', 'C12345678'],
       senders: ['B0123456789', 'A9999999999'],
+      unmentionedSenders: ['B0123456789'],
     },
   });
   const feedback = renderer.root.findByProps({ className: 'dim-accessFeedback' });
   assert.equal(feedback.props['data-tone'], 'success');
   assert.match(textOf(feedback), /访问设置已保存/);
+});
+
+test('Slack validates the no-mention list before saving any access changes', async (t) => {
+  const writes = [];
+  const account = {
+    ...connectedAccount,
+    botId: 'slack_1234567890abcdef12345678',
+    botMessageAccess: { channels: ['C0123456789'], senders: ['B0123456789'] },
+  };
+  const renderer = await mount(t, {
+    channel: 'slack',
+    account,
+    rpcCall: async () => ({ ok: true, value: { targets: [] } }),
+    accessRpcCall: async (endpoint) => {
+      if (endpoint !== SLACK_ENDPOINTS.status) writes.push(endpoint);
+      return { ok: true, value: { bots: [account] } };
+    },
+    onBack() {},
+  });
+  await act(async () => {
+    button(renderer.root, '访问设置').props.onClick();
+    await flush();
+  });
+  const field = (label) => renderer.root.findByProps({ 'aria-label': label });
+  await act(async () => {
+    field('群聊 默认命令权限').props.onChange({ target: { value: 'allow' } });
+    field('群聊 机器人消息免 @ 白名单').props.onChange({ target: { value: 'B9999999999' } });
+  });
+  await act(async () => {
+    renderer.root.findByProps({ className: 'dim-accessPage' }).props.onSubmit({ preventDefault() {} });
+    await flush();
+  });
+  assert.deepEqual(writes, []);
+  const feedback = renderer.root.findByProps({ className: 'dim-accessFeedback' });
+  assert.equal(feedback.props['data-tone'], 'error');
+  assert.match(textOf(feedback), /免 @ 白名单必须包含在机器人白名单内/);
+  assert.equal(field('群聊 默认命令权限').props.value, 'allow');
 });
 
 test('access settings keep a failed atomic save visible as an error', async (t) => {
