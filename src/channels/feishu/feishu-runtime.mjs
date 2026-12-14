@@ -30,6 +30,31 @@ function nonEmptyString(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+/**
+ * Whether `text` is already a Feishu interactive-card body.
+ *
+ * A card payload is a JSON object carrying `elements` (schema 2.0 may nest them
+ * under `body`, or use `schema`/`header` instead). Plain prose — including prose
+ * that happens to start with a brace — must never be sent as a card body, so the
+ * check parses the value and looks for a card shape rather than trusting the
+ * caller's flag alone.
+ */
+function isCardPayload(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('{')) return false;
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  return Array.isArray(parsed.elements)
+    || Array.isArray(parsed.body?.elements)
+    || (typeof parsed.schema === 'string' && parsed.schema.length > 0);
+}
+
 function strictCardOperatorOpenId(event) {
   return nonEmptyString(event?.operator?.open_id)
     ?? nonEmptyString(event?.operator?.operator_id?.open_id);
@@ -763,10 +788,11 @@ export class FeishuRuntime {
     const client = this.#client;
     if (!this.#status.ready || !client) throw probeError('bot-not-connected', 'bot-not-connected');
     const activeSignal = AbortSignal.any([signal, this.#abortController.signal]);
-    // `card: true` sends the payload as an interactive card, so a caller that
-    // built one keeps its form, inputs and buttons. The default stays the
-    // one-div notice every existing caller relies on.
-    const content = card
+    // `card: true` means the caller built an interactive card and its forms,
+    // inputs and buttons must survive. Callers that pass plain text with the
+    // same flag keep the one-div wrapper every existing delivery relies on, so
+    // marking a payload as a card never sends raw text as a card body.
+    const content = card && isCardPayload(text)
       ? text
       : JSON.stringify({
         config: { update_multi: true },

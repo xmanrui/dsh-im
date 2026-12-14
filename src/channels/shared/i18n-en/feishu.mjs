@@ -422,4 +422,20 @@ export default {
   // feishu/bridge.mjs — thinking status heartbeat
   '⏳ 正在思考中…（已运行 {elapsed}）': '⏳ Thinking… (elapsed {elapsed})',
   '⏳ 正在思考中…': '⏳ Thinking…',
+  // feishu/bridge.mjs + feishu-cards.mjs — a secret typed into a card
+  '请输入密钥后再提交。': 'Enter the secret before submitting.',
+  '这个聊天没有权限提交密钥，请在电脑或手机上填写。':
+    'This chat cannot submit a secret. Fill it in on the computer or phone.',
+  '密钥': 'Secret',
+  '🔑 填写密钥': '🔑 Enter the secret',
+  '🔑 需要填写密钥「{name}」': '🔑 The Bot needs the secret「{name}」',
+  '粘贴或输入密钥，点「提交」': 'Paste or type the secret, then choose Submit',
+  '提交后本卡片会被替换，密钥不会留在聊天里。':
+    'This card is replaced after submitting, so the secret does not stay in the chat.',
+  '✅ 已提交': '✅ Submitted',
+  '❌ 提交失败': '❌ Submission failed',
+  '✅ 密钥「{name}」已提交，对话将继续。':
+    '✅ The secret「{name}」 was submitted. The conversation will continue.',
+  '❌ 密钥「{name}」提交失败，请重新发起请求。':
+    '❌ The secret「{name}」 could not be submitted. Ask the Bot for it again.',
 };
