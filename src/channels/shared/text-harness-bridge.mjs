@@ -1137,6 +1137,7 @@ export class TextHarnessBridge {
     const text = controlTextOf(message);
     const batchSubmission = message.batchSubmission;
     let stream = null;
+    let streamFinished = false;
     let semanticStream = false;
     // Thinking streams accept the same delivery-block contract as semantic
     // streams: finish() must receive { text, format } so a markdown answer
@@ -1275,7 +1276,6 @@ export class TextHarnessBridge {
       await this.#bot.sendTyping?.(target).catch((error) => {
         this.#logger.warn?.(`[dsh-im:${this.#descriptor.key}] typing indicator failed:`, error);
       });
-      let streamFinished = false;
       if (this.#thinkingTraces && typeof this.#bot.openThinkingStream === 'function') {
         try {
           stream = await this.#bot.openThinkingStream(this.#turnDeliveryTarget(target, conversationKey));
@@ -1413,6 +1413,7 @@ export class TextHarnessBridge {
       // Marking the entry submitted first means a crash after this point reports
       // the message instead of replaying a turn the Harness may already own.
       await this.#markPendingSubmitted(conversationKey, messageId);
+      let presentingInteraction = null;
       const { sessionId, answer, artifacts = [] } = await askInWorkspaceSession({
         onNotice: (notice) => this.#bot.sendText(target, notice),
         deferredDelivery: () => ({ coordinator: this.#deferred, target: this.#descriptor.key === 'whatsapp' ? { jid: target.jid, selfChat: target.selfChat } : target }),
@@ -1438,6 +1439,11 @@ export class TextHarnessBridge {
           progressMode: thinkingMode ? 'all' : undefined,
           reasoning: thinkingMode,
           onUpdate: stream ? async (update) => {
+            // A multi-question interaction can present more prompts after the
+            // first one. Don't start a new Discord preview between them.
+            if (stream.beforeInteraction && (presentingInteraction
+              || this.#pendingInteractions.has(conversationKey)
+              || this.#approvals.hasPending(conversationKey))) return;
             if (thinkingMode) {
               // Only the 💭 and 🔧 lines are surfaced; status/text updates
               // and the assistant-message canonical text are not.
@@ -1467,17 +1473,30 @@ export class TextHarnessBridge {
               stopKeepalive();
               await stream.stopPreview();
             }
-            return this.#handleInteraction(interaction, {
+            const present = () => this.#handleInteraction(interaction, {
               key: conversationKey,
               actor: senderId,
               target,
               requiresMention: message.kind === 'group' && message.requiresMention !== false,
             });
+            if (typeof stream?.beforeInteraction !== 'function') return present();
+            presentingInteraction = stream.beforeInteraction(target).then(present);
+            try {
+              return await presentingInteraction;
+            } finally {
+              presentingInteraction = null;
+            }
           },
           onInteractionResolved: (resolution) => this.#handleInteractionResolved(resolution),
           files: message.files,
           images: message.images,
         },
+      }).finally(async () => {
+        // A Web decision or /stop can finish the turn while the channel
+        // is still posting. Keep the terminal message below that prompt.
+        if (presentingInteraction && !this.#signal?.aborted) {
+          await presentingInteraction.catch(() => undefined);
+        }
       });
       stopKeepalive();
       if (batchSubmission) {
@@ -1637,7 +1656,7 @@ export class TextHarnessBridge {
         const method = typeof stream?.fail === 'function'
           ? 'fail'
           : (typeof stream?.finish === 'function' ? 'finish' : null);
-        if (!method) return false;
+        if (!method || (method === 'finish' && streamFinished)) return false;
         try {
           const result = await stream[method](text);
           return method === 'fail'

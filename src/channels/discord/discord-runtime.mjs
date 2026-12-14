@@ -532,7 +532,8 @@ export class DiscordBotClient {
   async openStream(target) {
     const notice = !this.#deliveredNotices.has(target) && target?.notice
       ? String(target.notice) : null;
-    const decorate = (content) => notice ? `${notice}\n\n${content}` : content;
+    let rotated = false;
+    const decorate = (content) => notice && !rotated ? `${notice}\n\n${content}` : content;
     const stream = createEditableMessageStream({
       // Discord markdown needs structure-aware cuts: chunkMarkdownText closes a
       // fenced code block on every chunk, so a rendered table cannot leak an
@@ -568,8 +569,28 @@ export class DiscordBotClient {
     return {
       get messageId() { return stream.messageId; },
       get providerMessageIds() { return stream.providerMessageIds; },
+      beforeInteraction: async (interactionTarget) => {
+        // The bridge stamps a copy of the target for the stream, but posts
+        // questions on the original route. Its notice is already visible.
+        if (notice && interactionTarget) this.#deliveredNotices.add(interactionTarget);
+        await stream.rotate(t('⤵️ 最终结果见下方'));
+        rotated = true;
+      },
       update: (text) => stream.update(renderPipeTablesAsCode(text)),
-      finish: (text) => stream.finish(renderPipeTablesAsCode(text)),
+      finish: async (text) => {
+        try {
+          await stream.finish(renderPipeTablesAsCode(text));
+        } catch (error) {
+          // After rotation the first chunk can itself be a POST. Replaying
+          // the whole answer on a lost ACK or failed tail duplicates it.
+          // An explicitly deleted preview (Unknown Message) can be replaced.
+          if (!rotated || Number(error?.providerCode) === 10008 || this.#signal?.aborted) throw error;
+          return {
+            deliveryOutcome: error?.status >= 400 && error.status < 500 ? 'failed' : 'unknown',
+            reason: typeof error?.code === 'string' && error.code.trim() ? error.code : 'discord-send-failed',
+          };
+        }
+      },
       cancel: () => stream.cancel(),
     };
   }
