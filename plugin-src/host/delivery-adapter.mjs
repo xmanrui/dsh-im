@@ -456,6 +456,29 @@ export function createDeliveryAdapter({
         const target = workspaces.deliveryTargetFor(botId, targetId);
         return target && normalizeDeliveryTarget(channel, targetWithoutSessionSync(target));
       },
+      /**
+       * Card route for a DS Bot binding.
+       *
+       * A binding's target id is an opaque `__dsbot_<hash>`, so it has no saved
+       * route of its own. The same conversation is usually saved as an ordinary
+       * delivery target too; when exactly one saved target syncs that
+       * conversation, its route is the card route for the binding.
+       */
+      cardTargetForConversation(botId, bindingTargetId) {
+        if (typeof bindingTargetId !== 'string' || !bindingTargetId.startsWith('__dsbot_')) return null;
+        for (const binding of workspaces.listDsBotBindings?.(botId) ?? []) {
+          const alias = `__dsbot_${createHash('sha256').update(binding.conversationKey).digest('hex').slice(0, 32)}`;
+          if (alias !== bindingTargetId) continue;
+          const saved = (workspaces.listSessionSyncTargets?.() ?? []).filter((entry) => (
+            entry.botId === botId && entry.conversationKey === binding.conversationKey
+          ));
+          // Only an unambiguous saved target may supply the card route.
+          if (saved.length !== 1) return null;
+          const target = workspaces.deliveryTargetFor(botId, saved[0].targetId);
+          return target ? saved[0].targetId : null;
+        }
+        return null;
+      },
       sendCard: (botId, text, options) => coreController.deliverProactiveCard(botId, text, options),
     } : {}),
     ownsBot: (botId) => workspaces.has(botId),

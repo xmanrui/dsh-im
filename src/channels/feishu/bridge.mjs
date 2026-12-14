@@ -2711,7 +2711,9 @@ export class FeishuHarnessBridge {
       await this.#answerSecret(requestId, value);
       ok = true;
     } catch (error) {
-      this.#logger.warn?.('[dsh-feishu] secret submit failed:', error?.code ?? error?.name);
+      // Log the code DS Bot gave, so a request that was already answered is not
+      // reported as an outage of the whole channel.
+      this.#logger.warn?.('[dsh-feishu] secret submit failed:', error?.dsBotCode ?? error?.code ?? error?.name);
     }
     if (ok) this.#secretRequestNames.delete(requestId);
     if (!entry.messageId) return;
@@ -6896,6 +6898,37 @@ export class FeishuHarnessBridge {
         : {}),
     };
 
+  }
+
+  /**
+   * Remember a card this bridge delivered on a caller's behalf.
+   *
+   * `#cardKeys` is the only trusted scope a card callback can resolve, and it
+   * is normally filled by `#sendCard`. A card created straight through the
+   * Feishu API — a proactive secret or view card from a delivery worker — never
+   * passes through here, so its callback would fail closed and a submitted form
+   * would look like nothing happened. The caller supplies the route once the
+   * send returned a message id.
+   */
+  rememberProactiveCardRoute(messageId, chatId, { key, receiveIdType } = {}) {
+    const id = nonEmptyString(messageId);
+    const chat = nonEmptyString(chatId);
+    if (!id || !chat) return false;
+    const routeKey = nonEmptyString(key) ?? (receiveIdType === 'open_id' ? `p2p:${chat}` : null);
+    this.#rememberCardRoute(id, chat, {
+      key: routeKey,
+      conversationWorkspace: routeKey ? this.#conversationWorkspace(routeKey) : undefined,
+    });
+    return this.#cardKeys.has(id);
+  }
+
+  /**
+   * Forget a card route once its request settled, so a stale form cannot be
+   * submitted a second time against the same request id.
+   */
+  forgetProactiveCardRoute(messageId) {
+    const id = nonEmptyString(messageId);
+    return id ? this.#cardKeys.delete(id) : false;
   }
 
   async presentSessionSyncApproval(interaction, context, options = {}) {

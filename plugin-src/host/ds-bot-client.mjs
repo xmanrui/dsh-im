@@ -35,7 +35,12 @@ export function createDsBotClient(ctx) {
     if (!response.ok) throw dsBotError();
     const result = await response.json();
     if (result?.ok !== true) {
-      throw dsBotError(result?.error?.code === 'bot/stale' ? 'interaction-not-pending' : 'ds-bot-unavailable');
+      // Keep DS Bot's own code so a rejected card submit says why (a request
+      // that was already answered reads differently from a lost connection).
+      const code = result?.error?.code === 'bot/stale' ? 'interaction-not-pending' : 'ds-bot-unavailable';
+      throw Object.assign(dsBotError(code), {
+        dsBotCode: typeof result?.error?.code === 'string' ? result.error.code : undefined,
+      });
     }
     return result.value;
   }

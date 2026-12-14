@@ -69,6 +69,7 @@ function noticeService({ secrets = [], view = null, cards = false } = {}) {
     },
   };
   if (cards) {
+    service.listCardTargets = async () => [{ botId: 'bot_one', targetId: 'tgt_one' }];
     service.describeCardTarget = async () => ({ targetKey: 'a'.repeat(64) });
     service.deliverCard = async (botId, targetId, cardJson) => {
       sent.push({ botId, targetId, card: cardJson });
@@ -284,4 +285,27 @@ test('the secret value is handed to the Bot once and never kept by the chat', as
   // one request id and one value, and return the saved status.
   const result = await service.dsBot.answerSecretRequest('s1', 'the-real-value');
   assert.deepEqual(result, { status: 'saved' });
+});
+
+
+test('a synced chat that has no card route still gets the text notice', async () => {
+  // A DS Bot binding is a synced chat without a saved delivery target, so the
+  // channel cannot fingerprint it for a card.
+  const service = noticeService({
+    secrets: [{ id: 's1', status: 'pending', name: 'TOKEN' }],
+    cards: true,
+  });
+  service.listCardTargets = async () => [];
+  const { ctx, emit } = watchContext();
+  const sync = installDsBotNoticeSync(ctx, service, {
+    channelCards: { feishu: ({ requestId }) => JSON.stringify({ requestId }) },
+  });
+
+  emit({ type: 'turn/end' });
+  await sync.ready;
+  await sync.refresh();
+
+  assert.equal(service.sent.length, 1);
+  assert.ok(service.sent[0].text, 'text is used when the chat has no card route');
+  assert.equal(service.sent[0].card, undefined);
 });

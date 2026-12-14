@@ -127,6 +127,8 @@ export class FeishuRuntime {
   #stepCardPanels;
   #voice = null;
   #sessionSyncTargetsFor;
+  // Host-provided: hand one typed secret to the Bot that asked for it.
+  #answerSecret = null;
   #ownerOpenIds;
   #harness;
   #state;
@@ -185,6 +187,7 @@ export class FeishuRuntime {
     stepCardPanels,
     voice = null,
     sessionSyncTargetsFor = null,
+    answerSecret = null,
     ownerOpenId,
     ownerOpenIds,
     harness,
@@ -238,6 +241,7 @@ export class FeishuRuntime {
     this.#sessionSyncTargetsFor = typeof sessionSyncTargetsFor === 'function'
       ? sessionSyncTargetsFor
       : null;
+    this.#answerSecret = typeof answerSecret === 'function' ? answerSecret : null;
     this.#ownerOpenIds = normalizedOwners;
     this.#harness = harness;
     this.#state = state;
@@ -411,6 +415,7 @@ export class FeishuRuntime {
         stepCardPanels: this.#stepCardPanels,
         voice: this.#voice,
         sessionSyncTargetsFor: this.#sessionSyncTargetsFor,
+        answerSecret: this.#answerSecret,
         repair: this.#repair,
         requestTimeoutMs: this.#requestTimeoutMs,
         replyTimeoutMs: this.#replyTimeoutMs,
@@ -751,17 +756,22 @@ export class FeishuRuntime {
     }, options);
   }
 
-  async deliverProactiveCard(text, { signal, account, resolveTarget, messageId, onDispatch }) {
+  async deliverProactiveCard(text, { signal, account, resolveTarget, messageId, onDispatch, card = false }) {
     if (this.#appId !== account.appId || this.#botOpenId !== account.botOpenId || this.#domain !== account.domain) {
       throw probeError('account-changed', 'account-changed');
     }
     const client = this.#client;
     if (!this.#status.ready || !client) throw probeError('bot-not-connected', 'bot-not-connected');
     const activeSignal = AbortSignal.any([signal, this.#abortController.signal]);
-    const content = JSON.stringify({
-      config: { update_multi: true },
-      elements: [{ tag: 'div', text: { tag: 'plain_text', content: text } }],
-    });
+    // `card: true` sends the payload as an interactive card, so a caller that
+    // built one keeps its form, inputs and buttons. The default stays the
+    // one-div notice every existing caller relies on.
+    const content = card
+      ? text
+      : JSON.stringify({
+        config: { update_multi: true },
+        elements: [{ tag: 'div', text: { tag: 'plain_text', content: text } }],
+      });
     let target;
     const response = await waitForFeishuOperation(() => {
       target = resolveTarget();
@@ -784,7 +794,20 @@ export class FeishuRuntime {
     if (target.kind === 'group' && response.data?.chat_id !== target.route.chatId) {
       throw probeError('send-result-unknown', 'send-result-unknown');
     }
-    return response.data?.message_id;
+    const sentId = nonEmptyString(response.data?.message_id);
+    // A card delivered outside #sendCard still has to be callable: without a
+    // remembered route the bridge cannot resolve the callback, so submitting a
+    // form on it would silently do nothing.
+    if (card && sentId) {
+      try {
+        this.#bridge?.rememberProactiveCardRoute?.(sentId, nonEmptyString(response.data?.chat_id) ?? target.route.chatId, {
+          receiveIdType: target.kind === 'group' ? 'chat_id' : 'open_id',
+        });
+      } catch (error) {
+        this.#logger?.warn?.('[dsh-feishu] proactive card route was not remembered:', error?.code ?? error?.message ?? error);
+      }
+    }
+    return sentId;
   }
 
   // Old state files carry only the native thread_id. Read at most the first

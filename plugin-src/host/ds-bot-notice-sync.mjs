@@ -60,7 +60,8 @@ export function installDsBotNoticeSync(ctx, deliveryService, {
     if (typeof build !== 'function') return null;
     try {
       return build({ requestId: request.id, name: request.name, purpose: request.purpose });
-    } catch {
+    } catch (error) {
+      logger.warn?.('[dsh-im] DS Bot card build failed, falling back to text:', error?.code ?? error?.name);
       return null;
     }
   };
@@ -77,17 +78,29 @@ export function installDsBotNoticeSync(ctx, deliveryService, {
   const send = async (sessionId, text, card) => {
     const targets = await deliveryService.listSessionSyncTargets?.(sessionId) ?? [];
     if (targets.length === 0) return false;
+    // A synced chat may be a saved delivery target or a DS Bot binding; only a
+    // saved target has a card fingerprint, so ask the channel which of these
+    // targets it can address with a card before trying.
+    let cardTargets = [];
+    try {
+      cardTargets = await deliveryService.listCardTargets?.(sessionId) ?? [];
+    } catch { cardTargets = []; }
     let sent = false;
     for (const target of targets) {
-      // A card needs its target fingerprint before the delivery service accepts
-      // it; a channel that cannot describe one simply gets the text.
-      const cardJson = card ? card(target) : null;
+      // A card needs a saved route to fingerprint. A conversation bound as a DS
+      // Bot binding resolves to the saved target that syncs the same chat, so
+      // the card is addressed there while text keeps the binding id.
+      const cardEntry = cardTargets.find((entry) => (
+        entry.botId === target.botId && entry.targetId === target.targetId
+      ));
+      const cardJson = card && cardEntry ? card(target) : null;
       if (cardJson) {
+        const routeId = cardEntry.cardTargetId ?? target.targetId;
         try {
-          const described = await deliveryService.describeCardTarget?.(target.botId, target.targetId, {});
+          const described = await deliveryService.describeCardTarget?.(target.botId, routeId, {});
           if (described?.targetKey) {
             await deliveryService.deliverCard(
-              target.botId, target.targetId, cardJson, { targetKey: described.targetKey },
+              target.botId, routeId, cardJson, { targetKey: described.targetKey },
             );
             sent = true;
             continue;

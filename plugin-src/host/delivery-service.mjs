@@ -259,6 +259,41 @@ export class DeliveryService {
     }
   }
 
+  /**
+   * Which of this Session's synced chats can also receive a card.
+   *
+   * A synced chat is either a saved delivery target or a DS Bot binding. Only a
+   * saved target has a route the card fingerprint can be computed from, and a
+   * binding points at the same conversation under an opaque `__dsbot_` id. When
+   * a binding's conversation is also saved as an ordinary target, the saved
+   * target carries the card route, so it is offered here under the binding's id
+   * and the caller can address the binding while still sending a card.
+   */
+  async listCardTargets(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) {
+      throw deliveryError('bad-request', 'Invalid Session id');
+    }
+    const targets = await this.listSessionSyncTargets(sessionId);
+    const cardable = [];
+    for (const target of targets) {
+      const registration = this.#adapters.get(target.channel);
+      const adapter = registration?.adapter;
+      if (typeof adapter?.cardTargetFor !== 'function') continue;
+      try {
+        const resolved = adapter.cardTargetFor(target.botId, target.targetId);
+        if (resolved) {
+          cardable.push({ botId: target.botId, targetId: target.targetId });
+          continue;
+        }
+      } catch { /* fall through to the binding alias lookup */ }
+      // A DS Bot binding has no saved target of its own. Find the saved target
+      // that syncs the same conversation and reuse its card route.
+      const alias = adapter.cardTargetForConversation?.(target.botId, target.targetId);
+      if (alias) cardable.push({ botId: target.botId, targetId: target.targetId, cardTargetId: alias });
+    }
+    return cardable;
+  }
+
   async listBots() {
     const bots = [];
     for (const { adapter } of this.#adapters.values()) {
@@ -862,6 +897,8 @@ export class DeliveryService {
       const resultId = await registration.adapter.sendCard(id, text, {
         signal: signal ? AbortSignal.any([signal, lifetime]) : lifetime,
         messageId,
+        // The payload is an interactive card, not text to wrap in one div.
+        card: true,
         resolveTarget: (fingerprint) => {
           const current = this.#cardTarget(registration, id, alias, fingerprint, signal);
           if (current.targetKey !== targetKey) throw deliveryError('target-changed');
