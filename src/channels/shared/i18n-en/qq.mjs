@@ -112,4 +112,11 @@ export default {
   '进度通知：{state}': 'Progress notifications: {state}',
   '开启': 'on',
   '关闭': 'off',
+  // Approval card: the buttons carry the decision, so the body has no prompt.
+  '🔐 需要你的审批': '🔐 Approval required',
+  '调用工具：{tool}': 'Tool: {tool}',
+  '调用参数：{args}': 'Arguments: {args}',
+  '调用原因：{reason}': 'Reason: {reason}',
+  '✅ 同意': '✅ Approve',
+  '请直接回复「同意」或「拒绝」。': 'Reply \"同意\" (approve) or \"拒绝\" (reject) directly.',
 };
