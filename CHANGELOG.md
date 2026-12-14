@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- Discord 在提问或审批结束后会在交互消息下方显示后续进度和完整回答。长回答的首段和续段按顺序显示，普通对话仍在原消息中更新。（#682、#638）
+  Discord now shows progress and the complete reply below the last question or approval. Long replies appear in order from the first chunk onward. Other conversations still update the original message in place.
+
 ## [5.14.0] - 2026-12-13
 
 ### Added / 新增
