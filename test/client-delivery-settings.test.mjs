@@ -748,7 +748,11 @@ test('Slack access settings save channel and sender whitelists with the access p
     ...connectedAccount,
     botId: 'slack_1234567890abcdef12345678',
     botName: 'Slack 通知机器人',
-    botMessageAccess: { channels: ['C0123456789'], senders: ['B0123456789'] },
+    botMessageAccess: {
+      channels: ['C0123456789'],
+      senders: ['B0123456789'],
+      unmentionedSenders: ['B0123456789'],
+    },
   };
   const renderer = await mount(t, {
     channel: 'slack',
@@ -789,6 +793,12 @@ test('Slack access settings save channel and sender whitelists with the access p
     }).props.value,
     'B0123456789',
   );
+  assert.equal(
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人消息免 @ 白名单',
+    }).props.value,
+    'B0123456789',
+  );
 
   await act(async () => {
     renderer.root.findByProps({
@@ -797,6 +807,9 @@ test('Slack access settings save channel and sender whitelists with the access p
     renderer.root.findByProps({
       'aria-label': '群聊 机器人/应用白名单',
     }).props.onChange({ target: { value: 'B0123456789\nA9999999999' } });
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人消息免 @ 白名单',
+    }).props.onChange({ target: { value: 'B0123456789\nB0123456789' } });
     await flush();
   });
   await act(async () => {
@@ -816,6 +829,7 @@ test('Slack access settings save channel and sender whitelists with the access p
     access: {
       channels: ['C0123456789', 'C9999999999', 'C12345678'],
       senders: ['B0123456789', 'A9999999999'],
+      unmentionedSenders: ['B0123456789'],
     },
   });
   const feedback = renderer.root.findByProps({ className: 'dim-accessFeedback' });

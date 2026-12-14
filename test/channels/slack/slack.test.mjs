@@ -776,7 +776,11 @@ test('Slack controller stores two protected credential references and exposes ne
   const stored = await readFile(configPath, 'utf8');
   assert.doesNotMatch(stored, new RegExp(BOT_TOKEN));
   assert.doesNotMatch(stored, new RegExp(APP_TOKEN));
-  const botMessageAccess = { channels: ['C12345678'], senders: ['B12345678'] };
+  const botMessageAccess = {
+    channels: ['C12345678'],
+    senders: ['B12345678'],
+    unmentionedSenders: [],
+  };
   const updatedStatus = await controller.updateBotMessageAccess(identity.botId, botMessageAccess);
   assert.deepEqual(updatedStatus.bots[0].botMessageAccess, botMessageAccess);
   assert.deepEqual(
@@ -853,13 +857,38 @@ test('Slack RPC requires exactly two tokens and strips all credential internals'
   assert.deepEqual(tested.value.testMessage, { sent: true });
   assert.deepEqual(connectionTests, ['slack_1234567890abcdef12345678']);
 
-  const access = { channels: ['C12345678'], senders: ['B12345678'] };
+  const access = {
+    channels: ['C12345678'],
+    senders: ['B12345678'],
+    unmentionedSenders: [],
+  };
   const savedAccess = await handler(SLACK_ENDPOINTS.setBotMessageAccess, {
     botId: 'slack_1234567890abcdef12345678',
     access,
   });
   assert.equal(savedAccess.ok, true);
   assert.deepEqual(savedAccess.value.bots[0].botMessageAccess, access);
+  const unmentionedAccess = {
+    channels: ['C12345678'],
+    senders: ['B12345678'],
+    unmentionedSenders: ['B12345678'],
+  };
+  const savedUnmentioned = await handler(SLACK_ENDPOINTS.setBotMessageAccess, {
+    botId: 'slack_1234567890abcdef12345678',
+    access: unmentionedAccess,
+  });
+  assert.equal(savedUnmentioned.ok, true);
+  assert.deepEqual(savedUnmentioned.value.bots[0].botMessageAccess, unmentionedAccess);
+  const unmentionedOutsideWhitelist = await handler(SLACK_ENDPOINTS.setBotMessageAccess, {
+    botId: 'slack_1234567890abcdef12345678',
+    access: {
+      channels: ['C12345678'],
+      senders: ['B12345678'],
+      unmentionedSenders: ['B99999999'],
+    },
+  });
+  assert.equal(unmentionedOutsideWhitelist.ok, false);
+  assert.equal(unmentionedOutsideWhitelist.error.code, 'bad-request');
   const invalidAccess = await handler(SLACK_ENDPOINTS.setBotMessageAccess, {
     botId: 'slack_1234567890abcdef12345678',
     access: { channels: ['C12345678'] },
@@ -990,6 +1019,52 @@ test('Slack admits bot and app messages only when channel and sender are both wh
   assert.equal(admitted.senderIsBot, false);
   assert.equal(admitted.kind, 'group');
   assert.equal(admitted.addressed, false);
+
+  const unmentioned = normalizeSlackEvent(botMessage, 'U12345678', {
+    botMessageAccess: { ...access, unmentionedSenders: ['B12345678'] },
+  });
+  assert.ok(unmentioned);
+  assert.equal(unmentioned.addressed, true);
+
+  const admittedOnly = normalizeSlackEvent({
+    ...botMessage,
+    event_id: 'Ev-bot-admitted-only',
+    event: { ...botMessage.event, bot_id: 'B77777777' },
+  }, 'U12345678', {
+    botMessageAccess: {
+      ...access,
+      senders: ['B77777777'],
+      unmentionedSenders: ['B12345678'],
+    },
+  });
+  assert.ok(admittedOnly);
+  assert.equal(admittedOnly.addressed, false);
+
+  const unmentionedWrongSender = normalizeSlackEvent({
+    ...botMessage,
+    event_id: 'Ev-bot-unmentioned-wrong-sender',
+    event: { ...botMessage.event, bot_id: 'B99999999' },
+  }, 'U12345678', {
+    botMessageAccess: { ...access, unmentionedSenders: ['B12345678'] },
+  });
+  assert.equal(unmentionedWrongSender, null);
+
+  const humanUnmentioned = normalizeSlackEvent({
+    event_id: 'Ev-human-unmentioned',
+    team_id: 'T12345678',
+    event: {
+      type: 'message',
+      channel_type: 'channel',
+      channel: 'C12345678',
+      user: 'U99999999',
+      ts: '1700000000.201',
+      text: 'release notes are up',
+    },
+  }, 'U12345678', {
+    botMessageAccess: { ...access, unmentionedSenders: ['B12345678'] },
+  });
+  assert.ok(humanUnmentioned);
+  assert.equal(humanUnmentioned.addressed, false);
 
   const wrongChannel = normalizeSlackEvent({
     ...botMessage,

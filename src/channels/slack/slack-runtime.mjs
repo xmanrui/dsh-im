@@ -9,6 +9,7 @@ import {
   EMPTY_SLACK_BOT_MESSAGE_ACCESS,
   allowsSlackBotMessage,
   normalizeSlackBotMessageAccess,
+  slackBotMessageSkipsMention,
 } from './bot-message-access.mjs';
 import { createSlackBridgeStatus, SlackHarnessBridge } from './slack-bridge.mjs';
 
@@ -200,6 +201,13 @@ export function normalizeSlackEvent(payload, botUserId, {
   if (event.subtype && event.subtype !== 'file_share'
     && !(allowedBotMessage && event.subtype === 'bot_message')) return null;
   if ((event.bot_id || event.app_id) && !allowedBotMessage) return null;
+  // Admission alone never triggers: only a sender listed in the explicit
+  // no-mention whitelist turns an admitted bot message into an addressed one.
+  const unmentionedBotTrigger = allowedBotMessage && slackBotMessageSkipsMention(botMessageAccess, {
+    botId: typeof event.bot_id === 'string' ? event.bot_id : undefined,
+    appId: typeof event.app_id === 'string' ? event.app_id : undefined,
+    userId: typeof event.user === 'string' ? event.user : undefined,
+  });
   const senderAlternateId = senderIds.find((id) => id !== senderId);
   const threadTs = String(event.thread_ts ?? event.ts);
   const replyTo = slackThreadReplyReference(event, loadReply);
@@ -227,7 +235,7 @@ export function normalizeSlackEvent(payload, botUserId, {
       ? event.files.map((file) => slackFileSource(file, loadFileStream, loadFileInfo)).filter(Boolean)
       : [],
     ...(replyTo ? { replyTo } : {}),
-    addressed: direct || mentioned,
+    addressed: direct || mentioned || unmentionedBotTrigger,
     reactionTarget: {
       channelId,
       messageTs: String(event.ts),

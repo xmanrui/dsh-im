@@ -6,6 +6,7 @@ import {
   allowsSlackBotMessage,
   normalizeSlackBotMessageAccess,
   safeNormalizeSlackBotMessageAccess,
+  slackBotMessageSkipsMention,
 } from '../../../src/channels/slack/bot-message-access.mjs';
 
 test('Slack bot-message access defaults to filtering everything', () => {
@@ -25,6 +26,7 @@ test('Slack bot-message access requires both the channel and the sender', () => 
   assert.deepEqual(access, {
     channels: ['C0123456789'],
     senders: ['B0123456789', 'A0123456789'],
+    unmentionedSenders: [],
   });
   assert.equal(allowsSlackBotMessage(access, {
     channelId: 'C0123456789', botId: 'B0123456789',
@@ -43,6 +45,24 @@ test('Slack bot-message access requires both the channel and the sender', () => 
   }), false);
 });
 
+test('Slack bot-message access skips the mention only for the explicit no-mention list', () => {
+  const access = normalizeSlackBotMessageAccess({
+    channels: ['C0123456789'],
+    senders: ['B0123456789', 'A0123456789'],
+    unmentionedSenders: ['B0123456789'],
+  });
+  assert.deepEqual(access.unmentionedSenders, ['B0123456789']);
+  assert.equal(slackBotMessageSkipsMention(access, { botId: 'B0123456789' }), true);
+  assert.equal(slackBotMessageSkipsMention(access, { appId: 'A0123456789' }), false);
+  assert.equal(slackBotMessageSkipsMention(access, { userId: 'U0123456789' }), false);
+  assert.equal(slackBotMessageSkipsMention(EMPTY_SLACK_BOT_MESSAGE_ACCESS, {
+    botId: 'B0123456789',
+  }), false);
+  assert.equal(slackBotMessageSkipsMention({ senders: ['B0123456789'] }, {
+    botId: 'B0123456789',
+  }), false);
+});
+
 test('Slack bot-message access rejects malformed or oversized lists', () => {
   for (const value of [
     [],
@@ -51,9 +71,14 @@ test('Slack bot-message access rejects malformed or oversized lists', () => {
     { channels: 'C0123456789', senders: [] },
     { channels: ['bad id!'], senders: [] },
     { channels: [], senders: [''] },
+    { channels: [], senders: [], unmentionedSenders: 'B0123456789' },
+    { channels: [], senders: [], unmentionedSenders: ['B0123456789'] },
     { channels: Array.from({ length: 101 }, (_, index) => `C${index}`), senders: [] },
   ]) {
-    assert.throws(() => normalizeSlackBotMessageAccess(value), /机器人消息|频道白名单|机器人白名单/u);
+    assert.throws(
+      () => normalizeSlackBotMessageAccess(value),
+      /机器人消息|频道白名单|机器人白名单|免 @ 白名单/u,
+    );
   }
   assert.deepEqual(safeNormalizeSlackBotMessageAccess({ channels: 'broken' }),
     EMPTY_SLACK_BOT_MESSAGE_ACCESS);
