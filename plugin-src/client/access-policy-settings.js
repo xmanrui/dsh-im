@@ -621,6 +621,14 @@ export function AccessPolicySettingsPage({
     setSaving(true);
     try {
       const policy = validateAccessPolicy(draft);
+      // Both settings must pass local validation before the first write.
+      const access = channel === 'slack'
+        ? normalizeSlackBotMessageAccess({
+            channels: parseWhitelistText(channelsText),
+            senders: parseWhitelistText(sendersText),
+            unmentionedSenders: parseWhitelistText(unmentionedText),
+          })
+        : null;
       if (typeof rpcCall !== 'function') throw new Error('访问设置暂不可用。');
       const value = unwrapRpcResult(await rpcCall(ACCESS_POLICY_ENDPOINT, {
         botId: account.botId,
@@ -630,12 +638,7 @@ export function AccessPolicySettingsPage({
       if (!saved) throw new Error('服务没有返回已保存的访问策略，请刷新后重试。');
       setDraft(clonePolicy(saved));
       onSaved?.(saved);
-      if (channel === 'slack') {
-        const access = normalizeSlackBotMessageAccess({
-          channels: parseWhitelistText(channelsText),
-          senders: parseWhitelistText(sendersText),
-          unmentionedSenders: parseWhitelistText(unmentionedText),
-        });
+      if (access) {
         const accessValue = unwrapRpcResult(await rpcCall(SLACK_BOT_MESSAGE_ACCESS_ENDPOINT, {
           botId: account.botId,
           access,
