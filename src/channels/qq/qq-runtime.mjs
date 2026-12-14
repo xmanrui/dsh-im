@@ -118,6 +118,16 @@ export class QqRuntime {
     return { sent: true };
   }
 
+  async presentSessionSyncQuestion(target, interaction, options = {}) {
+    if (!this.#status.ready || !this.#bridge || options.signal?.aborted) return false;
+    const actor = target?.route?.userOpenId;
+    if (target?.kind !== 'user' || typeof actor !== 'string' || !actor.trim()
+      || actor !== actor.trim() || options.key !== `c2c:${actor}`) return false;
+    return this.#bridge.presentSessionSyncQuestion(interaction, {
+      key: options.key, actor, target: { scope: 'c2c', targetId: actor },
+    }, options);
+  }
+
   async presentSessionSyncApproval(target, interaction, options = {}) {
     if (!this.#status.ready || !this.#bridge) return false;
     const actor = typeof target?.route?.userOpenId === 'string' ? target.route.userOpenId.trim() : '';

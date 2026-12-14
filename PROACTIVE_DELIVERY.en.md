@@ -107,6 +107,14 @@ When exactly one eligible private chat matches, Telegram and Web accept the same
 
 Search the Host logs for `synced question` if a question is missing. The code `sync-disabled` means both global switches are off. The code `no-private-target` means no eligible private chat matched. With `multiple-chats`, each candidate receives only a reminder to answer on the desktop, without the question or its options.
 
+### Answering Session questions in a QQ private chat
+
+You can answer `ask_user_question` with text for tasks started in your QQ private chat, even with sync off. To receive questions from Web, desktop or automatic goal turns on the same DSH Host, enable **Two-way Session sync** on the bound QQ private chat's delivery target. Under **General settings → Delivery**, enable **Deliver model answers**, **Mirror messages typed in the Web UI**, or both. These global switches affect other bound chats.
+
+When exactly one eligible private chat matches, reply with a number, a label or a free-form answer. Separate multiple choices with commas. The first valid answer from QQ or Web wins. If sync is off, multiple chats match or delivery fails, answer on the desktop. QQ will not queue your text as a new task while that question is pending. If QQ says an answer is being submitted, resend your next message once submission finishes.
+
+Use `/status` to check the current state, the number of queued messages and how long the oldest has waited. While a QQ task or queue is active, `/new` and `/compact` immediately report that the chat is busy. Answer the question or use `/stop` to stop a task started in QQ. If only an external turn is waiting, `/new` can switch a regular binding and the original question stays open in Web. Chats bound to a DS Bot must first unbind it to switch Sessions.
+
 ## Delivery settings
 
 **General settings → Delivery** stores plugin-wide settings rather than per-bot ones, in `<dshHome>/integrations/dsh-im/delivery-sync-settings.json`:

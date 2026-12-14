@@ -7,5 +7,9 @@ export class QqHarnessClient extends HarnessClient {
       rpcIdPrefix: 'qq',
       logPrefix: 'dsh-qq',
     });
+    const host = options?.baseUrl ? null : options?.apiProxy;
+    if (typeof host?.hasPendingQuestion === 'function') {
+      this.hasPendingQuestion = sessionId => host.hasPendingQuestion(sessionId) === true;
+    }
   }
 }

@@ -55,6 +55,7 @@ import {
 import {
   harnessAnswerForQuestion,
   harnessQuestionText,
+  trackSyncedQuestion,
   validHarnessQuestion,
 } from './harness-question.mjs';
 import { deliverOutboundArtifacts } from './semantic/artifact-delivery.mjs';
@@ -2363,46 +2364,6 @@ export class TextHarnessBridge {
     }));
   }
 
-  #trackSyncedQuestion(pending, { signal, completion, validate, watchRoute }) {
-    const { key, interaction, interactionId, actor } = pending;
-    const current = () => this.#pendingInteractions.get(key) === pending;
-    const finish = () => current() && this.#clearPendingInteraction(key, interactionId);
-    // Withdrawing Telegram must leave the Web answerer and the enclosing turn alive.
-    const withdraw = () => {
-      if (!finish()) return;
-      void Promise.resolve().then(() => interaction.withdraw?.()).catch(() => {
-        this.#logger.warn?.(`[dsh-im:${this.#descriptor.key}] synced question withdrawal failed`);
-      });
-    };
-    const valid = async () => {
-      if (!current()) return false;
-      try {
-        await validate();
-        if (current() && !signal?.aborted && !this.#signal?.aborted
-          && evaluateInboundAccess(this.#accessPolicy, {
-            conversationType: 'direct', senderIds: [actor], isCommand: false,
-          }).allowed) return true;
-      } catch { /* A changed or unreadable route cannot receive another question. */ }
-      withdraw();
-      return false;
-    };
-    signal?.addEventListener('abort', finish, { once: true });
-    this.#signal?.addEventListener('abort', withdraw, { once: true });
-    if (completion) Promise.resolve(completion).then(finish, finish);
-    const unwatch = watchRoute?.(withdraw, valid);
-    return {
-      valid, withdraw,
-      async beforeDispatch() {
-        if (!await valid()) throw Object.assign(new Error('Question expired'), { code: 'interaction-not-pending' });
-      },
-      dispose: () => {
-        signal?.removeEventListener('abort', finish);
-        this.#signal?.removeEventListener('abort', withdraw);
-        unwatch?.();
-      },
-    };
-  }
-
   async #handleInteraction(interaction, {
     key,
     actor,
@@ -2521,7 +2482,14 @@ export class TextHarnessBridge {
     };
     this.#pendingInteractions.set(key, pending);
     this.#interactionKeys.set(interactionId, key);
-    if (sync) pending.sync = this.#trackSyncedQuestion(pending, sync);
+    if (sync) pending.sync = trackSyncedQuestion(interaction, sync, {
+      runtimeSignal: this.#signal, channel: this.#descriptor.key, logger: this.#logger,
+      current: () => this.#pendingInteractions.get(key) === pending,
+      clear: () => this.#clearPendingInteraction(key, interactionId),
+      canReceive: () => evaluateInboundAccess(this.#accessPolicy, {
+        conversationType: 'direct', senderIds: [actor], isCommand: false,
+      }).allowed,
+    });
     try {
       await this.#presentInteraction(pending);
     } catch (error) {

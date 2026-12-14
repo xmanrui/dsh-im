@@ -554,6 +554,15 @@ class ModernHarnessApi {
     ) ? { sessionId, events } : null;
   }
 
+  // A prompt sent to a Session waiting on another client cannot answer its
+  // question. Expose only that fact locally, never the question or its RPC id.
+  hasPendingQuestion(sessionId) {
+    for (const pending of this.#pendingQuestions.values()) {
+      if (pending.sessionId === sessionId) return true;
+    }
+    return false;
+  }
+
   #questionFrame(pending) {
     return {
       rpcId: pending.rpcId,

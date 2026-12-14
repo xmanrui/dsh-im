@@ -2484,7 +2484,7 @@ test('QQ deduplicates question replays, cancels orphan questions, and keeps appr
   assert.equal(sent.at(-1).text, '交互恢复完成');
 });
 
-test('QQ keeps a queued prompt separate while a failed interaction answer is retried', async () => {
+test('QQ asks the sender to retry overlapping text instead of queuing it as a new prompt', async () => {
   const fixture = stateFixture([['c2c:owner-openid', 'session-submit-retry']]);
   const sent = [];
   const asked = [];
@@ -2541,16 +2541,15 @@ test('QQ keeps a queued prompt separate while a failed interaction answer is ret
   }));
   await firstSubmitStarted.promise;
 
-  let nextSettled = false;
-  const next = bridge.accept(message({
+  await bridge.accept(message({
     messageId: 'retry-next',
-    content: '排队的下一个问题',
+    content: '第一次答案',
     replyTarget: { scope: 'c2c', targetId: 'owner-openid', msgId: 'retry-next' },
-  })).finally(() => { nextSettled = true; });
+  }));
+  assert.match(sent.at(-1).text, /正在提交.*未排队/);
   releaseFirstSubmit.resolve();
   await firstAnswer;
   await eventually(() => sent.some(({ text }) => text.includes('回答提交失败')));
-  assert.equal(nextSettled, false);
   assert.deepEqual(asked, ['启动可重试交互']);
 
   await Promise.all([
@@ -2560,9 +2559,9 @@ test('QQ keeps a queued prompt separate while a failed interaction answer is ret
       replyTarget: { scope: 'c2c', targetId: 'owner-openid', msgId: 'retry-second-answer' },
     })),
     first,
-    next,
   ]);
-
+  assert.deepEqual(asked, ['启动可重试交互']);
+  await bridge.accept(message({ messageId: 'next-task', content: '排队的下一个问题' }));
   assert.deepEqual(submittedAnswers, ['第一次答案', '重试后的答案']);
   assert.deepEqual(asked, ['启动可重试交互', '排队的下一个问题']);
   assert.deepEqual(sent.slice(-2).map(({ text }) => text), ['第一轮完成', '第二轮完成']);
@@ -2638,6 +2637,9 @@ test('QQ discards an already-claimed answer when the interaction resolves elsewh
   releaseAnswerMark.resolve();
 
   await Promise.all([answer, first, later]);
+  assert.deepEqual(asked, ['启动外部解决竞态']);
+  assert.equal(sent.some(({ text }) => text.includes('未排队')), true);
+  await bridge.accept(message({ messageId: 'resolved-retry', content: '后来的普通问题' }));
   assert.deepEqual(asked, ['启动外部解决竞态', '后来的普通问题']);
   assert.equal(asked.includes('原本的问题答案'), false);
   assert.equal(sent.some(({ text }) => text.includes('已在其他客户端处理')), true);

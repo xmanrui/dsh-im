@@ -11,6 +11,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 - Slack 的机器人/应用消息白名单新增「免 @ 白名单」：命中频道与发送者白名单的机器人消息，只有发送者同时列入免 @ 白名单时才不需要 @ 本机器人即可触发；该列表必须是机器人/应用白名单的子集，留空保持原有必须 @ 的行为。
   Slack's bot/app message whitelist gains an explicit no-mention list: an admitted bot message triggers without a mention only when its sender is also listed there. The list must be a subset of the bot/app whitelist, and an empty list keeps the original mention requirement.
 
+### Fixed / 修复
+
+- QQ 私聊可用文字回答已同步的桌面端或自动续跑提问。无法同步时，机器人会提示到桌面端回答，避免把答案排成新任务。等待回答时，`/status`、`/help`、`/compact` 和 `/new` 会立即反馈执行结果或忙碌状态。（#718）
+  QQ private chats accept text answers to synced desktop and automatic goal questions. If the question is unavailable in QQ, the bot directs you to the desktop instead of queuing your answer as a new task. While a question is pending, `/status`, `/help`, `/compact` and `/new` respond immediately with a result or a busy notice.
+
 ## [5.14.1] - 2026-12-15
 
 ### Fixed / 修复

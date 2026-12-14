@@ -1,5 +1,6 @@
 // English translations (qq area). Keys are exact Chinese literals passed to t().
 export default {
+  '正在提交你的回答，这条消息未排队。如需继续，请稍后重发。': 'Your answer is being submitted. This message was not queued. Send it again later if needed.',
   'QQ 连续拒绝创建会话（{code}），已暂停自动重连。': 'QQ repeatedly rejected session creation ({code}). Automatic reconnection is paused.',
   'QQ 拒绝创建会话（{code}），将在 {minutes} 分钟后重试。': 'QQ rejected session creation ({code}). Retrying in {minutes} min.',
   '请检查是否有其他实例在使用该机器人。若已暂停自动重连，请等待约 10 分钟后手动重连。': 'Check whether another instance is using this bot. If automatic reconnection is paused, wait about 10 minutes and reconnect manually.',
@@ -18,6 +19,7 @@ export default {
   '显示': 'Shown',
   '隐藏': 'Hidden',
   '任务状态：{state}': 'Task status: {state}',
+  '排队中有 {count} 条消息，最早一条已等待 {seconds} 秒。': 'Queued messages: {count}. The oldest has waited {seconds} seconds.',
   '处理中': 'Processing',
   '空闲': 'Idle',
   '部分设置暂未加载，可进入对应列表重试。': 'Some settings could not be loaded. Open the corresponding list to retry.',

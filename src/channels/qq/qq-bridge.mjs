@@ -3,8 +3,8 @@ import { SESSION_NAV_HELP_LINES } from '../shared/command-catalog.mjs';
 import { BusyMessageDispatcher, canAutomaticallySteer } from '../shared/busy-message-dispatcher.mjs';
 import { isPermissionCommand, runPermissionCommand } from '../shared/permission-command.mjs';
 import { createDeferredDeliveryCoordinator, deferredOutcomeText } from '../shared/deferred-delivery-coordinator.mjs';
-import { runWorkspaceCommand } from '../shared/workspace-command.mjs';
-import { runCompactCommand } from '../shared/compact-command.mjs';
+import { isWorkspaceCommand, runWorkspaceCommand } from '../shared/workspace-command.mjs';
+import { isCompactCommand, runCompactCommand } from '../shared/compact-command.mjs';
 import { isClearCommand, runClearCommand } from '../shared/clear-command.mjs';
 import { isResetCommand, runResetCommand } from '../shared/reset-command.mjs';
 import { isHistoryCommand, runHistoryCommand } from '../shared/history-command.mjs';
@@ -16,6 +16,7 @@ import { rememberConnectionTestTarget } from '../shared/connection-test.mjs';
 import {
   harnessAnswerForQuestion,
   harnessQuestionText,
+  trackSyncedQuestion,
   validHarnessQuestion,
 } from '../shared/harness-question.mjs';
 import { HarnessApprovalQueue } from '../shared/harness-approval.mjs';
@@ -128,6 +129,11 @@ function pendingMessageId(key, messageId) {
 }
 
 const PENDING_RESTART_NOTICE = '排队中的消息在服务重启时被中断。为避免重复执行，未自动重放；如果该消息尚未处理，请重新发送。';
+
+function isSessionCommand(text) {
+  return isNewCommand(text) || isCompactCommand(text)
+    || isWorkspaceCommand(text) || isSessionNavCommand(text);
+}
 
 function helpText() {
   return [
@@ -569,6 +575,7 @@ export class QqHarnessBridge {
   #fileUploadTimeoutMs;
   #voice;
   #queues = new Map();
+  #startingSessions = new Set();
   // Crash-recovery for #queues, started with the bridge; see recoverPendingMessages().
   #pendingRecovery = null;
   #busyMessages = new BusyMessageDispatcher();
@@ -665,13 +672,15 @@ export class QqHarnessBridge {
     const commandText = safeText(message);
     const cardReply = parseQqApprovalReply(commandText);
     if (cardReply && !addressed) return Promise.resolve();
-    const menuTextOnly = !hasQqImageAttachments(message) && !hasQqFileAttachments(message)
-      && !qqReplyReference(message);
+    const textOnly = !hasQqImageAttachments(message) && !hasQqFileAttachments(message);
+    const menuTextOnly = textOnly && !qqReplyReference(message);
+    const sessionCommand = textOnly && isSessionCommand(commandText);
+    const hostQuestion = this.#hasHostQuestion(key);
     const explicitMenu = menuTextOnly && isQqMenuCommand(commandText);
     const progressCommand = menuTextOnly && /^\/progress(?:\s|$)/iu.test(commandText);
     const numericMenu = menuTextOnly && /^\d{1,2}$/u.test(commandText)
       && this.#menus.has(key, sender)
-      && !this.#pendingInteractions.has(key) && !this.#approvals.hasPending(key)
+      && !hostQuestion && !this.#pendingInteractions.has(key) && !this.#approvals.hasPending(key)
       && this.#batchInputs.status(key).phase === 'idle';
     const menuInput = numericMenu
       ? `/m pick ${this.#menus.tokenFor(key, sender)} ${commandText}` : commandText;
@@ -683,7 +692,8 @@ export class QqHarnessBridge {
             text: commandText,
             hasImages: hasQqImageAttachments(message),
             hasFiles: hasQqFileAttachments(message),
-            ...(explicitMenu || numericMenu || progressCommand || isPermissionCommand(commandText) ? { isCommand: true } : {}),
+            ...(explicitMenu || numericMenu || progressCommand || sessionCommand || isPermissionCommand(commandText)
+              ? { isCommand: true } : {}),
           })
         : senderAllowed(message, this.#ownerUserOpenid)
           ? { allowed: true, reason: 'legacy-owner' }
@@ -710,7 +720,7 @@ export class QqHarnessBridge {
     // question/approval or batch keeps its existing interpretation of digits.
     if (addressed && !explicitMenu && !numericMenu) this.#menus.clear(key, sender);
     if (batchCommand && addressed && message.kind === 'group') {
-      return this.#finishBatchResult(
+      return this.#finishLocalResult(
         message,
         messageId,
         { message: batchInputGroupUnsupportedMessage() },
@@ -718,13 +728,13 @@ export class QqHarnessBridge {
     }
     if (message.kind === 'c2c' && !cardReply
       && (batchCommand || batchStatus.phase === 'collecting')) {
-      if (explicitMenu) return this.#finishBatchResult(message, messageId, {
+      if (explicitMenu) return this.#finishLocalResult(message, messageId, {
         message: t('当前正在批量输入，请先发送 /send 或 /cancel，再打开菜单。'),
       });
       const exactBatchStart = /^\/batch$/iu.test(commandText);
       const result = exactBatchStart
         && batchStatus.phase === 'idle'
-        && (this.#queues.has(key) || pending || this.#approvals.hasPending(key))
+        && (this.#queues.has(key) || pending || hostQuestion || this.#approvals.hasPending(key))
         ? { handled: true, kind: 'busy', message: batchInputBusyMessage() }
         : this.#batchInputs.handle(key, commandText, {
             plainText: Boolean(commandText)
@@ -748,11 +758,28 @@ export class QqHarnessBridge {
             { batchSubmission: result },
           );
         }
-        return this.#finishBatchResult(message, messageId, result);
+        return this.#finishLocalResult(message, messageId, result);
       }
+    }
+    // Never let a session command answer a question or run unexpectedly after
+    // a long turn. Reserve the normal FIFO position only when already idle,
+    // so a prompt sent immediately after /new sees the new binding.
+    if (addressed && sessionCommand) {
+      const canLeave = isNewCommand(commandText) && (!pending
+        || (pending.sync && !pending.submitting && !pending.claimedReplyMessageId));
+      if (this.#queues.has(key) || this.#busyMessages.isRouting(key) || this.#menuTasks.has(key)
+        || this.#approvals.hasPending(key) || batchStatus.phase !== 'idle'
+        || (!canLeave && (pending || hostQuestion))) {
+        return this.#finishLocalResult(message, messageId, {
+          message: t('当前任务仍在运行，请先停止任务或等待任务完成后再执行此操作。'),
+        });
+      }
+      return this.#enqueueMessage(message, messageId, key, { sessionCommand: true });
     }
     const commandRunner = explicitMenu || numericMenu
       ? () => this.#runMenuCommand(message, menuInput, key)
+      : textOnly && /^\/status$/iu.test(commandText) ? () => this.#runStatusCommand(key)
+      : textOnly && /^\/help$/iu.test(commandText) ? () => ({ message: helpText() })
       : progressCommand ? () => this.#runProgressCommand(commandText)
       : isClearCommand(commandText) ? runClearCommand
       : isResetCommand(commandText) ? runResetCommand
@@ -796,11 +823,11 @@ export class QqHarnessBridge {
       text: hasQqImageAttachments(message) || hasQqFileAttachments(message)
         ? '' : cardReply?.text ?? commandText,
       addressed,
-      hasPendingQuestion: Boolean(pending),
+      hasPendingQuestion: Boolean(pending || hostQuestion),
       questionCompletion: pending?.submitting || pending?.claimedReplyMessageId
         ? pending.queue
         : null,
-      isQuestionPending: () => this.#pendingInteractions.has(key),
+      isQuestionPending: () => this.#pendingInteractions.has(key) || this.#hasHostQuestion(key),
       send: (text) => this.#bot.sendText(message.replyTarget, text),
     });
     if (approval) {
@@ -819,10 +846,17 @@ export class QqHarnessBridge {
       this.#approvalTasks.add(task);
       return task;
     }
-    if (pending && sender !== pending.actor) {
+    // /new has already reserved its place, but the previous binding may
+    // still be visible until creation completes. Do not answer that old chat.
+    if (this.#startingSessions.has(key) || (pending && sender !== pending.actor)) {
       return this.#enqueueMessage(message, messageId, key);
     }
     if (pending?.submitting || pending?.claimedReplyMessageId) {
+      if (message.kind === 'c2c' && addressed && textOnly && commandText) {
+        return this.#finishLocalResult(message, messageId, {
+          message: t('正在提交你的回答，这条消息未排队。如需继续，请稍后重发。'),
+        });
+      }
       return this.#enqueueMessage(message, messageId, key);
     }
     if (pending) {
@@ -842,6 +876,13 @@ export class QqHarnessBridge {
       pending.queue = current;
       return current;
     }
+    // A disabled, ambiguous or failed sync still has a live Web answerer.
+    // A new prompt would only wait behind it, never resolve the question.
+    if (addressed && hostQuestion) {
+      return this.#finishLocalResult(message, messageId, {
+        message: t('本会话有问题等待回答，请在桌面端回答。'),
+      });
+    }
     return this.#busyMessages.dispatch({
       key, messageId, text: commandText,
       eligible: () => addressed && menuTextOnly && !explicitMenu && !numericMenu
@@ -849,7 +890,7 @@ export class QqHarnessBridge {
       harness: this.#harness, state: this.#state, status: this.#status,
       signal: this.#signal, control: { owner: this, key }, logger: this.#logger,
       acceptedMessageIds: this.#acceptedMessageIds,
-      pendingInteraction: () => this.#pendingInteractions.has(key) || this.#approvals.hasPending(key),
+      pendingInteraction: () => this.#hasPendingInteraction(key),
       enhancement: {
         snapshot: this.#acceptedMessageIds.get(messageId),
         source: () => ({ channel: 'qq', senderId: sender,
@@ -867,10 +908,12 @@ export class QqHarnessBridge {
     releaseMessageId = true,
     alreadyRecorded = false,
     batchSubmission = null,
+    sessionCommand = false,
   } = {}) {
     // Persist before the message joins the in-memory chain: the chain may wait
     // behind a long turn, and a restart in that window must not lose the input.
-    const pending = this.#recordPendingMessage(message, messageId, key);
+    const startingSession = sessionCommand && isNewCommand(safeText(message));
+    const pending = sessionCommand ? null : this.#recordPendingMessage(message, messageId, key);
     const addressed = isQqMessageAddressed(message);
     const preparedMessage = addressed
       ? prefetchQuotedMedia(
@@ -892,9 +935,11 @@ export class QqHarnessBridge {
       }))
       .finally(async () => {
         if (releaseMessageId) this.#acceptedMessageIds.delete(messageId);
+        if (startingSession) this.#startingSessions.delete(key);
         if (this.#queues.get(key) === current) this.#queues.delete(key);
-        await this.#removePendingMessage(pendingMessageId(key, messageId));
+        if (!sessionCommand) await this.#removePendingMessage(pendingMessageId(key, messageId));
       });
+    if (startingSession) this.#startingSessions.add(key);
     this.#queues.set(key, current);
     return current;
   }
@@ -918,7 +963,13 @@ export class QqHarnessBridge {
     for (const entry of entries) {
       if (!entry || this.#signal?.aborted) return;
       try {
-        if (entry.submitted === true) {
+        // Older versions could persist commands behind a blocked question.
+        // Never apply such a command to the Session bound after a restart.
+        if (entry.submitted === true || isSessionCommand(entry.text)
+          || /^\/(?:status|help)$/iu.test(entry.text)) {
+          if (!entry.submitted && !this.#state.hasSeen(entry.messageId)) {
+            await this.#state.markSeen(entry.messageId);
+          }
           await this.#notifyInterruptedPending(entry);
           await this.#removePendingMessage(entry.id);
           continue;
@@ -1041,6 +1092,39 @@ export class QqHarnessBridge {
     return true;
   }
 
+  #hasHostQuestion(key) {
+    if (!key.startsWith('c2c:') || !this.#harness.hasPendingQuestion) return false;
+    const sessionId = this.#state.sessionFor?.(key);
+    return Boolean(sessionId && this.#harness.hasPendingQuestion(sessionId));
+  }
+
+  #hasPendingInteraction(key) {
+    return this.#pendingInteractions.has(key) || this.#approvals.hasPending(key) || this.#hasHostQuestion(key);
+  }
+
+  async #runStatusCommand(key) {
+    let message;
+    if (this.#pendingInteractions.has(key) || this.#approvals.hasPending(key)) {
+      message = t('当前任务正在等待你的回答或审批。');
+    } else if (this.#hasHostQuestion(key)) {
+      message = t('本会话有问题等待回答，请在桌面端回答。');
+    } else if (this.#queues.has(key) || this.#busyMessages.isRouting(key)) {
+      message = t('任务状态：{state}', { state: t('处理中') });
+    } else {
+      await this.#harness.ensureRunning({ signal: this.#signal });
+      return { message: t('QQ 机器人与 DeepSeek Harness 连接正常。') };
+    }
+    const queued = this.#state.pendingMessages?.().filter(entry => entry.key === key && !entry.submitted);
+    if (queued?.length) {
+      const now = Date.now();
+      const oldest = Math.min(now, ...queued.map(entry => Date.parse(entry.createdAt) || now));
+      message += '\n' + t('排队中有 {count} 条消息，最早一条已等待 {seconds} 秒。', {
+        count: queued.length, seconds: Math.floor((now - oldest) / 1000),
+      });
+    }
+    return { message };
+  }
+
   #menuContext(key) {
     const workspace = this.#harness.currentWorkspace?.();
     const sessionWorkspace = typeof this.#harness.currentConversationWorkspace === 'function'
@@ -1053,8 +1137,7 @@ export class QqHarnessBridge {
     const context = this.#menuContext(key);
     const entry = this.#menus.begin(key, actor, context);
     const view = pageView ?? await qqMenuView(name, this.#harness, this.#state, key, {
-      signal: this.#signal, busy: this.#queues.has(key)
-        || this.#pendingInteractions.has(key) || this.#approvals.hasPending(key),
+      signal: this.#signal, busy: this.#queues.has(key) || this.#hasPendingInteraction(key),
     });
     this.#signal?.throwIfAborted();
     this.#harness.assertWorkspaceScope?.();
@@ -1084,9 +1167,9 @@ export class QqHarnessBridge {
       return this.#showMenu(message, key, 'main');
     }
     const command = action.text;
-    const pendingInteraction = this.#pendingInteractions.has(key) || this.#approvals.hasPending(key);
-    const isBusy = () => this.#queues.has(key) || this.#pendingInteractions.has(key)
-      || this.#approvals.hasPending(key) || this.#batchInputs.status(key).phase !== 'idle';
+    const pendingInteraction = this.#hasPendingInteraction(key);
+    const isBusy = () => this.#queues.has(key) || this.#hasPendingInteraction(key)
+      || this.#batchInputs.status(key).phase !== 'idle';
     const needsIdle = /^\/(?:new|session|workspace|compact|clear)(?:\s|$)/u.test(command);
     if (isBusy() && needsIdle) {
       return { message: t('当前任务仍在运行，请先停止任务或等待任务完成后再执行此操作。') };
@@ -1168,8 +1251,7 @@ export class QqHarnessBridge {
       isDirect: message.kind === 'c2c',
       hasImages: hasQqImageAttachments(message),
       hasFiles: hasQqFileAttachments(message),
-      pendingInteraction: this.#pendingInteractions.has(key)
-        || this.#approvals.hasPending(key),
+      pendingInteraction: this.#hasPendingInteraction(key),
       busy: this.#queues.has(key),
       control: { owner: this, key },
       deferredDelivery: this.#deferred,
@@ -1196,7 +1278,7 @@ export class QqHarnessBridge {
     this.#status.lastError = null;
   }
 
-  #finishBatchResult(message, messageId, result) {
+  #finishLocalResult(message, messageId, result) {
     let task;
     task = Promise.resolve().then(async () => {
       if (this.#state.hasSeen(messageId)) return;
@@ -1210,7 +1292,7 @@ export class QqHarnessBridge {
       this.#status.lastError = error?.message ?? String(error);
       const failure = setLastMessageFailure(this.#status, error);
       this.#logger.error?.(
-        `[dsh-im:qq] failed to process a batch input message [${failure.referenceId}]:`,
+        `[dsh-im:qq] failed to process a local reply [${failure.referenceId}]:`,
         messageFailureDiagnostic(error, failure),
       );
       await this.#bot.sendText(message.replyTarget, messageFailureText(failure))
@@ -1370,20 +1452,10 @@ export class QqHarnessBridge {
         await markMessageSeen();
         return;
       }
-      const command = text.toLowerCase();
-      if (!hasImages && !hasFiles && command === '/help') {
-        await this.#bot.sendText(target, helpText());
-        await markMessageSeen();
-        return;
-      }
-      if (!hasImages && !hasFiles && command === '/status') {
-        await this.#harness.ensureRunning({ signal: this.#signal });
-        await this.#bot.sendText(target, t('QQ 机器人与 DeepSeek Harness 连接正常。'));
-        await markMessageSeen();
-        return;
-      }
       if (!hasImages && !hasFiles && isNewCommand(text)) {
-        const created = await createConversationSession({ state: this.#state, harness: this.#harness, key, title: newCommandTitle(text) });
+        const created = await withSessionBindingLock(this.#state, key, () => createConversationSession({
+          state: this.#state, harness: this.#harness, key, title: newCommandTitle(text),
+        }));
         await this.#bot.sendText(target, created.failed ? t('暂时无法创建新会话，请稍后重试。') : t('已开启新会话。请发送你的问题。'));
         await markMessageSeen();
         return;
@@ -1415,7 +1487,7 @@ export class QqHarnessBridge {
         signal: this.#signal,
         hasImages,
         hasFiles,
-        pendingInteraction: this.#pendingInteractions.has(key) || this.#approvals.hasPending(key),
+        pendingInteraction: this.#hasPendingInteraction(key),
         busy: this.#queues.has(key),
       });
       if (clearCommand) {
@@ -1427,7 +1499,7 @@ export class QqHarnessBridge {
         signal: this.#signal,
         hasImages,
         hasFiles,
-        pendingInteraction: this.#pendingInteractions.has(key) || this.#approvals.hasPending(key),
+        pendingInteraction: this.#hasPendingInteraction(key),
         busy: this.#queues.has(key),
       });
       if (resetCommand) {
@@ -1509,6 +1581,16 @@ export class QqHarnessBridge {
           key,
           text,
           content,
+          // Recheck after the DS Bot may have switched to another Session
+          // and after any wait in the queue, immediately before ask().
+          prepareContent: message.kind === 'c2c' && this.#harness.hasPendingQuestion
+            ? ({ sessionId }) => {
+                if (this.#harness.hasPendingQuestion(sessionId)) {
+                  throw Object.assign(new Error('Pending Host question'), { code: 'qq-question-pending' });
+                }
+                return content ?? text;
+              }
+            : undefined,
           titleText: batchSubmission?.title,
           sourceGuidance: snapshot?.config?.guidance,
           contextEnhanced,
@@ -1643,6 +1725,12 @@ export class QqHarnessBridge {
         }
         batchSettled = true;
       }
+      if (error?.code === 'qq-question-pending') {
+        await this.#bot.sendText(target, [
+          t('本会话有问题等待回答，请在桌面端回答。'), batchFailureMessage,
+        ].filter(Boolean).join('\n\n'));
+        return;
+      }
       if (error?.code === 'turn-stopped') {
         try {
           stream?.cancel?.();
@@ -1727,7 +1815,8 @@ export class QqHarnessBridge {
       } catch {
         this.#status.lastError = t('QQ 交互问题发送失败。');
         this.#logger.error?.('[dsh-im:qq] failed to retry an interaction question');
-        pending.interaction.reconnect?.();
+        if (pending.sync) pending.sync.withdraw();
+        else pending.interaction.reconnect?.();
         return;
       }
       const presentedPending = this.#pendingInteractions.get(key);
@@ -1744,6 +1833,10 @@ export class QqHarnessBridge {
       }
     }
 
+    if (pending.sync && !await pending.sync.valid()) {
+      await this.#bot.sendText(message.replyTarget, interactionResolvedText());
+      return;
+    }
     const question = pending.questions[pending.index];
     if (!question) return;
     pending.answers.push(harnessAnswerForQuestion(question, text));
@@ -1758,7 +1851,8 @@ export class QqHarnessBridge {
       } catch {
         this.#status.lastError = t('QQ 交互问题发送失败。');
         this.#logger.error?.('[dsh-im:qq] failed to send the next interaction question');
-        pending.interaction.reconnect?.();
+        if (pending.sync) pending.sync.withdraw();
+        else pending.interaction.reconnect?.();
       }
       return;
     }
@@ -1792,6 +1886,17 @@ export class QqHarnessBridge {
     }
   }
 
+  async presentSessionSyncQuestion(interaction, { key, actor, target }, options = {}) {
+    if (interaction?.kind !== 'question' || interaction.recovered || !actor
+      || key !== `c2c:${actor}` || target?.scope !== 'c2c' || target.targetId !== actor
+      || typeof interaction.respond !== 'function' || typeof options.validate !== 'function'
+      || options.signal?.aborted || this.#signal?.aborted || this.#pendingInteractions.has(key)
+      || this.#approvals.hasPending(key) || this.#batchInputs.status(key).phase !== 'idle') return false;
+    return Boolean(await this.#handleInteraction(interaction, {
+      key, actor, target, requiresMention: false, sync: options,
+    }));
+  }
+
   async presentSessionSyncApproval(interaction, context, options = {}) {
     return this.#approvals.handleSessionSyncRequested(interaction, context, {
       ...options, runtimeSignal: this.#signal, accessPolicy: this.#accessPolicy,
@@ -1803,6 +1908,7 @@ export class QqHarnessBridge {
     actor,
     target,
     requiresMention,
+    sync,
   }) {
     if (interaction?.kind === 'approval') {
       return this.#approvals.handleRequested(interaction, {
@@ -1882,7 +1988,23 @@ export class QqHarnessBridge {
     };
     this.#pendingInteractions.set(key, pending);
     this.#interactionKeys.set(interactionId, key);
-    await this.#presentInteraction(pending);
+    if (sync) pending.sync = trackSyncedQuestion(interaction, sync, {
+      runtimeSignal: this.#signal, channel: 'qq', logger: this.#logger,
+      current: () => this.#pendingInteractions.get(key) === pending,
+      clear: () => this.#clearPendingInteraction(key, interactionId),
+      canReceive: () => this.#accessPolicy
+        ? evaluateInboundAccess(this.#accessPolicy, {
+            conversationType: 'direct', senderIds: [actor], isCommand: false,
+          }).allowed
+        : senderAllowed({ kind: 'c2c', senderId: actor }, this.#ownerUserOpenid),
+    });
+    try {
+      await this.#presentInteraction(pending);
+    } catch (error) {
+      pending.sync?.withdraw();
+      throw error;
+    }
+    if (sync) return this.#pendingInteractions.get(key) === pending && !pending.needsPresentation;
   }
 
   async #handleInteractionResolved(resolution) {
@@ -1902,17 +2024,19 @@ export class QqHarnessBridge {
     if (pending.presentationPromise) return pending.presentationPromise;
     const question = pending.questions[pending.index];
     if (!question) return Promise.resolve();
-    const presentation = this.#bot.sendText(
-      pending.target,
-      harnessQuestionText(
-        question,
-        pending.index,
-        pending.questions.length,
-        { requiresMention: pending.requiresMention },
-      ),
-    ).then(() => {
+    const presentation = (async () => {
+      if (pending.sync && !await pending.sync.valid()) return;
+      await this.#bot.sendText(
+        pending.target,
+        harnessQuestionText(
+          question,
+          pending.index,
+          pending.questions.length,
+          { requiresMention: pending.requiresMention },
+        ),
+      );
       pending.needsPresentation = false;
-    }).finally(() => {
+    })().finally(() => {
       if (pending.presentationPromise === presentation) pending.presentationPromise = null;
     });
     pending.presentationPromise = presentation;
@@ -1933,6 +2057,7 @@ export class QqHarnessBridge {
       || (interactionId !== undefined && pending.interactionId !== interactionId)) return null;
     this.#pendingInteractions.delete(key);
     this.#interactionKeys.delete(pending.interactionId);
+    pending.sync?.dispose();
     return pending;
   }
 
@@ -1941,6 +2066,8 @@ export class QqHarnessBridge {
   }
 
   async #cancelPendingInteraction(key) {
+    // A completed/stopped QQ turn cannot cancel a later desktop or Goal question.
+    if (this.#pendingInteractions.get(key)?.sync) return;
     const pending = this.#takePendingInteraction(key);
     if (!pending || pending.kind !== 'question') return;
     try {
