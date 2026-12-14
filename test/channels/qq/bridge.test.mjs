@@ -2305,6 +2305,68 @@ test(`QQ presents FIFO approvals and consumes exact decisions (${group ? 'all gr
 });
 }
 
+test('QQ only accepts a button for its original visible approval, conversation and actor', async () => {
+  const fixture = stateFixture([['group:team', 'session-approval']]);
+  const cards = [];
+  const replies = [];
+  const decisions = [];
+  const prompts = [];
+  const ready = deferred();
+  const done = deferred();
+  const bridge = new QqHarnessBridge({
+    bot: {
+      send: async (payload) => { if (payload.keyboard) cards.push(payload); },
+      sendText: async (_target, text) => replies.push(text),
+    },
+    ownerUserOpenid: '*',
+    state: fixture.state,
+    harness: {
+      sessionExists: async () => true,
+      ask: async (sessionId, text, options) => {
+        prompts.push(text);
+        for (const id of ['first', 'second']) {
+          await options.onInteraction({
+            kind: 'approval', sessionId, interactionId: id, rpcId: id,
+            payload: { type: 'approval/requested', sessionId, approvalId: id, callId: id, toolName: 'test' },
+            toolCall: { callId: id, name: 'test', arguments: { target: id } },
+            respond: async ({ value }) => { decisions.push([value.approvalId, value.outcome]); },
+          });
+        }
+        ready.resolve(options);
+        await done.promise;
+        return '完成';
+      },
+    },
+  });
+  const post = (messageId, content, extra = {}) => bridge.accept(message({
+    kind: 'group', rawEventType: 'GROUP_MESSAGE_CREATE', groupOpenid: 'team',
+    replyTarget: { scope: 'group', targetId: 'team', msgId: messageId },
+    mentions: [{ is_you: true, id: 'self' }], messageId, content, ...extra,
+  }));
+  const turn = post('start', '开始');
+  const options = await ready.promise;
+  const action = (index, button) => cards[index].keyboard.content.rows[0].buttons[button].action.data;
+  assert.equal(cards.length, 1);
+  const old = action(0, 0);
+  await options.onInteractionResolved({ kind: 'approval', interactionId: 'first', outcome: 'rejected' });
+  assert.equal(cards.length, 2);
+  await post('stale', old);
+  assert.deepEqual(decisions, [], 'a resolved card must never authorize the next operation');
+  assert.notEqual(old, action(1, 0));
+  await post('other-user', action(1, 0), { senderId: 'another-user' });
+  await post('other-group', action(1, 0), { groupOpenid: 'another-group' });
+  await post('no-mention', action(1, 0), { mentions: [] });
+  assert.deepEqual(decisions, []);
+  await Promise.all([post('current', action(1, 1)), post('repeat', action(1, 1))]);
+  assert.deepEqual(decisions, [['second', 'rejected']]);
+  done.resolve();
+  await turn;
+  await post('already-done', action(1, 0));
+  assert.deepEqual(prompts, ['开始']);
+  assert.deepEqual(decisions, [['second', 'rejected']]);
+  assert.match(replies.at(-1), /已处理/);
+});
+
 test('QQ deduplicates question replays, cancels orphan questions, and keeps approvals fail-closed', async () => {
   const fixture = stateFixture();
   const sent = [];

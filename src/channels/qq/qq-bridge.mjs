@@ -19,7 +19,7 @@ import {
   validHarnessQuestion,
 } from '../shared/harness-question.mjs';
 import { HarnessApprovalQueue } from '../shared/harness-approval.mjs';
-import { createQqApprovalCard } from './approval-card.mjs';
+import { createQqApprovalCard, parseQqApprovalReply } from './approval-card.mjs';
 import {
   isModelCommand,
   runModelCommand,
@@ -663,6 +663,8 @@ export class QqHarnessBridge {
     const key = conversationKey(message);
     const addressed = isQqMessageAddressed(message);
     const commandText = safeText(message);
+    const cardReply = parseQqApprovalReply(commandText);
+    if (cardReply && !addressed) return Promise.resolve();
     const menuTextOnly = !hasQqImageAttachments(message) && !hasQqFileAttachments(message)
       && !qqReplyReference(message);
     const explicitMenu = menuTextOnly && isQqMenuCommand(commandText);
@@ -714,7 +716,7 @@ export class QqHarnessBridge {
         { message: batchInputGroupUnsupportedMessage() },
       );
     }
-    if (message.kind === 'c2c'
+    if (message.kind === 'c2c' && !cardReply
       && (batchCommand || batchStatus.phase === 'collecting')) {
       if (explicitMenu) return this.#finishBatchResult(message, messageId, {
         message: t('当前正在批量输入，请先发送 /send 或 /cancel，再打开菜单。'),
@@ -790,7 +792,9 @@ export class QqHarnessBridge {
       key,
       actor: sender,
       messageId,
-      text: hasQqImageAttachments(message) || hasQqFileAttachments(message) ? '' : safeText(message),
+      cardToken: cardReply?.cardToken,
+      text: hasQqImageAttachments(message) || hasQqFileAttachments(message)
+        ? '' : cardReply?.text ?? commandText,
       addressed,
       hasPendingQuestion: Boolean(pending),
       questionCompletion: pending?.submitting || pending?.claimedReplyMessageId

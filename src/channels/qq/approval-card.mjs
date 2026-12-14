@@ -1,39 +1,19 @@
+import { randomBytes } from 'node:crypto';
 import { t } from '../shared/i18n.mjs';
 import { toolArguments } from '../shared/harness-approval.mjs';
-
-/**
- * QQ approval buttons on top of the shared HarnessApprovalQueue render hook.
- *
- * QQ keyboards carry command buttons (action.type 2): a press sends its data text
- * as if the user had typed it, with no callback round-trip. The shared queue
- * already accepts that text (harnessApprovalDecision), so a card needs no nonce
- * registry, no interaction callback and no message edit - the existing
- * claimReply path decides exactly like a typed reply would.
- *
- * Every failure (an oversized body, a refused markdown send) falls back to the
- * plain-text approval the bridge sent before this feature existed.
- */
 
 /** QQ rejects a markdown body past this length; the plain-text approval takes over. */
 export const QQ_APPROVAL_CARD_MAX_CHARS = 2_400;
 
-/** The text a button press sends; the shared queue already maps both to a decision. */
-const APPROVE_TEXT = '同意';
-const REJECT_TEXT = '拒绝';
+// QQ posts a button's data as a chat message. Keep the Harness id private and
+// bind each press to the presentation that produced it, even after FIFO promotion.
+export function parseQqApprovalReply(text) {
+  const match = /^\/approval ([a-f0-9]{24}) (同意|拒绝)$/u.exec(text);
+  return match ? { cardToken: match[1], text: match[2] } : null;
+}
 
 const MARKDOWN_SPECIALS = /[\\`*_{}\[\]()<>#|!]/gu;
 const escapeMarkdown = (value) => value.replace(MARKDOWN_SPECIALS, '\\$&');
-/**
- * One line keeps the card compact: a pretty-printed JSON argument block turns
- * a two-line approval into twenty, and QQ scrolls it off the screen. Very long
- * arguments are clipped - the full call is still visible in the Web approval.
- */
-const compactArguments = (toolCall) => {
-  const pretty = toolArguments(toolCall);
-  if (!pretty) return '';
-  const oneLine = pretty.replace(/\s*\n\s*/gu, ' ').trim();
-  return oneLine.length > 400 ? `${oneLine.slice(0, 400)}...` : oneLine;
-};
 const printable = (value) => (typeof value === 'string'
   ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, '').trim()
   : '');
@@ -48,7 +28,7 @@ export function qqApprovalCardText(pending) {
   const lines = [t('🔐 需要你的审批'), ''];
   const tool = printable(payload.toolName);
   if (tool) lines.push(t('调用工具：{tool}', { tool }));
-  const operation = compactArguments(pending?.toolCall);
+  const operation = toolArguments(pending?.toolCall, { compact: true });
   if (operation) lines.push(t('调用参数：{args}', { args: operation }));
   const reason = printable(payload.reason);
   if (reason) lines.push(t('调用原因：{reason}', { reason }));
@@ -56,14 +36,14 @@ export function qqApprovalCardText(pending) {
 }
 
 /** The two-button keyboard for one presentation. */
-export function qqApprovalKeyboard() {
+export function qqApprovalKeyboard(token) {
   const button = (id, label, data, style) => ({
     id,
     render_data: { label: t(label), visited_label: t('已选择'), style },
     action: {
       type: 2,
       permission: { type: 2 },
-      data,
+      data: `/approval ${token} ${data}`,
       enter: true,
       unsupport_tips: t('请直接回复「同意」或「拒绝」。'),
     },
@@ -72,8 +52,8 @@ export function qqApprovalKeyboard() {
     content: {
       rows: [{
         buttons: [
-          button('approve', '✅ 同意', APPROVE_TEXT, 1),
-          button('reject', '❌ 拒绝', REJECT_TEXT, 0),
+          button('approve', '✅ 同意', '同意', 1),
+          button('reject', '❌ 拒绝', '拒绝', 0),
         ],
       }],
     },
@@ -99,7 +79,9 @@ export function createQqApprovalCard({ bot, target, logger = console } = {}) {
         return;
       }
       try {
-        await bot.send({ target, msgType: 2, markdown: { content: body }, keyboard: qqApprovalKeyboard() });
+        const token = randomBytes(12).toString('hex');
+        await bot.send({ target, msgType: 2, markdown: { content: body }, keyboard: qqApprovalKeyboard(token) });
+        pending.cardToken = token;
         // The card owns the decision guidance now: the queue must not append its
         // type-a-decision prompt under buttons that already carry it.
         pending.interactiveCard = true;
