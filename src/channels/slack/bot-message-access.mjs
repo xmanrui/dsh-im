@@ -3,16 +3,20 @@
 // Slack drops every bot/app message by default. A bot can opt in per channel by
 // listing both the group channel and the sender identity: the two lists are an
 // AND, so whitelisting a channel never admits an arbitrary bot.
+// Admission never implies a trigger: an admitted sender still has to mention
+// the bot unless it is listed again in the explicit no-mention whitelist.
 export const SLACK_BOT_MESSAGE_ACCESS_ENDPOINT = 'bot.bot-message-access.set';
 export const SLACK_BOT_MESSAGE_ACCESS_LIMIT = 100;
 export const SLACK_BOT_MESSAGE_ID_MAX_LENGTH = 128;
 
 const ACCESS_KEYS = Object.freeze(['channels', 'senders']);
+const OPTIONAL_KEYS = Object.freeze(['unmentionedSenders']);
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 
 export const EMPTY_SLACK_BOT_MESSAGE_ACCESS = Object.freeze({
   channels: Object.freeze([]),
   senders: Object.freeze([]),
+  unmentionedSenders: Object.freeze([]),
 });
 
 function invalid(message) {
@@ -45,13 +49,22 @@ export function normalizeSlackBotMessageAccess(value) {
     throw invalid('机器人消息访问设置必须是对象。');
   }
   const keys = Reflect.ownKeys(value);
-  if (keys.length !== ACCESS_KEYS.length
-    || !ACCESS_KEYS.every((key) => Object.hasOwn(value, key))) {
+  const allowedKeys = new Set([...ACCESS_KEYS, ...OPTIONAL_KEYS]);
+  if (!ACCESS_KEYS.every((key) => Object.hasOwn(value, key))
+    || keys.some((key) => !allowedKeys.has(key))) {
     throw invalid('机器人消息访问设置必须同时包含频道白名单和机器人白名单。');
+  }
+  const senders = normalizeIds(value.senders, '机器人白名单');
+  const unmentionedSenders = normalizeIds(value.unmentionedSenders ?? [], '免 @ 白名单');
+  // A no-mention sender that is not admitted cannot trigger anything, so the
+  // subset rule is enforced instead of silently keeping dead configuration.
+  if (unmentionedSenders.some((id) => !senders.includes(id))) {
+    throw invalid('免 @ 白名单必须包含在机器人白名单内。');
   }
   return Object.freeze({
     channels: normalizeIds(value.channels, '频道白名单'),
-    senders: normalizeIds(value.senders, '机器人白名单'),
+    senders,
+    unmentionedSenders,
   });
 }
 
@@ -79,4 +92,11 @@ export function allowsSlackBotMessage(access, {
   const senders = Array.isArray(access.senders) ? access.senders : [];
   return [botId, appId, userId]
     .some((id) => typeof id === 'string' && id !== '' && senders.includes(id));
+}
+
+/** Only senders listed in the explicit no-mention whitelist skip the mention. */
+export function slackBotMessageSkipsMention(access, { botId, appId, userId } = {}) {
+  if (!access || !Array.isArray(access.unmentionedSenders)) return false;
+  return [botId, appId, userId]
+    .some((id) => typeof id === 'string' && id !== '' && access.unmentionedSenders.includes(id));
 }
