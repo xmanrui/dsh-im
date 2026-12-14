@@ -29,12 +29,21 @@ test('a client reads the pending secret requests of a Bot session', async () => 
         { id: 's1', status: 'pending', name: 'GITHUB_TOKEN', purpose: 'push', value: 'private' },
         { id: 's2', status: 'answered', name: 'OLD' },
         { id: 's3', status: 'pending', roomId: 'room-1', name: 'GROUP' },
+        { id: 's4', status: 'pending', sessionId: 'previous', name: 'OLD_CHAT' },
+        { id: 's5', status: 'pending', sessionId: BOT.sessionId, name: 'EXISTING', kind: 'allow' },
+        { id: 's6', status: 'pending', sessionId: BOT.sessionId, kind: 'fill', delivery: 'ref' },
+        { id: 's7', status: 'pending', kind: 'unknown' },
+        { id: 's8', status: 'pending', delivery: 'unknown' },
       ],
     },
   }));
   const requests = await client.secretRequests('session-one');
   // Only a pending request of this chat is something the chat may show.
-  assert.deepEqual(requests, [{ id: 's1', dsBotId: 'bot_one', name: 'GITHUB_TOKEN', purpose: 'push' }]);
+  assert.deepEqual(requests, [
+    { id: 's1', dsBotId: 'bot_one', name: 'GITHUB_TOKEN', purpose: 'push', kind: 'fill', delivery: 'vault' },
+    { id: 's5', dsBotId: 'bot_one', name: 'EXISTING', kind: 'allow', delivery: 'vault' },
+    { id: 's6', dsBotId: 'bot_one', kind: 'fill', delivery: 'ref' },
+  ]);
 });
 
 test('a client reads the view shown for a Bot session', async () => {
@@ -337,7 +346,7 @@ test('only a saved or allowed secret is accepted and returned without private fi
   for (const status of ['saved', 'allowed']) {
     result = { ok: true, value: { status, value: 'private' } };
     assert.deepEqual(await client.answerSecretRequest('s1', ' value '), { status });
-    assert.deepEqual(calls.at(-1), { endpoint: 'secret-set', payload: { requestId: 's1', value: ' value ' } });
+    assert.deepEqual(calls.at(-1), { endpoint: 'secret-set', payload: { requestId: 's1', value: ' value ', scope: 'bot' } });
   }
   result = { ok: true, value: { status: 'unknown' } };
   await assert.rejects(client.answerSecretRequest('s1', 'value'), { code: 'secret-request-not-saved' });

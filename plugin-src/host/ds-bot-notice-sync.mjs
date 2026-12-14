@@ -7,6 +7,9 @@ function secretNotice(request) {
     ? `「${request.name.trim().slice(0, 80)}」` : '';
   const purpose = typeof request.purpose === 'string' && request.purpose.trim()
     ? `：${request.purpose.trim().slice(0, 200)}` : '';
+  if (request.kind === 'allow') {
+    return t('🔑 需要授权使用已有密钥{label}{purpose}\n请在电脑或手机 DSH 上确认授权，无需重新填写密钥。', { label, purpose });
+  }
   return t('🔑 需要填写密钥{label}{purpose}\n请在电脑或手机 DSH 上填写，请勿在聊天中发送密钥。', { label, purpose });
 }
 
@@ -45,7 +48,8 @@ export function installDsBotNoticeSync(ctx, deliveryService, {
       const build = request && channelCards?.[channel];
       if (typeof build === 'function' && typeof deliveryService.deliverSecretCard === 'function') {
         try {
-          const card = build({ requestId: request.id, name: request.name, purpose: request.purpose });
+          const card = build({ requestId: request.id, name: request.name, purpose: request.purpose,
+            delivery: request.delivery });
           const result = await deliveryService.deliverSecretCard(target, sessionId, request, card, { signal });
           if (result?.sent) {
             record.sent.add(destination);
@@ -86,7 +90,10 @@ export function installDsBotNoticeSync(ctx, deliveryService, {
     const notices = new Map();
     if (requests.status === 'fulfilled') {
       for (const request of requests.value) {
-        notices.set(`secret:${request.id}`, { request, text: secretNotice(request) });
+        // Saving a key elsewhere can turn a fill into an access request
+        // without changing its id. Retire the old form on that transition.
+        const key = `secret:${request.kind}:${request.delivery}:${request.id}`;
+        notices.set(key, { request: request.kind === 'allow' ? null : request, text: secretNotice(request) });
       }
     }
     if (view.status === 'fulfilled' && view.value) {

@@ -428,6 +428,7 @@ export default {
   '密钥': 'Secret',
   '🔑 填写密钥': '🔑 Enter the secret',
   '🔑 需要填写密钥「{name}」': '🔑 The bot needs the secret “{name}”',
+  '密钥将保存在 DSH，仅供发起请求的 Bot 使用。': 'DSH will save the secret for the requesting Bot only.',
   '粘贴或输入密钥，点「提交」': 'Paste or type the secret, then choose Submit',
   '密钥会通过飞书表单提交。也可以在 DSH 上填写，请勿直接回复密钥。':
     'This form sends the secret through Feishu. You can also enter it in DSH. Never send it in a chat reply.',
@@ -438,6 +439,8 @@ export default {
   '密钥「{name}」的请求已失效。': 'The request for “{name}” is no longer active.',
   '🔑 需要填写密钥{label}{purpose}\n请在电脑或手机 DSH 上填写，请勿在聊天中发送密钥。':
     '🔑 A secret is needed{label}{purpose}\nEnter it in DSH on your computer or phone. Never send it in chat.',
+  '🔑 需要授权使用已有密钥{label}{purpose}\n请在电脑或手机 DSH 上确认授权，无需重新填写密钥。':
+    '🔑 Permission requested to use a saved secret{label}{purpose}\nReview access in DSH on your computer or phone. You do not need to enter the secret again.',
   '📋 有一个待查看的卡片{title}\n请在电脑或手机 DSH 上打开。':
     '📋 A card is ready to view{title}\nOpen it in DSH on your computer or phone.',
 };

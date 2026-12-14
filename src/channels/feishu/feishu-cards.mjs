@@ -1443,13 +1443,16 @@ export function answeredQuestionCard({ interactionId, header, question, detail, 
 }
 
 /** Only the request id travels with the button. The password is a form field. */
-export function secretRequestFormCard({ requestId, name, purpose }) {
+export function secretRequestFormCard({ requestId, name, purpose, delivery = 'vault' }) {
   const label = typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : t('密钥');
   const why = typeof purpose === 'string' && purpose.trim() ? purpose.trim().slice(0, 400) : '';
   const elements = [
     { tag: 'div', text: plainText(t('🔑 需要填写密钥「{name}」', { name: label })) },
   ];
   if (why) elements.push({ tag: 'div', text: plainText(why) });
+  if (delivery === 'vault') {
+    elements.push({ tag: 'div', text: plainText(t('密钥将保存在 DSH，仅供发起请求的 Bot 使用。')) });
+  }
   elements.push({ tag: 'hr' });
   elements.push({
     tag: 'form',

@@ -850,8 +850,8 @@ export class DeliveryService {
   // text, even when its caller provides JSON that looks like a Feishu form.
   async deliverSecretCard(target, sessionId, request, card, { signal } = {}) {
     const { channel, botId, targetId } = target;
-    const { id: requestId, dsBotId, name, purpose } = request;
-    if (channel !== 'feishu' || !dsBotId || !requestId || !sessionId
+    const { id: requestId, dsBotId, name, purpose, kind, delivery } = request;
+    if (channel !== 'feishu' || kind !== 'fill' || !dsBotId || !requestId || !sessionId
       || typeof this.dsBot?.answerSecretRequest !== 'function' || await this.#sessionSyncDisabled?.()) return null;
     const registration = await this.#cardRegistration(botId, signal);
     const { adapter } = registration;
@@ -886,11 +886,14 @@ export class DeliveryService {
         const pending = await this.dsBot.secretRequests(sessionId, { signal: active });
         const matches = pending.filter((item) => item.id === requestId);
         if (matches.length !== 1 || matches[0].dsBotId !== dsBotId || matches[0].name !== name
-          || matches[0].purpose !== purpose || await this.#sessionSyncDisabled?.()
+          || matches[0].purpose !== purpose || matches[0].kind !== kind || matches[0].delivery !== delivery
+          || await this.#sessionSyncDisabled?.()
           || active.aborted || !current() || !canSubmit()) {
           throw deliveryError('interaction-not-pending');
         }
-        const result = await this.dsBot.answerSecretRequest(requestId, value, { signal: active });
+        const result = await this.dsBot.answerSecretRequest(requestId, value, {
+          signal: active, dsBotId, name, delivery,
+        });
         if (result?.status !== 'saved' && result?.status !== 'allowed') throw deliveryError('ds-bot-unavailable');
         // Another Feishu account may have received the same request. Retire
         // every copy before releasing the lock, even if state is still stale.

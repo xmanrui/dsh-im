@@ -167,10 +167,11 @@ test('public card delivery always renders caller-supplied form JSON as literal t
   assert.equal(fx.calls[0].request.data.content, card(json));
 });
 
-async function secretFixture(t, { saved = ['dm'], permitted = true } = {}) {
+async function secretFixture(t, { saved = ['dm'], permitted = true, requestFields = {} } = {}) {
   const conversationKey = 'p2p:ou_recipient';
   const binding = { botId, conversationKey, dsBotId: 'ds-one' };
-  const request = { id: 'r1', name: 'TOKEN', status: 'pending', purpose: '<at id=all></at> publish' };
+  const request = { id: 'r1', name: 'TOKEN', status: 'pending', purpose: '<at id=all></at> publish',
+    sessionId: 'session-one', kind: 'fill', ...requestFields };
   const state = {
     bots: [{ id: 'ds-one', sessionId: 'session-one', name: 'Chief' }],
     secretRequests: { 'ds-one': [request] },
@@ -246,12 +247,77 @@ test('only the original Feishu DM, actor and request can submit once, with no se
   assert.equal(fx.calls.length, 1);
   await Promise.all([fx.click({ operator: { operator_id: { open_id: 'ou_recipient' } } }), fx.click()]);
   await fx.click();
-  assert.deepEqual(fx.writes, [{ requestId: 'r1', value: ' private-input ' }]);
+  assert.deepEqual(fx.writes, [{ requestId: 'r1', value: ' private-input ', scope: 'bot' }]);
   assert.deepEqual(fx.calls.map((call) => call.method), ['create', 'patch']);
   assert.equal(fx.calls[1].request.path.message_id, 'om_1');
   assert.match(fx.calls[1].request.data.content, /TOKEN.*已提交/);
   assert.doesNotMatch(fx.calls[1].request.data.content, /secret_value/);
   assert.doesNotMatch(JSON.stringify([fx.calls, fx.warnings]), /private-input/);
+});
+
+test('a DS Bot vault save returns scoped metadata without status and updates the original form', async (t) => {
+  const fx = await secretFixture(t);
+  const metadata = { name: 'TOKEN', purpose: fx.request.purpose, scope: ['ds-one'], requestedBy: 'ds-one',
+    createdAt: 123, updatedAt: 123 };
+  fx.controls.save = () => {
+    fx.request.status = 'saved';
+    return { ok: true, value: metadata };
+  };
+  assert.match(fx.sent.content, /仅供发起请求的 Bot 使用/);
+  await fx.click();
+  await fx.click();
+  assert.deepEqual(fx.writes, [{ requestId: 'r1', value: ' private-input ', scope: 'bot' }]);
+  assert.deepEqual(fx.calls.map((entry) => entry.method), ['create', 'patch']);
+  assert.match(fx.calls[1].request.data.content, /TOKEN.*已提交/);
+  assert.doesNotMatch(JSON.stringify([fx.calls, fx.warnings]), /private-input|requestedBy/);
+});
+
+test('unrelated vault metadata cannot confirm a save', async (t) => {
+  const fx = await secretFixture(t);
+  for (const change of [{ name: 'OTHER' }, { scope: 'all' }, { scope: ['ds-one', 'ds-two'] },
+    { requestedBy: 'ds-two' }, { status: 'unknown' }]) {
+    fx.controls.save = () => ({ ok: true, value: { name: 'TOKEN', requestedBy: 'ds-one', scope: ['ds-one'], ...change } });
+    await fx.click();
+    assert.equal(fx.calls.at(-1).method, 'reply');
+    assert.match(fx.calls.at(-1).request.data.content, /重试/);
+  }
+  assert.doesNotMatch(JSON.stringify([fx.calls, fx.warnings]), /private-input|已提交/);
+});
+
+for (const delivery of ['ref', 'file']) {
+  test('a ' + delivery + ' request keeps its own delivery mode and requires an explicit result', async (t) => {
+    const fx = await secretFixture(t, { requestFields: { delivery } });
+    assert.doesNotMatch(fx.sent.content, /仅供发起请求的 Bot 使用/);
+    fx.controls.save = () => ({ ok: true, value: { name: 'TOKEN', requestedBy: 'ds-one', scope: ['ds-one'] } });
+    await fx.click();
+    assert.match(fx.calls.at(-1).request.data.content, /重试/);
+    fx.controls.save = () => ({ ok: true, value: { name: 'TOKEN', delivery, status: 'saved' } });
+    await fx.click();
+    assert.deepEqual(fx.writes.at(-1), { requestId: 'r1', value: ' private-input ' });
+    assert.match(fx.calls.at(-1).request.data.content, /已提交/);
+  });
+}
+
+test('an existing key only prompts for permission in DSH, without offering a form', async (t) => {
+  const fx = await secretFixture(t, { requestFields: { kind: 'allow' } });
+  await fx.sync.refresh();
+  assert.equal(fx.calls.length, 1);
+  assert.equal(fx.sent.msg_type, 'text');
+  assert.match(fx.sent.content, /授权.*TOKEN/);
+  assert.doesNotMatch(fx.sent.content, /secret_submit|需要填写密钥/);
+  assert.deepEqual(fx.writes, []);
+});
+
+test('a change from fill to allow retires the existing form and announces the permission request once', async (t) => {
+  const fx = await secretFixture(t);
+  fx.request.kind = 'allow';
+  await fx.sync.refresh();
+  await fx.sync.refresh();
+  assert.equal(fx.calls.length, 2);
+  assert.match(fx.calls[1].request.data.content, /授权.*TOKEN/);
+  await fx.click();
+  assert.deepEqual(fx.writes, []);
+  assert.equal(fx.calls.length, 2);
 });
 
 test('invalid input and transient errors leave the original form available for an explicit retry', async (t) => {
@@ -267,7 +333,7 @@ test('invalid input and transient errors leave the original form available for a
   assert.match(fx.calls[2].request.data.content, /重试/);
   fx.controls.save = save;
   await fx.click({ value: 'next-input' });
-  assert.deepEqual(fx.writes[1], { requestId: 'r1', value: 'next-input' });
+  assert.deepEqual(fx.writes[1], { requestId: 'r1', value: 'next-input', scope: 'bot' });
   assert.equal(fx.calls[3].method, 'patch');
   assert.doesNotMatch(JSON.stringify([fx.calls, fx.warnings]), /private-input|next-input/);
 });
@@ -276,6 +342,9 @@ for (const [reason, change] of [
   ['answered elsewhere', (fx) => { fx.request.status = 'saved'; }],
   ['room request', (fx) => { fx.request.roomId = 'room-1'; }],
   ['changed session', (fx) => { fx.state.bots[0].sessionId = 'next'; }],
+  ['a request from another session', (fx) => { fx.request.sessionId = 'previous'; }],
+  ['a request for access to an existing key', (fx) => { fx.request.kind = 'allow'; }],
+  ['a change of delivery mode', (fx) => { fx.request.delivery = 'file'; }],
   ['changed request', (fx) => { fx.request.name = 'OTHER'; }],
   ['changed destination', (fx) => { fx.targets.dm.route.openId = 'ou_other'; }],
   ['disabled sync', (fx) => { fx.controls.disabled = true; }],
@@ -360,7 +429,7 @@ test('competing private forms share a submission lock and a success invalidates 
   await setImmediate();
   // The fake server still lists the request as pending.
   await fx.click(other);
-  assert.deepEqual(fx.writes, [{ requestId: 'r1', value: ' private-input ' }]);
+  assert.deepEqual(fx.writes, [{ requestId: 'r1', value: ' private-input ', scope: 'bot' }]);
   assert.doesNotMatch(JSON.stringify([fx.calls, fx.warnings]), /private-input|second-input/);
 });
 

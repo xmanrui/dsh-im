@@ -101,10 +101,14 @@ export function createDsBotClient(ctx) {
         && request.id.trim().length > 0 && request.id.trim() === request.id
         && request.id.length <= 512
         && request.status === 'pending'
+        // DS Bot keeps earlier sessions in the same per-Bot list.
+        && (request.sessionId === undefined || request.sessionId === sessionId)
+        && (request.kind === undefined || request.kind === 'fill' || request.kind === 'allow')
+        && (request.delivery === undefined || ['vault', 'ref', 'file'].includes(request.delivery))
         // A request made inside a group room is the group's, not this chat's.
         && request.roomId === undefined
-      )).map(({ id, name, purpose }) => ({
-        id, dsBotId: bot.id,
+      )).map(({ id, name, purpose, kind = 'fill', delivery = 'vault' }) => ({
+        id, dsBotId: bot.id, kind, delivery,
         ...(typeof name === 'string' ? { name } : {}),
         ...(typeof purpose === 'string' ? { purpose } : {}),
       }));
@@ -124,11 +128,23 @@ export function createDsBotClient(ctx) {
       if (typeof value !== 'string' || !value.trim()) {
         throw dsBotError('secret-value-required');
       }
-      const result = await call('secret-set', { requestId, value }, options);
-      if (result?.status !== 'saved' && result?.status !== 'allowed') {
-        throw dsBotError('secret-request-not-saved');
+      const { dsBotId, name, delivery = 'vault' } = options;
+      // The vault defaults to sharing with every Bot. A private form grants
+      // access only to the requester. References and files have no scope.
+      const result = await call('secret-set', {
+        requestId, value, ...(delivery === 'vault' ? { scope: 'bot' } : {}),
+      }, options);
+      if (result?.status === 'saved' || result?.status === 'allowed') {
+        return { status: result.status };
       }
-      return { status: result.status };
+      // DS Bot 0.4.12 returns the saved vault entry instead of a status.
+      // Only accept metadata matching this request and its exact scope.
+      if (delivery === 'vault' && result?.status === undefined && name && dsBotId
+        && result?.name === name && result.requestedBy === dsBotId
+        && Array.isArray(result.scope) && result.scope.length === 1 && result.scope[0] === dsBotId) {
+        return { status: 'saved' };
+      }
+      throw dsBotError('secret-request-not-saved');
     },
     /**
      * The view this Bot currently shows for `sessionId`, if any.
