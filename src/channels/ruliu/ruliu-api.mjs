@@ -1,10 +1,16 @@
-import { createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createDecipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
 export const RULIU_DEFAULT_API_HOST = 'https://api.im.baidu.com';
 export const RULIU_TEXT_MAX_CHARS = 3000;
 
 const TOKEN_REFRESH_MARGIN_MS = 300 * 1000;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
+const FILE_DOWNLOAD_URL_PRIVATE_PATH = '/api/v1/open-file-service/file/get/download/url/robot-chat/byFid';
+const FILE_DOWNLOAD_URL_GROUP_PATH = '/api/v1/open-file-service/file/get/download/url/byFid';
+const BOS_GATEWAY = 'https://infoflow-open-gateway.baidu.com';
+const BOS_UPLOAD_PATH = '/im/bos/upload';
+const BOS_URL_PATH = '/im/bos/getUrl';
+const BOS_LINK_TTL_SECONDS = 86_400;
 
 function md5Hex(value) {
   return createHash('md5').update(String(value), 'utf8').digest('hex');
@@ -94,7 +100,34 @@ function isHttpUrl(value) {
   return typeof value === 'string' && /^https?:\/\//iu.test(value.trim());
 }
 
-function pushMedia(list, url, { name, size, mediaType: type } = {}) {
+const FILE_ID_KEYS = ['fid', 'FID', 'Fid', 'fileId', 'fileID', 'FileId', 'FileID', 'fileid', 'file_id'];
+const FILE_NAME_KEYS = ['fileName', 'filename', 'FileName', 'name', 'Name'];
+const FILE_SIZE_KEYS = ['fileSize', 'filesize', 'FileSize', 'size', 'Size'];
+const FILE_TYPE_KEYS = ['contentType', 'ContentType', 'contenttype', 'mimeType', 'MimeType', 'mimetype',
+  'fileType', 'FileType', 'filetype'];
+const FILE_URL_KEYS = ['url', 'URL', 'fileUrl', 'FileUrl', 'fileurl', 'downloadUrl', 'downloadurl',
+  'DownloadUrl', 'downloadURL', 'FileDownloadUrl', 'filedownloadurl'];
+
+function cleanFileId(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (typeof value !== 'string') return undefined;
+  const id = value.trim();
+  return id === '' ? undefined : id;
+}
+
+function parseJsonValue(value) {
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim();
+  if (!text.startsWith('{') && !text.startsWith('[')) return undefined;
+  try {
+    const parsed = JSON.parse(text);
+    return parsed !== null && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function pushMedia(list, url, { name, size, mediaType: type, requiresAuth = false } = {}) {
   const normalized = mediaUrl(url);
   if (normalized === null) return;
   list.push({
@@ -102,27 +135,119 @@ function pushMedia(list, url, { name, size, mediaType: type } = {}) {
     ...(name ? { name } : {}),
     ...(size !== undefined ? { size } : {}),
     ...(type ? { mediaType: type } : {}),
+    ...(requiresAuth ? { requiresAuth: true } : {}),
   });
+}
+
+function pushFile(list, descriptor) {
+  const url = descriptor?.url === undefined ? undefined : mediaUrl(descriptor.url);
+  const fid = cleanFileId(descriptor?.fid);
+  if (url === undefined && fid === undefined) return;
+  const name = mediaName(descriptor?.name) ?? 'ruliu-file';
+  const size = mediaSize(descriptor?.size);
+  const type = mediaType(descriptor?.mediaType);
+  if (url !== undefined && url !== null) {
+    list.push({
+      url,
+      ...(fid ? { fid } : {}),
+      ...(name ? { name } : {}),
+      ...(size !== undefined ? { size } : {}),
+      ...(type ? { mediaType: type } : {}),
+    });
+    return;
+  }
+  list.push({
+    fid,
+    ...(name ? { name } : {}),
+    ...(size !== undefined ? { size } : {}),
+    ...(type ? { mediaType: type } : {}),
+  });
+}
+
+function collectFileDescriptors(roots) {
+  const files = [];
+  const seenFids = new Set();
+  const seenUrls = new Set();
+  const visited = new Set();
+
+  const visit = (value, depth) => {
+    if (depth > 8 || value === null || value === undefined) return;
+    if (typeof value === 'string') {
+      const parsed = parseJsonValue(value);
+      if (parsed !== undefined) visit(parsed, depth + 1);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    if (typeof value !== 'object' || visited.has(value)) return;
+    visited.add(value);
+
+    const fid = cleanFileId(mediaField(value, FILE_ID_KEYS));
+    const objectType = String(mediaField(value, ['type', 'Type', 'msgType', 'MsgType']) ?? '').toLowerCase();
+    const isFileType = objectType === 'file' || objectType === 'share_file';
+    const url = isFileType ? mediaUrl(mediaField(value, FILE_URL_KEYS)) : null;
+    if (fid !== undefined || url !== null) {
+      const name = mediaName(mediaField(value, FILE_NAME_KEYS));
+      const size = mediaSize(mediaField(value, FILE_SIZE_KEYS));
+      const type = mediaType(mediaField(value, FILE_TYPE_KEYS));
+      const key = fid ?? url;
+      const seen = fid ? seenFids : seenUrls;
+      if (key && !seen.has(key)) {
+        seen.add(key);
+        pushFile(files, {
+          ...(fid ? { fid } : {}),
+          ...(url !== null ? { url } : {}),
+          ...(name ? { name } : {}),
+          ...(size !== undefined ? { size } : {}),
+          ...(type ? { mediaType: type } : {}),
+        });
+      }
+    }
+
+    for (const child of Object.values(value)) visit(child, depth + 1);
+  };
+
+  for (const root of roots) visit(root, 0);
+  return files;
+}
+
+/**
+ * Extract file descriptors from a Ruliu `getSingleMsg` content payload. The
+ * platform has used both flat `{ fid, fileName, ... }` file messages and
+ * `content.blocks` arrays, so this walks the content recursively.
+ */
+export function extractFilesFromContent(content) {
+  if (typeof content === 'string' && isHttpUrl(content)) {
+    return [{ url: mediaUrl(content) }];
+  }
+  return collectFileDescriptors([content]);
 }
 
 function extractPrivateImages(json) {
   const images = [];
   const type = String(json?.MsgType ?? json?.msgtype ?? '').toLowerCase();
+  const newUrl = mediaField(json, ['ImgDownloadurl', 'imgDownloadurl', 'imgDownloadUrl', 'ImgDownloadUrl']);
   const picUrl = mediaField(json, ['PicUrl', 'picurl', 'PicURL', 'ImageUrl', 'imageUrl', 'imageurl', 'ImageURL'])
     ?? (type === 'image' || type === 'img'
       ? (isHttpUrl(json?.Content) ? json.Content : isHttpUrl(json?.content) ? json.content : undefined)
       : undefined);
-  if (picUrl === undefined) return images;
-  pushMedia(images, picUrl, {
+  const url = newUrl ?? picUrl;
+  if (url === undefined) return images;
+  pushMedia(images, url, {
     name: mediaName(mediaField(json, ['FileName', 'filename', 'fileName', 'Name', 'name'])),
     size: mediaSize(mediaField(json, ['FileSize', 'filesize', 'fileSize', 'Size', 'size'])),
     mediaType: mediaType(mediaField(json, ['ContentType', 'contentType', 'MimeType', 'mimetype'])),
+    requiresAuth: newUrl !== undefined,
   });
   return images;
 }
 
 function extractPrivateFiles(json) {
   const type = String(json?.MsgType ?? json?.msgtype ?? '').toLowerCase();
+  const files = collectFileDescriptors([json]);
+  if (files.length > 0) return files;
   const nested = json?.File && typeof json.File === 'object' ? json.File
     : json?.file && typeof json.file === 'object' ? json.file : null;
   const urlKeys = ['FileUrl', 'fileUrl', 'fileurl', 'DownloadUrl', 'downloadUrl', 'downloadurl',
@@ -137,19 +262,19 @@ function extractPrivateFiles(json) {
   const nameKeys = ['FileName', 'filename', 'fileName', 'Name', 'name', 'FileId', 'fileid', 'fileID'];
   const sizeKeys = ['FileSize', 'filesize', 'fileSize', 'Size', 'size'];
   const typeKeys = ['ContentType', 'contentType', 'MimeType', 'mimetype'];
-  const files = [];
-  pushMedia(files, url, {
+  const legacyFiles = [];
+  pushFile(legacyFiles, {
+    url,
     name: mediaName(mediaField(json, nameKeys) ?? mediaField(nested, nameKeys)) ?? 'ruliu-file',
     size: mediaSize(mediaField(json, sizeKeys) ?? mediaField(nested, sizeKeys)),
     mediaType: mediaType(mediaField(json, typeKeys) ?? mediaField(nested, typeKeys)),
   });
-  return files;
+  return legacyFiles;
 }
 
 function extractGroupMedia(json) {
   const body = json?.message?.body;
   const images = [];
-  const files = [];
   const textParts = [];
   if (Array.isArray(body)) {
     for (const item of body) {
@@ -159,18 +284,14 @@ function extractGroupMedia(json) {
       } else if (type === 'FACE' || type === 'EMOJI' || type === 'EMOTION') {
         textParts.push('[表情]');
       } else if (type === 'IMAGE') {
-        pushMedia(images, mediaField(item, ['downloadurl', 'downloadUrl', 'downloadURL', 'url'])
-          ?? (isHttpUrl(item?.content) ? item.content : undefined), {
+        const newUrl = mediaField(item, ['imgDownloadurl', 'imgDownloadUrl', 'ImgDownloadurl']);
+        const url = newUrl ?? mediaField(item, ['downloadurl', 'downloadUrl', 'downloadURL', 'url'])
+          ?? (isHttpUrl(item?.content) ? item.content : undefined);
+        pushMedia(images, url, {
           name: mediaName(mediaField(item, ['filename', 'fileName', 'filename', 'name'])),
           size: mediaSize(mediaField(item, ['filesize', 'fileSize', 'size'])),
           mediaType: mediaType(mediaField(item, ['contenttype', 'contentType', 'mimetype', 'mimeType'])),
-        });
-      } else if (type === 'FILE') {
-        pushMedia(files, mediaField(item, ['downloadurl', 'downloadUrl', 'downloadURL', 'fileurl',
-          'fileUrl', 'url']) ?? (isHttpUrl(item?.content) ? item.content : undefined), {
-          name: mediaName(mediaField(item, ['filename', 'fileName', 'name'])) ?? 'ruliu-file',
-          size: mediaSize(mediaField(item, ['filesize', 'fileSize', 'size'])),
-          mediaType: mediaType(mediaField(item, ['contenttype', 'contentType', 'mimetype', 'mimeType'])),
+          requiresAuth: newUrl !== undefined,
         });
       }
     }
@@ -180,7 +301,33 @@ function extractGroupMedia(json) {
     const content = json?.message?.content ?? json?.content;
     if (typeof content === 'string') text = content.trim();
   }
+  const files = collectFileDescriptors([json]);
   return { text, images, files };
+}
+
+function groupMessageHasFile(json) {
+  const headerType = String(json?.message?.header?.msgtype ?? json?.message?.header?.MsgType ?? '').toLowerCase();
+  if (/file/u.test(headerType)) return true;
+  const body = json?.message?.body;
+  return Array.isArray(body) && body.some((item) => (
+    String(item?.type ?? item?.Type ?? '').toUpperCase() === 'FILE'
+  ));
+}
+
+function buildBosObjectKey(fileName) {
+  const extension = /\.[A-Za-z0-9]{1,8}$/u.exec(fileName)?.[0]?.toLowerCase() ?? '';
+  const date = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+  return `sdk-uploads/${date}/${randomUUID()}${extension}`;
+}
+
+function safeUploadFileName(value) {
+  const cleaned = String(value ?? '')
+    .replace(/[\\/]/gu, '_')
+    .replace(/[\u0000-\u001f\u007f]+/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .slice(0, 255);
+  return cleaned === '' ? 'ruliu-file' : cleaned;
 }
 
 function splitForIM(text, limit = RULIU_TEXT_MAX_CHARS) {
@@ -465,12 +612,182 @@ export class RuliuApi {
     return Array.isArray(items) ? (items[0] ?? null) : null;
   }
 
-  async sendText(chatId, text, { replyTo } = {}) {
+  /**
+   * Resolve a chat file's `fid` into a short-lived download URL. The bytes
+   * themselves still need the app access token in `x-openapi-gateway-identity`.
+   */
+  async getFileDownloadUrl({ fid, chatType, chatId, fileMsgId } = {}) {
+    const normalizedFid = cleanFileId(fid);
+    if (normalizedFid === undefined) {
+      const error = new Error('如流文件消息缺少 fid。');
+      error.code = 'ruliu-file-invalid';
+      throw error;
+    }
+    const group = chatType === 'group' || chatType === 2 || chatType === '2';
+    const groupChatId = group ? String(chatId ?? '') : '';
+    const groupMessageId = group ? String(fileMsgId ?? '') : '';
+    if (group && (groupChatId === '' || groupMessageId === '')) {
+      const error = new Error('如流群文件缺少群标识或消息 ID。');
+      error.code = 'ruliu-file-invalid';
+      throw error;
+    }
+    const accessToken = await this.getAccessToken();
+    const path = group ? FILE_DOWNLOAD_URL_GROUP_PATH : FILE_DOWNLOAD_URL_PRIVATE_PATH;
+    const body = group
+      ? { fid: normalizedFid, chatType: 2, chatId: groupChatId, fileMsgId: groupMessageId }
+      : { fid: normalizedFid, chatType: 1 };
+    let response;
+    try {
+      response = await this.#fetchImpl(`${this.#apiHost}${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer-${accessToken}`,
+        },
+        body: JSON.stringify(body),
+        signal: readSignal(this.#signal, this.#timeoutMs),
+      });
+    } catch (error) {
+      const wrapped = new Error('无法连接如流文件服务。', { cause: error });
+      wrapped.code = 'ruliu-network-error';
+      throw wrapped;
+    }
+    const raw = await response.text().catch(() => '');
+    let payload;
+    try { payload = JSON.parse(raw); } catch { payload = undefined; }
+    if (!responseOk(response, payload, raw)) {
+      const detail = String(payload?.msg ?? payload?.message ?? raw.slice(0, 200))
+        .replace(/[\r\n]+/gu, ' ').trim();
+      const error = new Error(`获取如流文件下载地址失败${detail ? `：${detail}` : '。'}`);
+      error.code = /(?:未授权|无权限|permission|forbidden)/iu.test(detail)
+        ? 'ruliu-file-permission-required'
+        : 'ruliu-file-download-url-failed';
+      throw error;
+    }
+    const top = payload?.data ?? payload;
+    const innerCode = top?.code;
+    const innerOk = innerCode === undefined || innerCode === null
+      || innerCode === 0 || innerCode === '0' || innerCode === 200 || innerCode === '200';
+    const data = top?.data ?? top;
+    const url = mediaUrl(data?.url);
+    if (!innerOk || url === null) {
+      const detail = String(top?.msg ?? top?.message ?? payload?.msg ?? payload?.message ?? '')
+        .replace(/[\r\n]+/gu, ' ').trim();
+      const error = new Error(`获取如流文件下载地址失败${detail ? `：${detail}` : '。'}`);
+      error.code = /(?:未授权|无权限|permission|forbidden)/iu.test(detail)
+        ? 'ruliu-file-permission-required'
+        : 'ruliu-file-download-url-failed';
+      throw error;
+    }
+    const fileName = typeof data?.fileName === 'string' && data.fileName.trim() !== ''
+      ? data.fileName.trim() : undefined;
+    const fileSize = Number(data?.fileSize);
+    return {
+      url,
+      ...(fileName ? { fileName } : {}),
+      ...(Number.isFinite(fileSize) ? { fileSize } : {}),
+    };
+  }
+
+  /**
+   * Upload an outbound file to Ruliu's BOS gateway and return a temporary
+   * download URL. Ruliu's bot API has no native file-message type, so callers
+   * deliver this URL in a message (the SDK exposes the same upload route).
+   */
+  async uploadFile({ bytes, fileName, expirationSeconds = BOS_LINK_TTL_SECONDS } = {}) {
+    const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes ?? new Uint8Array());
+    if (buffer.length === 0) {
+      const error = new Error('如流文件内容为空。');
+      error.code = 'artifact-empty';
+      throw error;
+    }
+    if (typeof FormData !== 'function' || typeof Blob !== 'function') {
+      const error = new Error('当前运行环境不支持上传如流文件。');
+      error.code = 'ruliu-file-upload-failed';
+      throw error;
+    }
+    const safeName = safeUploadFileName(fileName);
+    const objectKey = buildBosObjectKey(safeName);
+    const ttl = Math.min(86_400, Math.max(1, Number.isFinite(Number(expirationSeconds))
+      ? Math.trunc(Number(expirationSeconds)) : BOS_LINK_TTL_SECONDS));
+    const accessToken = await this.getAccessToken();
+    const form = new FormData();
+    form.append('file', new Blob([buffer], { type: 'application/octet-stream' }), safeName);
+    form.append('objectKey', objectKey);
+    const postHeaders = () => ({
+      authorization: `Bearer-${accessToken}`,
+      logid: randomUUID(),
+      'x-op-access-channel': 'node_sdk',
+    });
+    let uploadResponse;
+    try {
+      uploadResponse = await this.#fetchImpl(`${BOS_GATEWAY}${BOS_UPLOAD_PATH}`, {
+        method: 'POST',
+        headers: postHeaders(),
+        body: form,
+        signal: readSignal(this.#signal, this.#timeoutMs),
+      });
+    } catch (error) {
+      const wrapped = new Error('上传如流文件失败。', { cause: error });
+      wrapped.code = 'ruliu-file-upload-failed';
+      throw wrapped;
+    }
+    const uploadRaw = await uploadResponse.text().catch(() => '');
+    let uploadPayload;
+    try { uploadPayload = JSON.parse(uploadRaw); } catch { uploadPayload = undefined; }
+    const uploadCode = uploadPayload?.code;
+    const uploadOk = uploadResponse.ok && uploadPayload !== undefined
+      && (uploadCode === 200 || uploadCode === '200' || uploadCode === 0 || uploadCode === '0' || uploadCode === 'ok');
+    const uploadedKey = cleanFileId(uploadPayload?.data?.object_key ?? uploadPayload?.data?.objectKey);
+    if (!uploadOk || uploadedKey === undefined) {
+      const error = new Error('上传如流文件失败。');
+      error.code = 'ruliu-file-upload-failed';
+      throw error;
+    }
+    const query = new URLSearchParams({
+      objectKey: uploadedKey,
+      expirationSeconds: String(ttl),
+      responseContentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(safeName)}`,
+    });
+    let urlResponse;
+    try {
+      urlResponse = await this.#fetchImpl(`${BOS_GATEWAY}${BOS_URL_PATH}?${query.toString()}`, {
+        method: 'GET',
+        headers: postHeaders(),
+        signal: readSignal(this.#signal, this.#timeoutMs),
+      });
+    } catch (error) {
+      const wrapped = new Error('获取如流文件链接失败。', { cause: error });
+      wrapped.code = 'ruliu-file-url-failed';
+      throw wrapped;
+    }
+    const urlRaw = await urlResponse.text().catch(() => '');
+    let urlPayload;
+    try { urlPayload = JSON.parse(urlRaw); } catch { urlPayload = undefined; }
+    const urlCode = urlPayload?.code;
+    const urlOk = urlResponse.ok && urlPayload !== undefined
+      && (urlCode === 200 || urlCode === '200' || urlCode === 0 || urlCode === '0' || urlCode === 'ok');
+    const url = mediaUrl(urlPayload?.data?.url);
+    if (!urlOk || url === null) {
+      const error = new Error('获取如流文件链接失败。');
+      error.code = 'ruliu-file-url-failed';
+      throw error;
+    }
+    const effectiveTtl = Number(urlPayload?.data?.expiration_seconds);
+    return {
+      url,
+      objectKey: uploadedKey,
+      fileName: safeName,
+      expirationSeconds: Number.isFinite(effectiveTtl) && effectiveTtl > 0 ? effectiveTtl : ttl,
+    };
+  }
+
+  async sendText(chatId, text, { replyTo, format } = {}) {
     const content = String(text ?? '');
     if (content === '') return;
     const chunks = splitForIM(content);
     for (let index = 0; index < chunks.length; index += 1) {
-      await this.#sendOne(chatId, chunks[index], index === 0 ? replyTo : undefined);
+      await this.#sendOne(chatId, chunks[index], index === 0 ? replyTo : undefined, format);
     }
   }
 
@@ -531,7 +848,8 @@ export class RuliuApi {
     this.#logger?.debug?.('[dsh-im:ruliu] image sent', chatId, content.length);
   }
 
-  async #sendOne(chatId, content, replyTo) {
+  async #sendOne(chatId, content, replyTo, format = this.#messageFormat) {
+    const normalizedFormat = String(format ?? '').toLowerCase() === 'md' ? 'md' : 'text';
     const [kind, target] = String(chatId).split(':', 2);
     const accessToken = await this.getAccessToken();
     const headers = {
@@ -546,14 +864,14 @@ export class RuliuApi {
       const header = {
         toid: numericTarget,
         totype: 'GROUP',
-        msgtype: this.#messageFormat === 'md' ? 'MD' : 'TEXT',
+        msgtype: normalizedFormat === 'md' ? 'MD' : 'TEXT',
         clientmsgid: Date.now(),
         role: 'robot',
       };
       if (this.#agentId !== null) header.agentid = Number(this.#agentId);
       const message = {
         header,
-        body: [{ type: this.#messageFormat === 'md' ? 'MD' : 'TEXT', content }],
+        body: [{ type: normalizedFormat === 'md' ? 'MD' : 'TEXT', content }],
       };
       if (replyTo !== undefined && replyTo !== null && replyTo !== '') {
         message.reply = { messageid: String(replyTo), replytype: '1' };
@@ -561,8 +879,8 @@ export class RuliuApi {
       body = { message };
     } else {
       url = `${this.#apiHost}/api/v1/app/message/send`;
-      const payload = { touser: target, msgtype: this.#messageFormat };
-      payload[this.#messageFormat] = { content };
+      const payload = { touser: target, msgtype: normalizedFormat };
+      payload[normalizedFormat] = { content };
       if (this.#agentId !== null) payload.agentid = Number(this.#agentId);
       body = payload;
     }
@@ -648,7 +966,9 @@ export class RuliuApi {
       const text = textOfPrivate(plain.json);
       const images = extractPrivateImages(plain.json);
       const files = extractPrivateFiles(plain.json);
-      if (text === '' && images.length === 0 && files.length === 0) {
+      const msgType = String(plain.json.MsgType ?? plain.json.msgtype ?? '');
+      const needsFileDetail = files.length === 0 && /file/u.test(msgType);
+      if (text === '' && images.length === 0 && files.length === 0 && !needsFileDetail) {
         return { kind: 'ignore', reason: `非文本消息（MsgType=${String(plain.json.MsgType ?? '')}）` };
       }
       if (senderId === undefined || senderId === null || String(senderId) === '') {
@@ -665,6 +985,7 @@ export class RuliuApi {
         senderId: targetId,
         images,
         files,
+        ...(needsFileDetail ? { needsFileDetail: true } : {}),
       };
     }
 
@@ -679,7 +1000,8 @@ export class RuliuApi {
         ?? json?.groupid ?? header.toid ?? json?.toid;
       const senderId = header.fromuserid ?? header.fromUserId ?? json?.fromid ?? json?.FromUserId;
       const media = extractGroupMedia(json);
-      if (media.text === '' && media.images.length === 0 && media.files.length === 0) {
+      const needsFileDetail = media.files.length === 0 && groupMessageHasFile(json);
+      if (media.text === '' && media.images.length === 0 && media.files.length === 0 && !needsFileDetail) {
         return { kind: 'ignore', reason: `非文本群消息（msgtype=${String(header.msgtype ?? '')}）` };
       }
       if (groupId === undefined || groupId === null || String(groupId) === '') {
@@ -699,6 +1021,7 @@ export class RuliuApi {
         senderId: String(senderId),
         images: media.images,
         files: media.files,
+        ...(needsFileDetail ? { needsFileDetail: true } : {}),
       };
     }
 
@@ -728,7 +1051,8 @@ export class RuliuApi {
         return { kind: 'ignore', reason: '群消息缺少发送者' };
       }
       const media = extractGroupMedia(payload);
-      if (media.text === '' && media.images.length === 0 && media.files.length === 0) {
+      const needsFileDetail = media.files.length === 0 && groupMessageHasFile(payload);
+      if (media.text === '' && media.images.length === 0 && media.files.length === 0 && !needsFileDetail) {
         return { kind: 'ignore', reason: `非文本群消息（msgtype=${String(header.msgtype ?? '')}）` };
       }
       const targetId = String(groupId);
@@ -742,6 +1066,7 @@ export class RuliuApi {
         senderId: String(senderId),
         images: media.images,
         files: media.files,
+        ...(needsFileDetail ? { needsFileDetail: true } : {}),
       };
     }
     const senderId = payload.FromUserId ?? payload.fromuserid ?? payload.fromUserId
@@ -752,7 +1077,9 @@ export class RuliuApi {
     const text = textOfPrivate(payload);
     const images = extractPrivateImages(payload);
     const files = extractPrivateFiles(payload);
-    if (text === '' && images.length === 0 && files.length === 0) {
+    const msgType = String(payload.MsgType ?? payload.msgtype ?? '');
+    const needsFileDetail = files.length === 0 && /file/u.test(msgType);
+    if (text === '' && images.length === 0 && files.length === 0 && !needsFileDetail) {
       return { kind: 'ignore', reason: `非文本消息（MsgType=${String(payload.MsgType ?? '')}）` };
     }
     const targetId = String(senderId);
@@ -767,6 +1094,7 @@ export class RuliuApi {
       senderId: targetId,
       images,
       files,
+      ...(needsFileDetail ? { needsFileDetail: true } : {}),
     };
   }
 

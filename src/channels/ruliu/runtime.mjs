@@ -3,7 +3,7 @@ import { createConnectionDiagnostics, atConnectionStage } from '../shared/connec
 import { sendRememberedConnectionTest } from '../shared/connection-test.mjs';
 import { fetchImageBuffer } from '../shared/image-prompt.mjs';
 import { fetchFileStream } from '../shared/file-download.mjs';
-import { RuliuApi } from './ruliu-api.mjs';
+import { RuliuApi, extractFilesFromContent } from './ruliu-api.mjs';
 import { parseRuliuCredential } from './credentials.mjs';
 import { prepareRuliuImageBase64 } from './media.mjs';
 import { replaceFacePlaceholders } from './emoji.mjs';
@@ -13,6 +13,8 @@ import {
   ruliuCallbackPath,
 } from './callback-url.mjs';
 import { createRuliuBridgeStatus, RuliuHarnessBridge } from './ruliu-bridge.mjs';
+
+const RULIU_IMAGE_AUTH_HOSTS = ['api.im.baidu.com', 'apiin.im.baidu.com'];
 
 function chatIdFromTarget(target) {
   if (typeof target?.chatId === 'string' && target.chatId !== '') return target.chatId;
@@ -182,6 +184,7 @@ export class RuliuRuntime {
       const bot = {
         sendText: (target, text) => api.sendText(chatIdFromTarget(target), text),
         sendImage: (target, file) => this.#sendImage(target, file),
+        sendFile: (target, file) => this.#sendFile(target, file),
         sendTyping: () => Promise.resolve(),
       };
       this.#bridge = new RuliuHarnessBridge({
@@ -337,13 +340,20 @@ export class RuliuRuntime {
   }
 
   async #enrichParsed(parsed) {
-    if (!parsed || parsed.kind !== 'message' || typeof parsed.text !== 'string'
-      || !parsed.text.includes('[表情]') || !this.#api || !this.#credential) return parsed;
+    if (!parsed || parsed.kind !== 'message') return parsed;
+    const wantsFace = typeof parsed.text === 'string' && parsed.text.includes('[表情]');
+    const wantsFile = parsed.needsFileDetail === true;
+    if (!wantsFace && !wantsFile) return parsed;
+    if (!this.#api || !this.#credential) {
+      return wantsFile ? { kind: 'ignore', reason: '文件消息缺少如流连接信息' } : parsed;
+    }
     const group = parsed.chatType === 'group';
     const receiverType = group ? 2 : 7;
     const receiverId = group ? parsed.targetId : this.#credential.agentId;
     if (!parsed.senderId || receiverId === null || receiverId === undefined
-      || String(receiverId) === '' || !parsed.messageId) return parsed;
+      || String(receiverId) === '' || !parsed.messageId) {
+      return wantsFile ? { kind: 'ignore', reason: '文件消息缺少会话或消息标识' } : parsed;
+    }
     try {
       const item = await this.#api.getMessageDetail({
         fromId: parsed.senderId,
@@ -351,14 +361,29 @@ export class RuliuRuntime {
         receiverType,
         msgId: parsed.messageId,
       });
-      const blocks = item?.content?.blocks;
-      if (!Array.isArray(blocks)) return parsed;
-      const text = replaceFacePlaceholders(parsed.text, blocks);
-      if (text === parsed.text) return parsed;
-      return { ...parsed, text };
+      const next = { ...parsed };
+      delete next.needsFileDetail;
+      if (wantsFile) {
+        const files = extractFilesFromContent(item?.content ?? item);
+        if (files.length > 0) {
+          next.files = files;
+        } else {
+          this.#logger.warn?.('[dsh-im:ruliu] file detail did not contain a file descriptor');
+          if ((next.text ?? '') === '' && (next.images?.length ?? 0) === 0) {
+            return { kind: 'ignore', reason: '无法解析如流文件消息' };
+          }
+        }
+      }
+      if (wantsFace) {
+        const blocks = item?.content?.blocks;
+        if (Array.isArray(blocks)) {
+          next.text = replaceFacePlaceholders(parsed.text, blocks);
+        }
+      }
+      return next;
     } catch (error) {
-      this.#logger.warn?.('[dsh-im:ruliu] native emoji detail lookup failed:', error);
-      return parsed;
+      this.#logger.warn?.('[dsh-im:ruliu] message detail lookup failed:', error);
+      return wantsFile ? { kind: 'ignore', reason: '获取如流文件详情失败' } : parsed;
     }
   }
 
@@ -370,13 +395,59 @@ export class RuliuRuntime {
       ...(image.name ? { name: image.name } : {}),
       ...(image.mediaType ? { mediaType: image.mediaType } : {}),
       ...(Number.isFinite(image.size) ? { size: image.size } : {}),
-      load: (options = {}) => fetchImageBuffer(platformMediaUrl(image.url), { ...options }),
+      load: async (options = {}) => {
+        if (!image.requiresAuth) return fetchImageBuffer(platformMediaUrl(image.url), { ...options });
+        if (!this.#api) {
+          const error = new Error('如流机器人尚未连接');
+          error.code = 'bot-not-connected';
+          throw error;
+        }
+        const accessToken = await this.#api.getAccessToken();
+        return fetchImageBuffer(platformMediaUrl(image.url), {
+          ...options,
+          headers: { ...(options.headers ?? {}), authorization: `Bearer-${accessToken}` },
+          allowedHosts: RULIU_IMAGE_AUTH_HOSTS,
+        });
+      },
     }));
     const files = (parsed.files ?? []).map((file) => ({
       name: file.name ?? 'ruliu-file',
       ...(file.mediaType ? { mediaType: file.mediaType } : {}),
       ...(Number.isFinite(file.size) ? { size: file.size } : {}),
-      load: ({ signal } = {}) => fetchFileStream(platformMediaUrl(file.url), { signal }),
+      load: async ({ signal } = {}) => {
+        try {
+          if (typeof file.url === 'string' && file.url !== '') {
+            return await fetchFileStream(platformMediaUrl(file.url), { signal });
+          }
+          if (typeof file.fid === 'string' && file.fid !== '') {
+            if (!this.#api) {
+              const error = new Error('如流机器人尚未连接');
+              error.code = 'bot-not-connected';
+              throw error;
+            }
+            const accessToken = await this.#api.getAccessToken();
+            const resolved = await this.#api.getFileDownloadUrl({
+              fid: file.fid,
+              chatType: parsed.chatType,
+              chatId: parsed.chatType === 'group' ? parsed.targetId : undefined,
+              fileMsgId: parsed.messageId,
+            });
+            const stream = await fetchFileStream(platformMediaUrl(resolved.url), {
+              signal,
+              headers: { 'x-openapi-gateway-identity': `Bearer-${accessToken}` },
+            });
+            return {
+              ...stream,
+              ...(resolved.fileName ? { name: resolved.fileName } : {}),
+              ...(file.mediaType ? { mediaType: file.mediaType } : {}),
+            };
+          }
+          throw new Error('如流文件消息缺少下载地址和 fid。');
+        } catch (error) {
+          this.#logger.warn?.('[dsh-im:ruliu] file download failed:', String(error?.message ?? error));
+          throw error;
+        }
+      },
     }));
     const message = {
       messageId: parsed.messageId ?? `ruliu-${randomUUID()}`,
@@ -409,6 +480,28 @@ export class RuliuRuntime {
     }
     const base64 = await prepareRuliuImageBase64(file);
     await this.#api.sendImage(chatIdFromTarget(target), base64);
+    return { sent: true };
+  }
+
+  async #sendFile(target, file) {
+    if (!this.#status.ready || !this.#api) {
+      const error = new Error('如流机器人尚未连接');
+      error.code = 'bot-not-connected';
+      throw error;
+    }
+    const bytes = file?.bytes;
+    if (!bytes || bytes.length === 0) {
+      const error = new Error('如流文件内容为空。');
+      error.code = 'artifact-empty';
+      throw error;
+    }
+    const fileName = String(file?.fileName ?? 'ruliu-file')
+      .replace(/[\r\n]+/gu, ' ')
+      .trim() || 'ruliu-file';
+    const uploaded = await this.#api.uploadFile({ bytes, fileName });
+    const message = `文件：${fileName}\n`
+      + `临时下载链接（24 小时内有效）：\n${uploaded.url}`;
+    await this.#api.sendText(chatIdFromTarget(target), message, { format: 'md' });
     return { sent: true };
   }
 

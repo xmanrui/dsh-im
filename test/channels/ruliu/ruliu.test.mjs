@@ -5,6 +5,7 @@ import { createCipheriv, createHash } from 'node:crypto';
 import {
   RuliuApi,
   aesEcbDecrypt,
+  extractFilesFromContent,
 } from '../../../src/channels/ruliu/ruliu-api.mjs';
 import {
   parseRuliuCredential,
@@ -196,6 +197,85 @@ test('image and file fields become inbound media descriptors', () => {
   }]);
 });
 
+test('Ruliu auth image URLs and file ids are preserved', () => {
+  const api = makeApi();
+  const privateImage = api.parsePlainPayload({
+    MsgId: '1000000000000000101',
+    FromUserId: 'user-1',
+    MsgType: 'image',
+    ImgDownloadurl: 'https://api.im.baidu.com/api/v2/im/images?imgKey=abc',
+  }, { chatType: 'private' });
+  assert.equal(privateImage.kind, 'message');
+  assert.deepEqual(privateImage.images, [{
+    url: 'https://api.im.baidu.com/api/v2/im/images?imgKey=abc',
+    requiresAuth: true,
+  }]);
+
+  const privateFile = api.parsePlainPayload({
+    MsgId: '1000000000000000102',
+    FromUserId: 'user-1',
+    MsgType: 'file',
+    FileName: 'report.pdf',
+    Fid: 'FID-1',
+    FileSize: 1234,
+  }, { chatType: 'private' });
+  assert.equal(privateFile.kind, 'message');
+  assert.deepEqual(privateFile.files, [{
+    fid: 'FID-1',
+    name: 'report.pdf',
+    size: 1234,
+  }]);
+
+  const group = api.parsePlainPayload({
+    groupid: '1859713223686736501',
+    message: {
+      header: { fromuserid: 'user-2', msgtype: 'mixed' },
+      body: [
+        { type: 'IMAGE', imgDownloadurl: 'https://api.im.baidu.com/api/v2/im/images?imgKey=def' },
+        { type: 'FILE', fid: 'FID-2', fileName: 'group.pdf', fileSize: 321 },
+      ],
+    },
+  }, { chatType: 'group' });
+  assert.equal(group.kind, 'message');
+  assert.deepEqual(group.images, [{
+    url: 'https://api.im.baidu.com/api/v2/im/images?imgKey=def',
+    requiresAuth: true,
+  }]);
+  assert.deepEqual(group.files, [{
+    fid: 'FID-2',
+    name: 'group.pdf',
+    size: 321,
+  }]);
+});
+
+test('file messages without inline fid are deferred to message detail', () => {
+  const api = makeApi();
+  const privateFile = api.parsePlainPayload({
+    MsgId: '1000000000000000201',
+    FromUserId: 'user-1',
+    MsgType: 'file',
+  }, { chatType: 'private' });
+  assert.equal(privateFile.kind, 'message');
+  assert.equal(privateFile.needsFileDetail, true);
+  assert.deepEqual(privateFile.files, []);
+
+  const groupFile = api.parsePlainPayload({
+    groupid: '1859713223686736502',
+    message: {
+      header: { fromuserid: 'user-2', msgtype: 'file' },
+      body: [{ type: 'FILE' }],
+    },
+  }, { chatType: 'group' });
+  assert.equal(groupFile.kind, 'message');
+  assert.equal(groupFile.needsFileDetail, true);
+  assert.deepEqual(groupFile.files, []);
+
+  const detailFiles = extractFilesFromContent({
+    blocks: [{ type: 'file', fid: 'FID-3', fileName: 'detail.pdf', fileSize: 99 }],
+  });
+  assert.deepEqual(detailFiles, [{ fid: 'FID-3', name: 'detail.pdf', size: 99 }]);
+});
+
 test('decrypt fails safely when the AES key differs from Ruliu', () => {
   const api = makeApi();
   const wrongKey = Buffer.from('fedcba9876543210').toString('base64url');
@@ -256,6 +336,33 @@ test('sendText exchanges an access token and posts private and group messages', 
   assert.equal(groupBody.message.header.msgtype, 'MD');
   assert.equal(groupBody.message.header.agentid, 42);
   assert.equal(groupBody.message.body[0].content, 'group hello');
+});
+
+test('sendText can override the configured format for a file link', async () => {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push({ url, init });
+    if (url.endsWith('/api/v1/auth/app_access_token')) {
+      return new Response(JSON.stringify({
+        code: 'ok',
+        data: { app_access_token: 'access-token', expire: 7200 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ code: 'ok' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  const api = makeApi({ agentId: '42', messageFormat: 'text', fetchImpl });
+  await api.sendText('private:user-123', 'file link', { format: 'md' });
+  const privateBody = JSON.parse(requests[1].init.body);
+  assert.equal(privateBody.msgtype, 'md');
+  assert.equal(privateBody.md.content, 'file link');
+
+  await api.sendText('group:987', 'group link', { format: 'md' });
+  const groupBody = JSON.parse(requests[2].init.body);
+  assert.equal(groupBody.message.header.msgtype, 'MD');
+  assert.equal(groupBody.message.body[0].type, 'MD');
 });
 
 test('invalid application credentials surface a safe public error', async () => {
@@ -429,4 +536,145 @@ test('message detail resolves Ruliu native face placeholders', async () => {
   assert.equal(detailUrl.searchParams.get('receiverType'), '7');
   assert.equal(detailUrl.searchParams.get('msgId'), '1000000000000000001');
   assert.equal(detailRequest.init.headers.authorization, 'Bearer-access-token');
+});
+
+test('file fid download URLs resolve private and group files', async () => {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push({ url, init });
+    if (String(url).endsWith('/api/v1/auth/app_access_token')) {
+      return new Response(JSON.stringify({
+        code: 'ok',
+        data: { app_access_token: 'access-token', expire: 7200 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (String(url).endsWith('/open-file-service/file/get/download/url/robot-chat/byFid')) {
+      return new Response(JSON.stringify({
+        code: 'ok',
+        data: {
+          code: 200,
+          data: { url: 'https://files.example/private', fileName: 'report.pdf', fileSize: 12 },
+        },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (String(url).endsWith('/open-file-service/file/get/download/url/byFid')) {
+      return new Response(JSON.stringify({
+        code: 'ok',
+        data: {
+          code: 0,
+          data: { url: 'https://files.example/group', fileName: 'group.pdf', fileSize: 34 },
+        },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error(`unexpected request ${url}`);
+  };
+  const api = makeApi({ agentId: '12345', fetchImpl });
+
+  const privateFile = await api.getFileDownloadUrl({ fid: 'FID-1', chatType: 'private' });
+  assert.deepEqual(privateFile, {
+    url: 'https://files.example/private',
+    fileName: 'report.pdf',
+    fileSize: 12,
+  });
+  const privateRequest = requests[1];
+  assert.equal(privateRequest.url,
+    'https://api.im.baidu.com/api/v1/open-file-service/file/get/download/url/robot-chat/byFid');
+  assert.equal(privateRequest.init.method, 'POST');
+  assert.equal(privateRequest.init.headers.authorization, 'Bearer-access-token');
+  assert.deepEqual(JSON.parse(privateRequest.init.body), { fid: 'FID-1', chatType: 1 });
+
+  const groupFile = await api.getFileDownloadUrl({
+    fid: 'FID-2',
+    chatType: 'group',
+    chatId: '987',
+    fileMsgId: 'msg-1',
+  });
+  assert.deepEqual(groupFile, {
+    url: 'https://files.example/group',
+    fileName: 'group.pdf',
+    fileSize: 34,
+  });
+  const groupRequest = requests[2];
+  assert.equal(groupRequest.url,
+    'https://api.im.baidu.com/api/v1/open-file-service/file/get/download/url/byFid');
+  assert.deepEqual(JSON.parse(groupRequest.init.body), {
+    fid: 'FID-2',
+    chatType: 2,
+    chatId: '987',
+    fileMsgId: 'msg-1',
+  });
+  await assert.rejects(() => api.getFileDownloadUrl({}), { code: 'ruliu-file-invalid' });
+});
+
+test('outbound files upload to the Ruliu BOS gateway and return a link', async () => {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push({ url, init });
+    if (String(url).endsWith('/api/v1/auth/app_access_token')) {
+      return new Response(JSON.stringify({
+        code: 'ok',
+        data: { app_access_token: 'access-token', expire: 7200 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (String(url) === 'https://infoflow-open-gateway.baidu.com/im/bos/upload') {
+      return new Response(JSON.stringify({
+        code: 200,
+        data: { object_key: init.body.get('objectKey') },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (String(url).startsWith('https://infoflow-open-gateway.baidu.com/im/bos/getUrl')) {
+      return new Response(JSON.stringify({
+        code: 200,
+        data: { url: 'https://files.example/download', expiration_seconds: 86400 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error(`unexpected request ${url}`);
+  };
+  const api = makeApi({ fetchImpl });
+  const result = await api.uploadFile({
+    bytes: Buffer.from('hello'),
+    fileName: 'quarterly report.pdf',
+  });
+  assert.equal(result.url, 'https://files.example/download');
+  assert.match(result.objectKey, /^sdk-uploads\/\d{8}\/[0-9a-f-]+\.pdf$/u);
+  assert.equal(result.fileName, 'quarterly report.pdf');
+  assert.equal(result.expirationSeconds, 86400);
+
+  const uploadForm = requests[1].init.body;
+  assert.equal(uploadForm instanceof FormData, true);
+  assert.equal(uploadForm.get('objectKey'), result.objectKey);
+  const uploaded = uploadForm.get('file');
+  assert.equal(uploaded.name, 'quarterly report.pdf');
+  assert.equal(await uploaded.text(), 'hello');
+  assert.equal(requests[1].init.headers.authorization, 'Bearer-access-token');
+
+  const urlRequest = new URL(requests[2].url);
+  assert.equal(urlRequest.pathname, '/im/bos/getUrl');
+  assert.equal(urlRequest.searchParams.get('objectKey'), result.objectKey);
+  assert.equal(urlRequest.searchParams.get('expirationSeconds'), '86400');
+  assert.equal(
+    urlRequest.searchParams.get('responseContentDisposition'),
+    "attachment; filename*=UTF-8''quarterly%20report.pdf",
+  );
+  assert.equal(requests[2].init.headers.authorization, 'Bearer-access-token');
+});
+
+test('file download URL failures surface a permission error', async () => {
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith('/api/v1/auth/app_access_token')) {
+      return new Response(JSON.stringify({
+        code: 'ok',
+        data: { app_access_token: 'access-token', expire: 7200 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({
+      code: 'plat.clientError',
+      msg: 'api未授权',
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const api = makeApi({ fetchImpl });
+  await assert.rejects(() => api.getFileDownloadUrl({ fid: 'FID-1', chatType: 'private' }), (error) => (
+    error.code === 'ruliu-file-permission-required'
+    && error.message.includes('api未授权')
+  ));
 });
