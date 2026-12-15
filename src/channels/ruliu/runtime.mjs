@@ -1,0 +1,437 @@
+import { randomUUID } from 'node:crypto';
+import { createConnectionDiagnostics, atConnectionStage } from '../shared/connection-error.mjs';
+import { sendRememberedConnectionTest } from '../shared/connection-test.mjs';
+import { fetchImageBuffer } from '../shared/image-prompt.mjs';
+import { fetchFileStream } from '../shared/file-download.mjs';
+import { RuliuApi } from './ruliu-api.mjs';
+import { parseRuliuCredential } from './credentials.mjs';
+import { prepareRuliuImageBase64 } from './media.mjs';
+import { replaceFacePlaceholders } from './emoji.mjs';
+import {
+  RULIU_DEFAULT_CALLBACK_PORT,
+  resolveRuliuCallbackUrl,
+  ruliuCallbackPath,
+} from './callback-url.mjs';
+import { createRuliuBridgeStatus, RuliuHarnessBridge } from './ruliu-bridge.mjs';
+
+function chatIdFromTarget(target) {
+  if (typeof target?.chatId === 'string' && target.chatId !== '') return target.chatId;
+  const route = target?.route ?? target;
+  if (route?.userId !== undefined && route?.userId !== null && String(route.userId) !== '') {
+    return `private:${String(route.userId)}`;
+  }
+  if (route?.groupId !== undefined && route?.groupId !== null && String(route.groupId) !== '') {
+    return `group:${String(route.groupId)}`;
+  }
+  const error = new Error('如流投递目标无效。');
+  error.code = 'invalid-target';
+  throw error;
+}
+
+function platformMediaUrl(value) {
+  try {
+    const target = new URL(value);
+    if (target.protocol === 'http:'
+      && (target.hostname === 'im.baidu.com' || target.hostname.endsWith('.im.baidu.com'))) {
+      target.protocol = 'https:';
+      return target.href;
+    }
+  } catch {
+    // Let the shared downloader report the malformed URL.
+  }
+  return value;
+}
+
+export function createRuliuRuntimeStatus() {
+  return {
+    startedAt: null,
+    ready: false,
+    connectionState: 'idle',
+    harnessReachable: false,
+    lastCheckedAt: null,
+    lastConnectedAt: null,
+    lastError: null,
+    error: null,
+    callbackUrl: null,
+    callbackError: null,
+    ...createRuliuBridgeStatus(),
+  };
+}
+
+export class RuliuRuntime {
+  #config;
+  #token;
+  #harness;
+  #state;
+  #contextEnhancement;
+  #accessPolicy;
+  #logger;
+  #diagnostics;
+  #replyTimeoutMs;
+  #callbackServer;
+  #callbackListenPort;
+  #callbackBaseUrl;
+  #autoRegisterCallback;
+  #messageFormat;
+  #transport;
+  #wsGateway;
+  #createWebSocketClient;
+  #credential;
+  #createApi;
+  #status = createRuliuRuntimeStatus();
+  #api;
+  #bridge;
+  #ws;
+  #abortController;
+  #stopped = true;
+  #routeRegistered = false;
+
+  constructor({
+    config,
+    token,
+    harness,
+    state,
+    contextEnhancement,
+    accessPolicy,
+    logger = console,
+    replyTimeoutMs = 600_000,
+    callbackServer,
+    callbackListenPort = RULIU_DEFAULT_CALLBACK_PORT,
+    callbackBaseUrl = '',
+    autoRegisterCallback = true,
+    messageFormat = 'text',
+    transport = 'webhook',
+    wsGateway = 'infoflow-open-gateway.baidu.com',
+    createWebSocketClient = null,
+    createApi = (options) => new RuliuApi(options),
+  }) {
+    if (!config || !token || !harness || !state || !callbackServer) {
+      throw new TypeError('RuliuRuntime requires config, credential, Harness, state, and callbackServer');
+    }
+    this.#config = config;
+    this.#token = token;
+    this.#harness = harness;
+    this.#state = state;
+    this.#contextEnhancement = contextEnhancement;
+    this.#accessPolicy = accessPolicy;
+    this.#logger = logger;
+    this.#diagnostics = createConnectionDiagnostics({ channel: 'ruliu', logger });
+    this.#replyTimeoutMs = replyTimeoutMs;
+    this.#callbackServer = callbackServer;
+    this.#callbackListenPort = callbackListenPort;
+    this.#callbackBaseUrl = callbackBaseUrl;
+    this.#autoRegisterCallback = autoRegisterCallback !== false;
+    this.#messageFormat = messageFormat;
+    this.#transport = transport === 'websocket' ? 'websocket' : 'webhook';
+    this.#wsGateway = String(wsGateway || 'infoflow-open-gateway.baidu.com');
+    this.#createWebSocketClient = createWebSocketClient;
+    this.#createApi = createApi;
+  }
+
+  get status() {
+    return structuredClone(this.#status);
+  }
+
+  async sendConnectionTest(text) {
+    if (!this.#status.ready || !this.#api) {
+      const error = new Error('如流机器人尚未连接');
+      error.code = 'test-target-unavailable';
+      throw error;
+    }
+    await sendRememberedConnectionTest({
+      state: this.#state,
+      text,
+      channelLabel: '如流',
+      send: (target, value) => this.#api.sendText(chatIdFromTarget(target), value),
+    });
+  }
+
+  async sendProactiveText(target, text, options = {}) {
+    if (!this.#status.ready || !this.#api) {
+      const error = new Error('如流机器人尚未连接');
+      error.code = 'bot-not-connected';
+      throw error;
+    }
+    await this.#api.sendText(chatIdFromTarget(target), text);
+    return { sent: true };
+  }
+
+  async start() {
+    if (this.#status.ready) return this.status;
+    await this.stop();
+    this.#stopped = false;
+    this.#status.startedAt = new Date().toISOString();
+    this.#status.connectionState = 'connecting';
+    this.#status.error = null;
+    this.#status.lastError = null;
+    this.#status.callbackError = null;
+    this.#abortController = new AbortController();
+    try {
+      const credential = parseRuliuCredential(this.#token);
+      this.#credential = credential;
+      await atConnectionStage('harness.check', () => this.#harness.ensureRunning());
+      this.#status.harnessReachable = true;
+      this.#api = this.#createApi({
+        ...credential,
+        messageFormat: this.#messageFormat,
+        logger: this.#logger,
+        signal: this.#abortController.signal,
+      });
+      await this.#api.getAccessToken();
+      const api = this.#api;
+      const bot = {
+        sendText: (target, text) => api.sendText(chatIdFromTarget(target), text),
+        sendImage: (target, file) => this.#sendImage(target, file),
+        sendTyping: () => Promise.resolve(),
+      };
+      this.#bridge = new RuliuHarnessBridge({
+        bot,
+        harness: this.#harness,
+        state: this.#state,
+        contextEnhancement: this.#contextEnhancement,
+        accessPolicy: this.#accessPolicy,
+        status: this.#status,
+        logger: this.#logger,
+        replyTimeoutMs: this.#replyTimeoutMs,
+        signal: this.#abortController.signal,
+      });
+      this.#status.callbackUrl = null;
+      let callbackUrl = null;
+      if (this.#transport === 'websocket') {
+        await this.#connectWebSocket(credential);
+        if (this.#autoRegisterCallback) {
+          // The official SDK waits briefly after the WebSocket opens before
+          // switching the bot's callback mode, giving the gateway time to
+          // register the connection.
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+          const result = await api.enableWebSocket({ token: credential.checkToken });
+          if (!result.ok) {
+            const error = new Error(`切换如流长连接失败：${result.message}`);
+            error.code = 'ruliu-ws-mode-failed';
+            throw error;
+          }
+        }
+      } else {
+        callbackUrl = resolveRuliuCallbackUrl({
+          callbackBaseUrl: this.#callbackBaseUrl,
+          callbackListenPort: this.#callbackListenPort,
+          botId: this.#config.botId,
+        });
+        this.#status.callbackUrl = callbackUrl;
+        this.#callbackServer.registerRoute({
+          botId: this.#config.botId,
+          path: ruliuCallbackPath(this.#config.botId),
+          onRequest: (request, raw) => this.#handleWebhook(request, raw),
+        });
+        this.#routeRegistered = true;
+        if (this.#callbackServer.listening !== true) await this.#callbackServer.start();
+      }
+      this.#status.ready = true;
+      this.#status.connectionState = 'connected';
+      this.#status.lastConnectedAt = Date.now();
+      this.#diagnostics.clear?.();
+      if (this.#transport === 'webhook' && this.#autoRegisterCallback && callbackUrl) {
+        try {
+          const result = await api.registerCallback({
+            callbackUrl,
+            checkToken: credential.checkToken,
+            encodingAESKey: credential.encodingAESKey,
+          });
+          if (!result.ok) {
+            this.#status.callbackError = result.message;
+            this.#logger.warn?.('[dsh-im:ruliu] automatic callback registration failed:', result.message);
+          }
+        } catch (error) {
+          this.#status.callbackError = String(error?.message ?? error);
+          this.#logger.warn?.('[dsh-im:ruliu] automatic callback registration failed:', error);
+        }
+      }
+      return this.status;
+    } catch (error) {
+      this.#status.ready = false;
+      this.#status.connectionState = 'failed';
+      const publicError = this.#diagnostics.report(error, {
+        operation: 'connection.restore',
+        reuse: true,
+        botId: this.#config?.botId,
+        automatic: true,
+      }).publicError;
+      this.#status.error = publicError;
+      this.#status.lastError = publicError.message;
+      await this.stop();
+      throw error;
+    }
+  }
+
+  async stop() {
+    this.#stopped = true;
+    this.#abortController?.abort();
+    this.#abortController = null;
+    try {
+      this.#ws?.disconnect?.();
+    } catch (error) {
+      this.#logger.warn?.('[dsh-im:ruliu] WebSocket disconnect failed:', error);
+    }
+    this.#ws = null;
+    this.#credential = null;
+    if (this.#routeRegistered && this.#callbackServer) {
+      this.#callbackServer.unregisterRoute(this.#config.botId);
+      this.#routeRegistered = false;
+    }
+    if (this.#callbackServer?.listening === true && this.#callbackServer.routeCount() === 0) {
+      await this.#callbackServer.stop().catch(() => undefined);
+    }
+    this.#bridge = null;
+    this.#api = null;
+    this.#status.ready = false;
+    if (this.#status.connectionState !== 'failed') this.#status.connectionState = 'idle';
+  }
+
+  async #connectWebSocket(credential) {
+    let WSClient;
+    if (typeof this.#createWebSocketClient === 'function') {
+      WSClient = null;
+    } else {
+      const sdk = await import('@core-workspace/infoflow-sdk-nodejs');
+      WSClient = sdk.WSClient ?? sdk.default?.WSClient;
+      if (typeof WSClient !== 'function') {
+        throw new Error('如流长连接需要 @core-workspace/infoflow-sdk-nodejs 的 WSClient。');
+      }
+    }
+    const sdkLogger = {
+      error: (...args) => this.#logger.error?.('[dsh-im:ruliu-ws]', ...args),
+      warn: (...args) => this.#logger.warn?.('[dsh-im:ruliu-ws]', ...args),
+      info: () => {},
+      debug: () => {},
+      trace: () => {},
+    };
+    const options = {
+      appId: credential.appKey,
+      appKey: credential.appKey,
+      appSecret: credential.appSecret,
+      baseUrl: credential.apiHost,
+      wsGateway: this.#wsGateway,
+      logger: sdkLogger,
+    };
+    const ws = typeof this.#createWebSocketClient === 'function'
+      ? this.#createWebSocketClient(options)
+      : new WSClient(options);
+    if (!ws || typeof ws.connect !== 'function') {
+      throw new Error('如流 WebSocket 客户端创建失败。');
+    }
+    this.#ws = ws;
+    ws.on('private.*', (event) => this.#handleWebSocketEvent(event));
+    ws.on('group.*', (event) => this.#handleWebSocketEvent(event));
+    await ws.connect();
+  }
+
+  async #handleWebSocketEvent(event) {
+    const data = event?.data;
+    let parsed = this.#api?.parsePlainPayload(data?.raw, { chatType: data?.chatType });
+    if (parsed?.kind === 'message') parsed = await this.#enrichParsed(parsed);
+    if (parsed?.kind === 'ignore') {
+      this.#logger.info?.('[dsh-im:ruliu] ignored inbound:', parsed.reason);
+      return;
+    }
+    this.#acceptParsed(parsed);
+  }
+
+  async #enrichParsed(parsed) {
+    if (!parsed || parsed.kind !== 'message' || typeof parsed.text !== 'string'
+      || !parsed.text.includes('[表情]') || !this.#api || !this.#credential) return parsed;
+    const group = parsed.chatType === 'group';
+    const receiverType = group ? 2 : 7;
+    const receiverId = group ? parsed.targetId : this.#credential.agentId;
+    if (!parsed.senderId || receiverId === null || receiverId === undefined
+      || String(receiverId) === '' || !parsed.messageId) return parsed;
+    try {
+      const item = await this.#api.getMessageDetail({
+        fromId: parsed.senderId,
+        receiverId,
+        receiverType,
+        msgId: parsed.messageId,
+      });
+      const blocks = item?.content?.blocks;
+      if (!Array.isArray(blocks)) return parsed;
+      const text = replaceFacePlaceholders(parsed.text, blocks);
+      if (text === parsed.text) return parsed;
+      return { ...parsed, text };
+    } catch (error) {
+      this.#logger.warn?.('[dsh-im:ruliu] native emoji detail lookup failed:', error);
+      return parsed;
+    }
+  }
+
+  #acceptParsed(parsed) {
+    if (!parsed || parsed.kind !== 'message') return;
+    const kind = parsed.chatType === 'group' ? 'group' : 'direct';
+    const target = { chatId: parsed.chatId };
+    const images = (parsed.images ?? []).map((image) => ({
+      ...(image.name ? { name: image.name } : {}),
+      ...(image.mediaType ? { mediaType: image.mediaType } : {}),
+      ...(Number.isFinite(image.size) ? { size: image.size } : {}),
+      load: (options = {}) => fetchImageBuffer(platformMediaUrl(image.url), { ...options }),
+    }));
+    const files = (parsed.files ?? []).map((file) => ({
+      name: file.name ?? 'ruliu-file',
+      ...(file.mediaType ? { mediaType: file.mediaType } : {}),
+      ...(Number.isFinite(file.size) ? { size: file.size } : {}),
+      load: ({ signal } = {}) => fetchFileStream(platformMediaUrl(file.url), { signal }),
+    }));
+    const message = {
+      messageId: parsed.messageId ?? `ruliu-${randomUUID()}`,
+      providerMessageId: parsed.messageId,
+      conversationId: parsed.targetId,
+      kind,
+      senderId: parsed.senderId,
+      senderName: parsed.senderId,
+      content: parsed.text,
+      controlText: parsed.text,
+      addressed: true,
+      plainText: parsed.text !== '' && images.length === 0 && files.length === 0,
+      images,
+      files,
+      replyTarget: target,
+      connectionTestTarget: target,
+    };
+    setImmediate(() => {
+      void this.#bridge?.accept(message).catch((error) => {
+        this.#logger.warn?.('[dsh-im:ruliu] inbound message handling failed:', error);
+      });
+    });
+  }
+
+  async #sendImage(target, file) {
+    if (!this.#status.ready || !this.#api) {
+      const error = new Error('如流机器人尚未连接');
+      error.code = 'bot-not-connected';
+      throw error;
+    }
+    const base64 = await prepareRuliuImageBase64(file);
+    await this.#api.sendImage(chatIdFromTarget(target), base64);
+    return { sent: true };
+  }
+
+  async #handleWebhook(request, raw) {
+    if (!this.#api || this.#stopped) {
+      return { kind: 'reply', status: 503, body: 'route not ready' };
+    }
+    let parsed;
+    try {
+      parsed = this.#api.parseInbound(request, raw);
+    } catch (error) {
+      this.#logger.warn?.('[dsh-im:ruliu] inbound parse failed:', error);
+      return { kind: 'reply', status: 500, body: 'failed to parse message' };
+    }
+    if (parsed?.kind === 'reply') return parsed;
+    if (parsed?.kind === 'ignore') {
+      this.#logger.info?.('[dsh-im:ruliu] ignored inbound:', parsed.reason);
+      return null;
+    }
+    if (parsed?.kind !== 'message') return null;
+    void this.#enrichParsed(parsed).then((enriched) => this.#acceptParsed(enriched)).catch((error) => {
+      this.#logger.warn?.('[dsh-im:ruliu] inbound enrichment failed:', error);
+    });
+    return null;
+  }
+}

@@ -26,6 +26,7 @@ export const CHANNELS = Object.freeze([
   { key: 'imessage', dir: 'imessage' },
   { key: 'email', dir: 'email' },
   { key: 'matrix', dir: 'matrix' },
+  { key: 'ruliu', dir: 'ruliu' },
   { key: 'office', dir: 'office' },
 ]);
 

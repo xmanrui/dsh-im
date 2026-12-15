@@ -143,6 +143,9 @@ function sanitizePublic(value) {
 function operationError(channel, error) {
   const workspaceError = publicWorkspaceError(error);
   if (workspaceError) return workspaceError;
+  if (typeof error?.code === 'string' && error.code.startsWith('ruliu-')) {
+    return { code: error.code, message: error.message };
+  }
   if (error?.code === 'webhook-configured') {
     return { code: 'webhook-configured', message: error.message };
   }

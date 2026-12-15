@@ -3,6 +3,7 @@ import {
   WeixinLogoGlyph, FeishuLogoGlyph, DingtalkLogoGlyph, WecomLogoGlyph, QqLogoGlyph,
   SlackLogoGlyph, TelegramLogoGlyph, DiscordLogoGlyph, WhatsappLogoGlyph, OfficeLogoGlyph,
   IMessageLogoGlyph, MatrixLogoGlyph,
+  RuliuLogoGlyph,
 } from './channel-logos.js';
 
 const GLYPHS = Object.freeze({
@@ -17,6 +18,7 @@ const GLYPHS = Object.freeze({
   whatsapp: [WhatsappLogoGlyph, '#25d366'],
   imessage: [IMessageLogoGlyph, '#3478f6'],
   matrix: [MatrixLogoGlyph, '#1a8f6f'],
+  ruliu: [RuliuLogoGlyph, '#4987F4'],
   office: [OfficeLogoGlyph, '#f97316'],
 });
 const CHANNEL_ATTR = 'data-dsh-im-session-channel';

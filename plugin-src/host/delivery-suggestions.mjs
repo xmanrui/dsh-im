@@ -13,6 +13,7 @@ const CHANNELS = new Set([
   'whatsapp',
   'imessage',
   'matrix',
+  'ruliu',
 ]);
 
 function isRecord(value) {
@@ -97,6 +98,13 @@ function matrixSuggestion(key) {
   return { kind: 'thread', route: { roomId: room[1], threadId: room[2] } };
 }
 
+function ruliuSuggestion(key) {
+  return simpleSuggestion(key, [
+    ['direct', 'user', 'userId'],
+    ['group', 'group', 'groupId'],
+  ]);
+}
+
 /** Convert one persisted conversation key into a stable proactive-delivery route. */
 export function deliverySuggestionFromConversationKey(channel, key) {
   if (!CHANNELS.has(channel) || typeof key !== 'string') return null;
@@ -141,6 +149,8 @@ export function deliverySuggestionFromConversationKey(channel, key) {
     }
     case 'matrix':
       return matrixSuggestion(key.replace(/^(direct|group):/, ''));
+    case 'ruliu':
+      return ruliuSuggestion(key);
     default:
       return null;
   }
@@ -164,6 +174,7 @@ export function privateDeliverySuggestionFromConversationKey(channel, key) {
     whatsapp: 'direct',
     imessage: 'direct',
     matrix: 'dm',
+    ruliu: 'direct',
   }[channel];
   if (!privatePrefix || prefix !== privatePrefix) return null;
   return deliverySuggestionFromConversationKey(channel, key);

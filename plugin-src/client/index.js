@@ -16,6 +16,7 @@ import {
   IMessageLogoGlyph,
   EmailLogoGlyph,
   MatrixLogoGlyph,
+  RuliuLogoGlyph,
 } from './channel-logos.js';
 import { DINGTALK_RPC_CHANNEL } from './channels/dingtalk/api.js';
 import { DingtalkSettingsTab } from './channels/dingtalk/index.js';
@@ -58,6 +59,9 @@ import { installEmailStyles } from './channels/email/styles.js';
 import { MATRIX_RPC_CHANNEL } from './channels/matrix/api.js';
 import { MatrixSettingsTab } from './channels/matrix/index.js';
 import { installMatrixStyles } from './channels/matrix/styles.js';
+import { RULIU_RPC_CHANNEL } from './channels/ruliu/api.js';
+import { RuliuSettingsTab } from './channels/ruliu/index.js';
+import { installRuliuStyles } from './channels/ruliu/styles.js';
 import { en, h, IM_LOCALE_NAMESPACE, installImRussianLocale, setImTranslator, zh } from './i18n.js';
 import {
   HOST_LANGUAGE_RPC_CHANNEL,
@@ -121,6 +125,7 @@ const CHANNELS = Object.freeze([
   { id: 'discord', label: 'Discord' },
   { id: 'whatsapp', label: 'WhatsApp' },
   { id: 'wecomApp', label: '企业微信应用', note: '（实验功能）' },
+  { id: 'ruliu', label: '如流', note: '（实验功能）' },
   { id: 'imessage', label: 'iMessage', note: '（实验功能）' },
   { id: 'email', label: '邮箱', note: '（实验功能）' },
   { id: 'matrix', label: 'Matrix', note: '（实验功能）' },
@@ -189,6 +194,11 @@ function MatrixLogo() {
     h(MatrixLogoGlyph));
 }
 
+function RuliuLogo() {
+  return h('span', { className: 'dim-logo dim-logoRuliu', 'aria-hidden': 'true' },
+    h(RuliuLogoGlyph));
+}
+
 function OfficeLogo() {
   return h('span', { className: 'dim-logo dim-logoOffice', 'aria-hidden': 'true' },
     h(OfficeLogoGlyph));
@@ -208,6 +218,7 @@ function ChannelLogo({ channel }) {
   if (channel === 'imessage') return h(IMessageLogo);
   if (channel === 'email') return h(EmailLogo);
   if (channel === 'matrix') return h(MatrixLogo);
+  if (channel === 'ruliu') return h(RuliuLogo);
   return h(OfficeLogo);
 }
 
@@ -239,6 +250,7 @@ export function IMSettingsTab({
   telegramRpcCall,
   wecomRpcCall,
   wecomAppRpcCall,
+  ruliuRpcCall,
   weixinRpcCall,
   whatsappRpcCall,
   officeRpcCall,
@@ -301,6 +313,7 @@ export function IMSettingsTab({
     telegramRpcCall,
     wecomRpcCall,
     wecomAppRpcCall,
+    ruliuRpcCall,
     weixinRpcCall,
     whatsappRpcCall,
     officeRpcCall,
@@ -334,6 +347,7 @@ export function IMSettingsTab({
     updateRpcCall,
     wecomRpcCall,
     wecomAppRpcCall,
+    ruliuRpcCall,
     weixinRpcCall,
     whatsappRpcCall,
   ]);
@@ -491,6 +505,8 @@ export function IMSettingsTab({
                             ? h(EmailSettingsTab, { rpcCall: rpcCalls.emailRpcCall })
                           : active.id === 'matrix'
                             ? h(MatrixSettingsTab, { rpcCall: rpcCalls.matrixRpcCall })
+                          : active.id === 'ruliu'
+                            ? h(RuliuSettingsTab, { rpcCall: rpcCalls.ruliuRpcCall })
                           : h(OfficeSettingsTab, { rpcCall: rpcCalls.officeRpcCall }))),
     ),
   ));
@@ -552,6 +568,7 @@ export function apply(ctx) {
       installIMessageStyles(),
       installEmailStyles(),
       installMatrixStyles(),
+      installRuliuStyles(),
       installOfficeStyles(),
       installImStyles(),
     ];
@@ -599,6 +616,8 @@ export function apply(ctx) {
     managementRpc(ctx.connection, SLACK_RPC_CHANNEL, endpoint, payload, signal);
   const officeRpcCall = (endpoint, payload, signal) =>
     managementRpc(ctx.connection, OFFICE_RPC_CHANNEL, endpoint, payload, signal);
+  const ruliuRpcCall = (endpoint, payload, signal) =>
+    managementRpc(ctx.connection, RULIU_RPC_CHANNEL, endpoint, payload, signal);
   const updateRpcCall = (endpoint, payload, signal) =>
     managementRpc(ctx.connection, UPDATE_RPC_CHANNEL, endpoint, payload, signal);
   const deliveryRpcCall = (endpoint, payload, signal) =>
@@ -627,6 +646,7 @@ export function apply(ctx) {
     telegramRpcCall,
     wecomRpcCall,
     wecomAppRpcCall,
+    ruliuRpcCall,
     weixinRpcCall,
     whatsappRpcCall,
     imessageRpcCall,

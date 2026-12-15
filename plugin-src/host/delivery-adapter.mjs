@@ -26,6 +26,7 @@ const CHANNELS = new Set([
   'imessage',
   'email',
   'matrix',
+  'ruliu',
 ]);
 
 export function supportsDeliveryChannel(channel) {
@@ -136,6 +137,9 @@ function normalizeRoute(channel, kind, route) {
     case 'imessage':
       oneOf(kind, ['user']);
       return routeWithStrings(route, ['chatGuid']);
+    case 'ruliu':
+      oneOf(kind, ['user', 'group']);
+      return routeWithStrings(route, kind === 'user' ? ['userId'] : ['groupId']);
     case 'email': {
       oneOf(kind, ['user']);
       const normalized = routeWithStrings(route, ['address']);

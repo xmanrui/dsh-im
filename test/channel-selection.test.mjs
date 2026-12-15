@@ -92,5 +92,5 @@ test('the stub plugin only intercepts dropped channel entries', async () => {
 
 test('the build log names what went in', () => {
   assert.equal(describeSelection(parseChannelSelection(undefined)), `channels: all ${CHANNEL_KEYS.length}`);
-  assert.match(describeSelection(parseChannelSelection('feishu')), /^channels: feishu \(stubbed: 13\)$/u);
+  assert.match(describeSelection(parseChannelSelection('feishu')), /^channels: feishu \(stubbed: 14\)$/u);
 });

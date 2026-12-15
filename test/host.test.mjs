@@ -10,7 +10,7 @@ const NO_CHANNELS = Object.freeze({
   applyFeishu: async () => {}, applyWeixin: async () => {}, applyDingtalk: async () => {},
   applyWecom: async () => {}, applyWecomApp: async () => {}, applyQq: async () => {},
   applySlack: async () => {}, applyDiscord: async () => {}, applyWhatsapp: async () => {},
-  applyIMessage: async () => {}, applyOffice: async () => {},
+  applyIMessage: async () => {}, applyRuliu: async () => {}, applyOffice: async () => {},
 });
 
 test('Host forwards its management authority to both general settings and updates', async () => {
@@ -355,6 +355,7 @@ const CHANNELS = [
   ['imessage', 'applyIMessage'],
   ['email', 'applyEmail'],
   ['matrix', 'applyMatrix'],
+  ['ruliu', 'applyRuliu'],
   ['office', 'applyOffice'],
 ];
 

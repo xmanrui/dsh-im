@@ -119,12 +119,32 @@ Connect IM bots to DeepSeek Harness by scanning a QR code, using an App Manifest
 | WhatsApp | 使用手机 WhatsApp 扫码关联设备 | WhatsApp Web 长连接。默认仅响应账号自聊，也可选择指定联系人或开放响应。群聊仅在被 @ 或回复机器人消息时触发，主人普通发言不触发。LID（`@lid`）自聊直接发送完整回答，不显示“正在输入”和逐步预览。其他聊天保留原有的已读和输入提示，每秒编辑同一条消息显示工具进度和回答，编辑失败时发送完整文字。长回复自动分段。 |
 | iMessage | 在 macOS Messages.app 中登录 iMessage，并按[渠道说明](docs/imessage.md)授予本机权限 | 使用 macOS 原生 Messages.app 收发文本私聊；不依赖 BlueBubbles；每个 macOS 用户账户使用一个本机 iMessage 身份 |
 | Matrix（实验功能） | 填写 homeserver 地址，并提供访问令牌，或用户 ID 与密码 | CS API 长轮询接收；私聊直接回复，房间被 @ 后响应，支持线程回复、HTML 白名单富文本与编辑式流式输出，可回传图片和结果文件；包含实验性房间消息加解密，限制见下文 |
+| 如流（实验功能） | 在如流开放平台创建企业机器人，填写 AppKey、AppSecret、Agent ID；可按需填写回调配置的 Check Token、EncodingAESKey。默认使用 HTTP 回调，也可通过配置启用长连接 | HTTP 回调或长连接接收文本与图片（入站文件按下载地址尽力接收）；通过开放 API 回复文本和图片（图片以 base64 发送，单张原始字节不超过 1 MB，超过时用 sharp 压缩/转换）；复用 DSH-IM 的会话、命令、文本审批与提问流程；普通文件出站接口未公开，语音暂不支持 |
 
 WhatsApp 会保存最近 2,000 条机器人群消息的标识，重启后仍可通过引用这些消息唤醒机器人。升级前未记录或已超出保留范围的历史消息不会作为唤醒依据；请 @ 机器人或回复其新消息。
 
 Matrix 加密目前仅供非敏感测试：默认 optional 模式尝试启动加密引擎，失败时跳过收到的加密消息；required 模式在引擎启动失败时拒绝连接。尚未实现交互式设备验证、密钥备份、SSSS 或媒体附件内容加密，本次发布未验证真实 homeserver／Element 互通，请勿将其视为完整的端到端保密保障。
 
 企业微信自建应用的回调基址、代理地址和企业可信 IP 配置，见[企业微信自建应用接入说明](docs/企业微信自建应用接入.md)。
+
+如流渠道默认在 `0.0.0.0:30988` 监听回调路径 `/dsh-im-ruliu/<botId>`，并在连接机器人时尝试自动调用如流开放平台接口注册回调。若推导出的地址不可达，请在 profile 的 `xmanrui-dsh-im` 配置中设置 `ruliu.callbackBaseUrl`（例如 `http://10.0.0.5:30988`）后重启 DSH，或在如流后台手动填写机器人卡片显示的地址；`ruliu.callbackListenHost`、`ruliu.callbackListenPort`、`ruliu.autoRegisterCallback`、`ruliu.messageFormat` 也可按需修改。如流 API 默认使用 `https://api.im.baidu.com`，内网环境可在接入表单中改为 `http://apiin.im.baidu.com`。
+
+如果本机或内网地址无法被如流服务器访问（常见于笔记本），在 profile 的 `xmanrui-dsh-im` 配置中启用长连接：
+
+```yaml
+- id: xmanrui-dsh-im
+  config:
+    ruliu:
+      transport: websocket
+      # 可选：内网网关
+      # wsGateway: infoflow-open-gateway.baidu.com
+```
+
+连接时插件会使用如流 WebSocket 网关接收事件，并调用如流接口把机器人切换为长连接模式；长连接模式不要求回调地址可达。
+
+如流图片：私聊回调读取 `MsgType=image` 的 `PicUrl`，群聊读取 `IMAGE` 元素的 `downloadurl`，下载后进入 DSH-IM 的图片输入流程；出站图片按如流单聊 `msgtype=image` / 群聊 `IMAGE` 消息发送。普通文件消息在如流机器人开放 API 中没有公开的发送接口，因此结果文件暂时无法作为如流附件回传；入站文件会尝试从 `FileUrl`/`downloadurl` 等常见字段读取并交给 DSH-IM 文件流程，但该字段未经真实报文验证。
+
+如流原生表情在实时消息中会被服务端压缩为 `[表情]` 占位；插件会在收到这类消息时调用消息详情接口，把占位还原为表情名称（例如 `[送花花]`）。普通 Unicode 表情（😀👍🌸）可直接收发；如流机器人公开 API 没有发送原生表情/表情包的消息类型，出站仍以 Unicode 文本或图片为准。
 
 其他 IM 平台可继续按同一渠道适配器结构接入。
 
