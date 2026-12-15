@@ -66,15 +66,21 @@ export function ThinkingTracesSettings({
   const checked = account.thinkingTraces !== false;
   const storedNumbering = account.thinkingNumbering === true;
   const storedInterval = normalizeThinkingIntervalSeconds(account.thinkingIntervalSeconds);
+  const storedCheckButton = account.thinkingCheckButton === true;
   // 两个新控件共用一个 RPC，所以各自提交时都要带上对方的当前值。
   const [draft, setDraft] = React.useState({
     thinkingNumbering: storedNumbering,
     thinkingIntervalSeconds: storedInterval,
+    thinkingCheckButton: storedCheckButton,
   });
   // 另一个标签页保存过、或重连之后，服务端存的值才是准的。
   React.useEffect(() => {
-    setDraft({ thinkingNumbering: storedNumbering, thinkingIntervalSeconds: storedInterval });
-  }, [storedNumbering, storedInterval]);
+    setDraft({
+      thinkingNumbering: storedNumbering,
+      thinkingIntervalSeconds: storedInterval,
+      thinkingCheckButton: storedCheckButton,
+    });
+  }, [storedNumbering, storedInterval, storedCheckButton]);
   const [saving, setSaving] = React.useState(false);
   const endpoint = endpoints?.setThinkingCadence;
   const commit = async (patch) => {
@@ -88,7 +94,11 @@ export function ThinkingTracesSettings({
       await onChanged?.({ silent: true });
     } catch {
       // 服务端存的值仍然作准：界面回到它，免得显示一个没保存的节奏。
-      setDraft({ thinkingNumbering: storedNumbering, thinkingIntervalSeconds: storedInterval });
+      setDraft({
+        thinkingNumbering: storedNumbering,
+        thinkingIntervalSeconds: storedInterval,
+        thinkingCheckButton: storedCheckButton,
+      });
     } finally {
       setSaving(false);
     }
@@ -149,6 +159,18 @@ export function ThinkingTracesSettings({
         key: value,
         value: String(value),
       }, value === 0 ? '不限制（0）' : String(value))))),
+    h('label', { className: 'dim-accountSettingsRow' },
+      h('span', { className: 'dim-accountSettingsText' },
+        h('span', { className: 'dim-accountSettingsLabel' }, '在思考帧上显示「检查」按钮'),
+        h('span', { className: 'dim-accountSettingsHelp' },
+          '点击后若该轮已结束，就把这一帧换成最终回答；进行中则不做任何事')),
+      h('input', {
+        type: 'checkbox',
+        className: 'dim-accountSettingsSwitch',
+        checked: draft.thinkingCheckButton,
+        disabled: Boolean(busy) || saving,
+        onChange: (event) => { void commit({ thinkingCheckButton: event.target.checked }); },
+      })),
     h(SendLimitField, {
       account,
       busy: Boolean(busy),
