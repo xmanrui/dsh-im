@@ -200,6 +200,11 @@ const deliverySyncSettingsSource = await readFile(
   resolve(root, 'plugin-src/client/delivery-sync-settings.js'),
   'utf8',
 );
+// The per-channel proxy section owns three ordinary checkboxes: two in the
+// channel proxy form and one in the channel-row toggle. Nothing in it is a
+// switch template.
+const proxySettingsSource = await readFile(resolve(root, 'plugin-src/client/proxy-settings.js'), 'utf8');
+const channelProxyToggleSource = await readFile(resolve(root, 'plugin-src/client/channel-proxy-toggle.js'), 'utf8');
 const otherClientSources = clientSources
   .replace(contextEditorSource, '')
   .replace(deliverySettingsSource, '')
@@ -207,7 +212,9 @@ const otherClientSources = clientSources
   .replace(thinkingTracesSource, '')
   .replace(botGeneralSettingsSource, '')
   .replace(conversationDirectorySettingsSource, '')
-  .replace(deliverySyncSettingsSource, '');
+  .replace(deliverySyncSettingsSource, '')
+  .replace(proxySettingsSource, '')
+  .replace(channelProxyToggleSource, '');
 if (/role:\s*["']switch|type:\s*["']checkbox/.test(otherClientSources)
   || (deliverySettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 2
   || /role:\s*["']switch["']/u.test(deliverySettingsSource)
@@ -219,9 +226,13 @@ if (/role:\s*["']switch|type:\s*["']checkbox/.test(otherClientSources)
   || (conversationDirectorySettingsSource.match(/role:\s*["']switch["']/g) ?? []).length !== 1
   || (deliverySyncSettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
   || /role:\s*["']switch["']/u.test(deliverySyncSettingsSource)
+  || (proxySettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 2
+  || /role:\s*["']switch["']/u.test(proxySettingsSource)
+  || (channelProxyToggleSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
+  || /role:\s*["']switch["']/u.test(channelProxyToggleSource)
   || (client.match(/role:\s*["']switch["']/g) ?? []).length !== 5
-  || (client.match(/type:\s*["']checkbox["']/g) ?? []).length !== 11) {
-  throw new Error('checkable inputs must be limited to context enhancement, Session sync, email settings, Telegram thinking traces, Feishu panel settings, QQ voice, reply content, conversation-directory settings, the delivery-target picker, and the Delivery tab');
+  || (client.match(/type:\s*["']checkbox["']/g) ?? []).length !== 14) {
+  throw new Error('checkable inputs must be limited to context enhancement, Session sync, email settings, Telegram thinking traces, Feishu panel settings, QQ voice, reply content, conversation-directory settings, the delivery-target picker, the Delivery tab, and the per-channel proxy section');
 }
 if (!host.includes('bot.voice.set') || !client.includes('bot.voice.set')
   || !host.includes('src/channels/qq/voice-worker.mjs')) {
