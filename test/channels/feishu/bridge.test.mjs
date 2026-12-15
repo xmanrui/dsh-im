@@ -1392,6 +1392,85 @@ test('bridge hands a native Feishu file source to the current Harness turn', asy
   assert.deepEqual(sent, ['文件已收到']);
 });
 
+test('bridge hands every file embedded in a Feishu post to the current Harness turn', async () => {
+  const fixture = stateFixture([['p2p:ou_user', 'session-post-file']]);
+  const payloads = {
+    file_post_first: Buffer.from('first-post-file'),
+    file_post_second: Buffer.from('second-post-file'),
+  };
+  const downloads = [];
+  const asked = [];
+  const sent = [];
+  const client = {
+    im: { v1: {
+      messageResource: { get: async (request) => {
+        downloads.push(request);
+        return { getReadableStream: () => Readable.from([payloads[request.path.file_key]]) };
+      } },
+      message: { create: async (request) => {
+        sent.push(JSON.parse(request.data.content).text);
+        return { code: 0, data: { message_id: 'om_post_file_reply' } };
+      } },
+    } },
+  };
+  const bridge = new FeishuHarnessBridge({
+    client,
+    channel: {},
+    harness: {
+      sessionExists: async () => true,
+      ask: async (sessionId, prompt, options) => {
+        assert.equal(options.files.length, 2);
+        const files = [];
+        for (const file of options.files) {
+          const { stream } = await file.load({ signal: options.signal });
+          const chunks = [];
+          for await (const chunk of stream) chunks.push(chunk);
+          files.push({ name: file.name, bytes: Buffer.concat(chunks) });
+        }
+        asked.push({ sessionId, prompt, files });
+        return '两个附件已收到';
+      },
+    },
+    state: fixture.state,
+    status: bridgeStatus(),
+    allowedSenderOpenIds: new Set(['ou_user']),
+  });
+
+  await bridge.accept(event('om_post_file_input', '', {
+    message_type: 'post',
+    content: JSON.stringify({
+      content: [
+        [{ tag: 'text', text: '基本实验试剂参考：' }],
+        [
+          { tag: 'file', file_key: 'file_post_first', file_name: 'first.pdf' },
+          { tag: 'file', file_key: 'file_post_second', file_name: 'second.pdf' },
+        ],
+      ],
+    }),
+  }));
+  await bridge.waitForIdle();
+
+  assert.deepEqual(downloads, [
+    {
+      path: { message_id: 'om_post_file_input', file_key: 'file_post_first' },
+      params: { type: 'file' },
+    },
+    {
+      path: { message_id: 'om_post_file_input', file_key: 'file_post_second' },
+      params: { type: 'file' },
+    },
+  ]);
+  assert.deepEqual(asked, [{
+    sessionId: 'session-post-file',
+    prompt: '基本实验试剂参考：',
+    files: [
+      { name: 'first.pdf', bytes: payloads.file_post_first },
+      { name: 'second.pdf', bytes: payloads.file_post_second },
+    ],
+  }]);
+  assert.deepEqual(sent, ['两个附件已收到']);
+});
+
 test('bridge tells users to grant im:message:readonly when Feishu rejects image access', async () => {
   const fixture = stateFixture([['p2p:ou_user', 'session-image-permission']]);
   const sent = [];
