@@ -973,6 +973,8 @@ const EN = Object.freeze({
   '编号思考帧': 'Number trace frames',
   '在每帧前加上本轮序号；被节奏跳过的帧也计数，所以编号会跳号（需先打开思考过程留痕）': 'Prefix each frame with its number in the turn; paced-away frames still count, so numbers jump. Requires thinking traces.',
   '最多每隔多久发送一帧（秒）': 'Send at most one frame every (seconds)',
+  '在思考帧上显示「检查」按钮': 'Show a Check button on trace frames',
+  '点击后若该轮已结束，就把这一帧换成最终回答；进行中则不做任何事': 'When pressed, replaces this frame with the final answer if the turn has ended; does nothing while it is still running',
   '突发时只发送窗口里最新的一帧，过期的帧丢弃，不排队也不重发': 'A burst sends only its latest frame; stale frames are dropped, not queued or resent',
   '不限制（0）': 'No limit (0)',
   '请提交有效的思考帧节奏设置。': 'Submit a valid trace cadence setting.',

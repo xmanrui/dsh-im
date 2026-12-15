@@ -362,12 +362,13 @@ test('the settings card renders the numbering switch and the interval select', a
   }));
   assert.match(markup, /编号思考帧/);
   assert.match(markup, /最多每隔多久发送一帧（秒）/);
+  assert.match(markup, /在思考帧上显示「检查」按钮/);
   assert.match(markup, /<select[^>]*class="dim-accountSettingsSelect"/);
   assert.match(markup, /<option value="0">不限制（0）<\/option>/);
   assert.match(markup, /<option value="5" selected="">5<\/option>/);
   assert.match(markup, /<option value="60">60<\/option>/);
-  // Two switches now: thinking traces and frame numbering.
-  assert.equal((markup.match(/type="checkbox"/g) ?? []).length, 2);
+  // Three switches now: thinking traces, frame numbering and the Check button.
+  assert.equal((markup.match(/type="checkbox"/g) ?? []).length, 3);
   assert.equal(calls.length, 0, 'rendering must not save anything');
 });
 
@@ -431,9 +432,11 @@ test('the combined settings card saves cadence and the send limit through their 
   assert.deepEqual(calls, [
     { endpoint: 'bot.thinking-cadence.set', payload: {
       botId: 'telegram_test', thinkingNumbering: true, thinkingIntervalSeconds: 7,
+      thinkingCheckButton: false,
     } },
     { endpoint: 'bot.thinking-cadence.set', payload: {
       botId: 'telegram_test', thinkingNumbering: false, thinkingIntervalSeconds: 7,
+      thinkingCheckButton: false,
     } },
     { endpoint: 'bot.send-limit.set', payload: { botId: 'telegram_test', sendLimitPerMinute: 12 } },
   ]);
@@ -639,4 +642,157 @@ test('a window that expired unseen is cleared, so its overdue timer cannot relea
   );
   await advance(t, 4_000);
   assert.deepEqual(events, ['edit 1. one', 'edit 3. three', 'edit 4. four']);
+});
+
+// --- Check button on trace frames -----------------------------------------
+
+test('thinkingCheckButton defaults off, survives save/reload and preserves itself when omitted', async (t) => {
+  const fixture = await controllerFixture(t);
+  assert.equal(fixture.controller.status().bots[0].thinkingCheckButton, false);
+  const saved = await fixture.controller.setThinkingCadence(fixture.botId, {
+    thinkingNumbering: false,
+    thinkingIntervalSeconds: 0,
+    thinkingCheckButton: true,
+  });
+  assert.equal(saved.bots[0].thinkingCheckButton, true);
+  assert.equal(fixture.configStore.get(fixture.botId).thinkingCheckButton, true);
+  assert.equal(fixture.runtimeRecords.at(-1).config.thinkingCheckButton, true,
+    'the runtime restarts with the Check button set');
+  const reloaded = await new TelegramConfigStore(fixture.configPath).load();
+  assert.equal(reloaded.get(fixture.botId).thinkingCheckButton, true);
+  // Older clients send only the original two fields and must not switch it off.
+  const omitted = await fixture.controller.setThinkingCadence(fixture.botId, {
+    thinkingNumbering: true,
+    thinkingIntervalSeconds: 3,
+  });
+  assert.equal(omitted.bots[0].thinkingCheckButton, true);
+});
+
+test('the cadence RPC accepts the optional Check button flag and rejects a non-boolean', async (t) => {
+  const fixture = await controllerFixture(t);
+  const handler = createTokenBotRpcHandler(fixture.controller, { channel: 'Telegram' });
+  assert.equal(validThinkingCadencePayload({
+    botId: fixture.botId,
+    thinkingNumbering: true,
+    thinkingIntervalSeconds: 5,
+    thinkingCheckButton: true,
+  }), true);
+  assert.equal(validThinkingCadencePayload({
+    botId: fixture.botId,
+    thinkingNumbering: true,
+    thinkingIntervalSeconds: 5,
+    thinkingCheckButton: 'yes',
+  }), false);
+  const accepted = await handler(TOKEN_BOT_ENDPOINTS.setThinkingCadence, {
+    botId: fixture.botId,
+    thinkingNumbering: true,
+    thinkingIntervalSeconds: 5,
+    thinkingCheckButton: true,
+  });
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.value.bots[0].thinkingCheckButton, true);
+});
+
+test('the settings card saves the Check button switch through the cadence endpoint', async (t) => {
+  const { act, create } = await import('react-test-renderer');
+  const calls = [];
+  let renderer;
+  await act(async () => {
+    renderer = create(React.createElement(ThinkingTracesSettings, {
+      account: {
+        botId: 'telegram_test',
+        thinkingTraces: true,
+        thinkingNumbering: false,
+        thinkingIntervalSeconds: 5,
+        thinkingCheckButton: false,
+      },
+      rpcCall: async (endpoint, payload) => {
+        calls.push({ endpoint, payload });
+        return { ok: true, value: {} };
+      },
+      endpoints: { setThinkingCadence: 'bot.thinking-cadence.set' },
+    }));
+  });
+  t.after(() => act(() => renderer.unmount()));
+  await act(async () => {
+    renderer.root.findAllByProps({ type: 'checkbox' })[2].props.onChange({
+      target: { checked: true },
+    });
+  });
+  assert.deepEqual(calls, [{
+    endpoint: 'bot.thinking-cadence.set',
+    payload: {
+      botId: 'telegram_test',
+      thinkingNumbering: false,
+      thinkingIntervalSeconds: 5,
+      thinkingCheckButton: true,
+    },
+  }]);
+});
+
+test('every thinking frame carries the Check keyboard when the stream is opened with traceMarkup', async () => {
+  const calls = [];
+  const api = {
+    sendMessage: async (params) => {
+      calls.push(params);
+      return { message_id: 5000 + calls.length };
+    },
+  };
+  const client = new TelegramBotClient({ api, signal: undefined, logger: quietLogger });
+  const traceMarkup = {
+    inline_keyboard: [[{ text: 'Проверить', callback_data: 'cad|im-cadence-1' }]],
+  };
+  const stream = client.openThinkingStream({ chatId: 42 }, { traceMarkup });
+  await stream.sendThinking('one');
+  await stream.sendToolTrace('bash', { command: 'pwd' });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map((call) => call.replyMarkup), [traceMarkup, traceMarkup]);
+});
+
+test('replaceMessage rewrites a frame in place and clears its keyboard', async () => {
+  const edits = [];
+  const markupEdits = [];
+  const api = {
+    editMessageReplyMarkup: async (params) => { markupEdits.push(params); },
+    editMessageText: async (params) => { edits.push(params); },
+  };
+  const client = new TelegramBotClient({ api, signal: undefined, logger: quietLogger });
+  await client.replaceMessage({ chatId: 42 }, 77, {
+    kind: 'text', text: '**готовый ответ**', format: 'markdown',
+  });
+  assert.equal(markupEdits.length, 1);
+  assert.equal(markupEdits[0].messageId, 77);
+  assert.deepEqual(markupEdits[0].replyMarkup, { inline_keyboard: [] });
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].messageId, 77);
+  assert.equal(edits[0].richMessage.markdown, '**готовый ответ**');
+});
+
+test('the progress placeholder is created with the Check keyboard', async () => {
+  const calls = [];
+  const edits = [];
+  const markupEdits = [];
+  const api = {
+    sendMessage: async (params) => {
+      calls.push(params);
+      return { message_id: 501 };
+    },
+    editMessageText: async (params) => { edits.push(params); },
+    editMessageReplyMarkup: async (params) => { markupEdits.push(params); },
+  };
+  const client = new TelegramBotClient({ api, signal: undefined, logger: quietLogger });
+  const traceMarkup = {
+    inline_keyboard: [[{ text: 'Проверить', callback_data: 'cad|im-cadence-1' }]],
+  };
+  const stream = await client.openDeliveryStream({ chatId: 42 }, { traceMarkup });
+  await stream.update({ kind: 'text', text: '正在使用bash…', format: 'plain' });
+  await stream.update({ kind: 'text', text: 'Собираю результат…', format: 'plain' });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].replyMarkup, traceMarkup);
+  assert.equal(edits.length, 2, 'both cadence frames look like text messages');
+  assert.deepEqual(edits.map((edit) => edit.replyMarkup), [traceMarkup, traceMarkup],
+    'every later frame keeps the Check keyboard');
+  await stream.update({ kind: 'text', text: '**иногда** markdown', format: 'markdown' });
+  assert.deepEqual(markupEdits.at(-1).replyMarkup, traceMarkup,
+    'a rich frame restores the keyboard separately');
 });

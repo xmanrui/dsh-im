@@ -898,6 +898,72 @@ export class TelegramBotClient {
     }
   }
 
+  /**
+   * Replace an already delivered message (a thinking-trace frame) with the
+   * turn's final answer in place, clearing its inline keyboard. Long answers
+   * keep the overflow as ordinary follow-up messages, so nothing is truncated.
+   */
+  async replaceMessage(target, providerMessageId, block = {}) {
+    const messageId = Number(providerMessageId);
+    if (!Number.isSafeInteger(messageId)) {
+      throw new TypeError('Telegram message id must be a safe integer');
+    }
+    const text = typeof block?.text === 'string' ? block.text.trim() : '';
+    if (!text) throw new TypeError('Telegram replacement text must be non-empty');
+    if (block?.format === 'markdown') {
+      let chunks;
+      try {
+        chunks = splitTelegramRichMarkdown(text);
+      } catch (error) {
+        this.#logger?.warn?.('[dsh-im:telegram] Rich Markdown could not be prepared for a replacement; using plain text', error);
+        return this.replaceMessage(target, providerMessageId, { text, format: 'plain' });
+      }
+      // A rich message cannot carry an inline keyboard, so the old frame's
+      // keyboard is cleared separately before the text is replaced.
+      try {
+        await this.#api.editMessageReplyMarkup({
+          chatId: target.chatId,
+          messageId,
+          replyMarkup: { inline_keyboard: [] },
+          signal: this.#signal,
+        });
+      } catch (error) {
+        if (!isMessageNotModified(error)) throw error;
+      }
+      try {
+        await this.#api.editMessageText({
+          chatId: target.chatId,
+          messageId,
+          richMessage: { markdown: chunks[0].markdown },
+          signal: this.#signal,
+        });
+      } catch (error) {
+        if (!isMessageNotModified(error)) throw error;
+      }
+      if (chunks.length > 1) {
+        await this.#sendRich(target, createTextDeliveryBlock(
+          chunks.slice(1).map((chunk) => chunk.source).join(''),
+          'markdown',
+        ));
+      }
+      return { providerMessageIds: [String(messageId)] };
+    }
+    const chunks = splitTelegramRegularText(text);
+    try {
+      await this.#api.editMessageText({
+        chatId: target.chatId,
+        messageId,
+        text: chunks[0],
+        replyMarkup: { inline_keyboard: [] },
+        signal: this.#signal,
+      });
+    } catch (error) {
+      if (!isMessageNotModified(error)) throw error;
+    }
+    if (chunks.length > 1) await this.sendText(target, chunks.slice(1).join(''));
+    return { providerMessageIds: [String(messageId)] };
+  }
+
   /** Stop the client-side spinner on a pressed button. */
   async answerInteractionCallback(callbackQueryId, notice) {
     await this.#api.answerCallbackQuery({
@@ -1116,7 +1182,7 @@ export class TelegramBotClient {
     return this.#sendRich(target, createTextDeliveryBlock(value));
   }
 
-  async openDeliveryStream(target) {
+  async openDeliveryStream(target, { traceMarkup = null } = {}) {
     // Real messages keep the Android composer available for /stop and /steer;
     // private-chat Rich Drafts can block sending for the whole turn (#276).
     const placeholder = await this.#api.sendMessage({
@@ -1124,6 +1190,7 @@ export class TelegramBotClient {
       text: t('正在处理…'),
       replyToMessageId: target.replyToMessageId,
       messageThreadId: target.messageThreadId,
+      ...(traceMarkup ? { replyMarkup: traceMarkup } : {}),
       signal: this.#signal,
     });
     const messageId = placeholder?.message_id;
@@ -1136,6 +1203,7 @@ export class TelegramBotClient {
           chatId: target.chatId,
           messageId,
           text: block.text,
+          ...(traceMarkup ? { replyMarkup: traceMarkup } : {}),
           signal: this.#signal,
         });
         return deliveryResult('text-fallback', [String(messageId)]);
@@ -1146,6 +1214,25 @@ export class TelegramBotClient {
         richMessage: { markdown: toTelegramRichMarkdown(block.text) },
         signal: this.#signal,
       });
+      // `editMessageText` replaces the keyboard unless one is supplied; a rich
+      // message cannot carry one in the same call, so restore it separately.
+      if (traceMarkup) {
+        try {
+          await this.#api.editMessageReplyMarkup({
+            chatId: target.chatId,
+            messageId,
+            replyMarkup: traceMarkup,
+            signal: this.#signal,
+          });
+        } catch (error) {
+          if (!isMessageNotModified(error)) {
+            this.#logger?.warn?.(
+              '[dsh-im:telegram] unable to keep the Check keyboard on a rich progress frame:',
+              error,
+            );
+          }
+        }
+      }
       return deliveryResult('telegram-rich-draft', [String(messageId)]);
     };
     // One message rewritten in place means a row of identical "Using bash"
@@ -1282,7 +1369,7 @@ export class TelegramBotClient {
    * "think → act" chain build up. Trace lines are best-effort; the final
    * answer must still land, falling back to plain sendText delivery.
    */
-  openThinkingStream(target) {
+  openThinkingStream(target, { traceMarkup = null } = {}) {
     const client = this;
     const providerMessageIds = [];
     let firstMessageId = null;
@@ -1305,6 +1392,7 @@ export class TelegramBotClient {
         text,
         replyToMessageId: firstMessageId === null ? target.replyToMessageId : undefined,
         messageThreadId: target.messageThreadId,
+        ...(traceMarkup ? { replyMarkup: traceMarkup } : {}),
         signal: this.#signal,
       });
       const id = message?.message_id;
@@ -1709,6 +1797,7 @@ export class TelegramRuntime {
         accessPolicy: this.#accessPolicy,
         // Default ON; an explicit false in the bot config opts out.
         thinkingTraces: this.#config?.thinkingTraces !== false,
+        thinkingCheckButton: this.#config?.thinkingCheckButton === true,
         status: this.#status,
         logger: this.#logger,
         replyTimeoutMs: this.#replyTimeoutMs,

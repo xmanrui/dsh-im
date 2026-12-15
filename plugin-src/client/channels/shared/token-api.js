@@ -7,6 +7,7 @@ import { normalizeLastMessageError } from '../../last-message-error.js';
 import { normalizeAccessPolicy } from '../../../../src/channels/shared/access-policy.mjs';
 import { normalizeContextEnhancementConfig } from '../../../../src/channels/shared/context-enhancement.mjs';
 import {
+  normalizeThinkingCheckButton,
   normalizeThinkingIntervalSeconds,
   normalizeThinkingNumbering,
   SET_THINKING_CADENCE_ENDPOINT,
@@ -86,6 +87,7 @@ export function createTokenChannelApi(channel, connectionSummary, {
       // Absent or unusable falls back to the same defaults the backend applies.
       thinkingNumbering: normalizeThinkingNumbering(value.thinkingNumbering),
       thinkingIntervalSeconds: normalizeThinkingIntervalSeconds(value.thinkingIntervalSeconds),
+      thinkingCheckButton: normalizeThinkingCheckButton(value.thinkingCheckButton),
       // Absent or unusable falls back to the same default the backend applies.
       sendLimitPerMinute: normalizeSendLimitPerMinute(value.sendLimitPerMinute),
       ...(Object.hasOwn(value, 'accessPolicy')
