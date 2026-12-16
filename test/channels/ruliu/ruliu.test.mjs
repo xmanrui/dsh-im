@@ -15,6 +15,10 @@ import { RuliuCallbackServer } from '../../../src/channels/ruliu/callback-server
 import { resolveRuliuCallbackUrl } from '../../../src/channels/ruliu/callback-url.mjs';
 import { prepareRuliuImageBase64 } from '../../../src/channels/ruliu/media.mjs';
 import { replaceFacePlaceholders } from '../../../src/channels/ruliu/emoji.mjs';
+import {
+  RuliuRuntime,
+  websocketNeedsRecovery,
+} from '../../../src/channels/ruliu/runtime.mjs';
 
 const AES_KEY = Buffer.from('0123456789abcdef').toString('base64url');
 const CHECK_TOKEN = 'UnitTestCheckToken123';
@@ -677,4 +681,83 @@ test('file download URL failures surface a permission error', async () => {
     error.code === 'ruliu-file-permission-required'
     && error.message.includes('api未授权')
   ));
+});
+
+test('websocket recovery policy detects half-open and abandoned connections', () => {
+  assert.equal(websocketNeedsRecovery({
+    state: 'connected', lastActivityAt: 1_000, now: 2_000, staleAfterMs: 5_000,
+  }), false);
+  assert.equal(websocketNeedsRecovery({
+    state: 'connected', lastActivityAt: 1_000, now: 7_000, staleAfterMs: 5_000,
+  }), true);
+  assert.equal(websocketNeedsRecovery({
+    state: 'connected', lastActivityAt: 0, now: 7_000, staleAfterMs: 5_000,
+  }), true);
+  assert.equal(websocketNeedsRecovery({
+    state: 'disconnected', lastActivityAt: 1_000, now: 2_000, staleAfterMs: 5_000,
+  }), true);
+  assert.equal(websocketNeedsRecovery({
+    state: 'reconnecting', lastActivityAt: 1_000, now: 9_000, staleAfterMs: 5_000,
+  }), false);
+  assert.equal(websocketNeedsRecovery({
+    state: 'connecting', lastActivityAt: 1_000, now: 9_000, staleAfterMs: 5_000,
+  }), false);
+});
+
+test('WebSocket watchdog rebuilds a long connection whose pings stopped answering', async () => {
+  const { EventEmitter } = await import('node:events');
+  class FakeWebSocket extends EventEmitter {
+    state = 'disconnected';
+    connects = 0;
+    disconnects = 0;
+
+    getState() {
+      return this.state;
+    }
+
+    async connect() {
+      this.connects += 1;
+      this.state = 'connected';
+      this.emit('connected', { type: 'connected', data: { connectionId: 'test' } });
+    }
+
+    disconnect() {
+      this.disconnects += 1;
+      this.state = 'disconnected';
+    }
+  }
+  const ws = new FakeWebSocket();
+  const runtime = new RuliuRuntime({
+    config: { botId: 'ruliu_test' },
+    token: JSON.stringify({
+      appKey: 'app-key',
+      appSecret: 'app-secret',
+      checkToken: CHECK_TOKEN,
+      encodingAESKey: AES_KEY,
+      agentId: '12345',
+    }),
+    harness: { ensureRunning: async () => {} },
+    state: {},
+    callbackServer: {},
+    autoRegisterCallback: false,
+    transport: 'websocket',
+    wsWatchdogIntervalMs: 10,
+    wsStaleAfterMs: 40,
+    wsReconnectTimeoutMs: 500,
+    createWebSocketClient: () => ws,
+    createApi: () => ({ getAccessToken: async () => 'access-token' }),
+  });
+  try {
+    await runtime.start();
+    assert.equal(ws.connects, 1);
+    const deadline = Date.now() + 1_500;
+    while (ws.connects < 2 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(ws.connects >= 2, 'watchdog rebuilt the stale connection');
+    assert.ok(ws.disconnects >= 1, 'watchdog dropped the stale socket first');
+    assert.equal(ws.getState(), 'connected');
+  } finally {
+    await runtime.stop();
+  }
 });

@@ -16,6 +16,29 @@ import { createRuliuBridgeStatus, RuliuHarnessBridge } from './ruliu-bridge.mjs'
 
 const RULIU_IMAGE_AUTH_HOSTS = ['api.im.baidu.com', 'apiin.im.baidu.com'];
 
+/**
+ * Decide whether the long connection needs to be rebuilt.
+ *
+ * The Ruliu SDK reconnects on the socket's close event, but a half-open socket
+ * (typical after a laptop sleep or a network change) never fires close: the
+ * SDK still reports `connected` while the server answers no more pings. The
+ * runtime therefore treats a `connected` socket that produced no pong or
+ * inbound event for a while as stale, and rebuilds it. A `disconnected`
+ * socket means the SDK's own retry loop has already given up.
+ */
+export function websocketNeedsRecovery({
+  state,
+  lastActivityAt,
+  now,
+  staleAfterMs,
+} = {}) {
+  if (state === 'disconnected') return true;
+  if (state !== 'connected') return false;
+  if (!Number.isFinite(lastActivityAt) || lastActivityAt <= 0) return true;
+  return Number.isFinite(now) && Number.isFinite(staleAfterMs)
+    && now - lastActivityAt > staleAfterMs;
+}
+
 function chatIdFromTarget(target) {
   if (typeof target?.chatId === 'string' && target.chatId !== '') return target.chatId;
   const route = target?.route ?? target;
@@ -84,6 +107,13 @@ export class RuliuRuntime {
   #api;
   #bridge;
   #ws;
+  #wsWatchdog;
+  #wsWatchdogBusy = false;
+  #wsWatchdogIntervalMs;
+  #wsStaleAfterMs;
+  #wsReconnectTimeoutMs;
+  #wsLastActivityAt = 0;
+  #wsDisconnectedObservedAt = 0;
   #abortController;
   #stopped = true;
   #routeRegistered = false;
@@ -104,6 +134,9 @@ export class RuliuRuntime {
     messageFormat = 'text',
     transport = 'webhook',
     wsGateway = 'infoflow-open-gateway.baidu.com',
+    wsWatchdogIntervalMs = 60_000,
+    wsStaleAfterMs = 360_000,
+    wsReconnectTimeoutMs = 60_000,
     createWebSocketClient = null,
     createApi = (options) => new RuliuApi(options),
   }) {
@@ -126,6 +159,12 @@ export class RuliuRuntime {
     this.#messageFormat = messageFormat;
     this.#transport = transport === 'websocket' ? 'websocket' : 'webhook';
     this.#wsGateway = String(wsGateway || 'infoflow-open-gateway.baidu.com');
+    this.#wsWatchdogIntervalMs = Number.isFinite(Number(wsWatchdogIntervalMs))
+      && Number(wsWatchdogIntervalMs) > 0 ? Number(wsWatchdogIntervalMs) : 60_000;
+    this.#wsStaleAfterMs = Number.isFinite(Number(wsStaleAfterMs))
+      && Number(wsStaleAfterMs) > 0 ? Number(wsStaleAfterMs) : 360_000;
+    this.#wsReconnectTimeoutMs = Number.isFinite(Number(wsReconnectTimeoutMs))
+      && Number(wsReconnectTimeoutMs) > 0 ? Number(wsReconnectTimeoutMs) : 60_000;
     this.#createWebSocketClient = createWebSocketClient;
     this.#createApi = createApi;
   }
@@ -268,6 +307,7 @@ export class RuliuRuntime {
 
   async stop() {
     this.#stopped = true;
+    this.#stopWebSocketWatchdog();
     this.#abortController?.abort();
     this.#abortController = null;
     try {
@@ -276,6 +316,9 @@ export class RuliuRuntime {
       this.#logger.warn?.('[dsh-im:ruliu] WebSocket disconnect failed:', error);
     }
     this.#ws = null;
+    this.#wsWatchdogBusy = false;
+    this.#wsLastActivityAt = 0;
+    this.#wsDisconnectedObservedAt = 0;
     this.#credential = null;
     if (this.#routeRegistered && this.#callbackServer) {
       this.#callbackServer.unregisterRoute(this.#config.botId);
@@ -323,13 +366,139 @@ export class RuliuRuntime {
       throw new Error('如流 WebSocket 客户端创建失败。');
     }
     this.#ws = ws;
+    this.#wsLastActivityAt = 0;
+    this.#wsDisconnectedObservedAt = 0;
     ws.on('private.*', (event) => this.#handleWebSocketEvent(event));
     ws.on('group.*', (event) => this.#handleWebSocketEvent(event));
+    ws.on('heartbeat', (event) => {
+      // The SDK dispatches both its own outgoing pings and the server's pongs
+      // as `heartbeat`; only a pong proves the far end is still answering.
+      if (event?.data?.type === 'pong') this.#noteWebSocketActivity();
+    });
+    ws.on('connected', () => {
+      this.#noteWebSocketActivity();
+      this.#wsDisconnectedObservedAt = 0;
+      if (!this.#stopped) {
+        this.#status.connectionState = 'connected';
+        this.#status.lastConnectedAt = Date.now();
+      }
+    });
+    ws.on('disconnected', () => {
+      if (this.#stopped) return;
+      if (this.#wsDisconnectedObservedAt === 0) this.#wsDisconnectedObservedAt = Date.now();
+      this.#status.connectionState = 'reconnecting';
+      this.#logger.warn?.('[dsh-im:ruliu] WebSocket disconnected; waiting for recovery');
+    });
+    ws.on('error', (error) => {
+      this.#logger.warn?.('[dsh-im:ruliu] WebSocket error:', error?.message ?? error);
+    });
     await ws.connect();
+    this.#noteWebSocketActivity();
+    this.#startWebSocketWatchdog();
+  }
+
+  #noteWebSocketActivity() {
+    this.#wsLastActivityAt = Date.now();
+  }
+
+  #startWebSocketWatchdog() {
+    this.#stopWebSocketWatchdog();
+    if (this.#stopped || !this.#ws) return;
+    const timer = setInterval(() => {
+      void this.#checkWebSocket();
+    }, this.#wsWatchdogIntervalMs);
+    timer.unref?.();
+    this.#wsWatchdog = timer;
+  }
+
+  #stopWebSocketWatchdog() {
+    if (this.#wsWatchdog) clearInterval(this.#wsWatchdog);
+    this.#wsWatchdog = null;
+  }
+
+  async #checkWebSocket() {
+    if (this.#stopped || this.#transport !== 'websocket') return;
+    const ws = this.#ws;
+    if (!ws || this.#wsWatchdogBusy) return;
+    const state = typeof ws.getState === 'function' ? ws.getState() : 'connected';
+    const now = Date.now();
+    if (state === 'disconnected') {
+      // The SDK's own retry loop never leaves the state this way while it is
+      // retrying, so only rebuild once the disconnect has been observed for a
+      // full watchdog interval (guards against racing its reconnect).
+      if (this.#wsDisconnectedObservedAt === 0) {
+        this.#wsDisconnectedObservedAt = now;
+        return;
+      }
+      if (now - this.#wsDisconnectedObservedAt < this.#wsWatchdogIntervalMs) return;
+    }
+    if (!websocketNeedsRecovery({
+      state,
+      lastActivityAt: this.#wsLastActivityAt,
+      now,
+      staleAfterMs: this.#wsStaleAfterMs,
+    })) return;
+    await this.#recoverWebSocket(state === 'connected'
+      ? 'no pong or inbound event within the stale window'
+      : `state=${state}`);
+  }
+
+  async #recoverWebSocket(reason) {
+    if (this.#stopped || this.#wsWatchdogBusy) return;
+    const ws = this.#ws;
+    if (!ws) return;
+    this.#wsWatchdogBusy = true;
+    try {
+      this.#logger.warn?.(`[dsh-im:ruliu] WebSocket ${reason}; rebuilding the long connection`);
+      this.#status.connectionState = 'reconnecting';
+      try {
+        ws.disconnect?.();
+      } catch {
+        // The reconnect below still replaces a stale socket.
+      }
+      this.#noteWebSocketActivity();
+      const reconnect = Promise.resolve().then(() => ws.connect());
+      reconnect.catch(() => undefined);
+      let timer;
+      try {
+        await Promise.race([
+          reconnect,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              const error = new Error('WebSocket reconnect timed out');
+              error.code = 'ruliu-ws-reconnect-timeout';
+              reject(error);
+            }, this.#wsReconnectTimeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+      this.#noteWebSocketActivity();
+      this.#wsDisconnectedObservedAt = 0;
+      this.#status.connectionState = 'connected';
+      this.#status.lastConnectedAt = Date.now();
+      this.#status.lastError = null;
+      this.#status.error = null;
+      this.#logger.info?.('[dsh-im:ruliu] WebSocket long connection restored');
+    } catch (error) {
+      this.#logger.warn?.('[dsh-im:ruliu] WebSocket reconnect failed:', String(error?.message ?? error));
+      this.#status.connectionState = 'reconnecting';
+      try {
+        ws.disconnect?.();
+      } catch {
+        // The next watchdog tick retries the rebuild.
+      }
+      if (this.#wsDisconnectedObservedAt === 0) this.#wsDisconnectedObservedAt = Date.now();
+    } finally {
+      this.#wsWatchdogBusy = false;
+    }
   }
 
   async #handleWebSocketEvent(event) {
     const data = event?.data;
+    this.#noteWebSocketActivity();
     let parsed = this.#api?.parsePlainPayload(data?.raw, { chatType: data?.chatType });
     if (parsed?.kind === 'message') parsed = await this.#enrichParsed(parsed);
     if (parsed?.kind === 'ignore') {

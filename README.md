@@ -142,6 +142,8 @@ Matrix 加密目前仅供非敏感测试：默认 optional 模式尝试启动加
 
 连接时插件会使用如流 WebSocket 网关接收事件，并调用如流接口把机器人切换为长连接模式；长连接模式不要求回调地址可达。
 
+长连接通过服务端心跳（ping/pong）检测存活：连接若因电脑休眠或网络切换变成半开状态（没有关闭事件），插件会在数分钟内主动重建长连接，无需重启 DSH。连接断开后 SDK 也会先自动重连。
+
 如流图片与文件：私聊读取 `MsgType=image` 的 `PicUrl`/`ImgDownloadurl`，群聊读取 `IMAGE` 元素的 `downloadurl`/`imgDownloadurl`；新字段 `ImgDownloadurl`/`imgDownloadurl` 需要携带 app access token 下载。文件消息优先读取 `fid`/`fileId`（单聊或群聊 `FILE` 元素），通过如流文件服务 `/open-file-service/file/get/download/url/{robot-chat}/byFid` 换成临时地址后，再以 `x-openapi-gateway-identity` 拉取；如果实时载荷没有 `fid`，会用消息详情接口补全。旧版 `FileUrl`/`downloadurl` 字段仍兼容。出站图片沿用原接口。普通文件在如流机器人 API 中没有原生文件消息类型，因此插件会把结果文件上传到如流 BOS，再发送一条带 24 小时临时下载链接的消息；接收方可直接打开下载，但该链接不是聊天记录里的原生附件。入站文件下载需要机器人应用开通“读取/下载聊天文件”类的 API 权限；如果如流返回 `api未授权`，文件会下载失败，需要机器人管理员在如流开放平台或管理后台开通该权限后重试。
 
 如流原生表情在实时消息中会被服务端压缩为 `[表情]` 占位；插件会在收到这类消息时调用消息详情接口，把占位还原为表情名称（例如 `[送花花]`）。普通 Unicode 表情（😀👍🌸）可直接收发；如流机器人公开 API 没有发送原生表情/表情包的消息类型，出站仍以 Unicode 文本或图片为准。
