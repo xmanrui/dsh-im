@@ -17,6 +17,8 @@ import { prepareRuliuImageBase64 } from '../../../src/channels/ruliu/media.mjs';
 import { replaceFacePlaceholders } from '../../../src/channels/ruliu/emoji.mjs';
 import {
   RuliuRuntime,
+  networkFingerprint,
+  watchdogGapDetected,
   websocketNeedsRecovery,
 } from '../../../src/channels/ruliu/runtime.mjs';
 
@@ -702,6 +704,154 @@ test('websocket recovery policy detects half-open and abandoned connections', ()
   assert.equal(websocketNeedsRecovery({
     state: 'connecting', lastActivityAt: 1_000, now: 9_000, staleAfterMs: 5_000,
   }), false);
+});
+
+test('network fingerprint ignores loopback and link-local interfaces', () => {
+  assert.equal(networkFingerprint({
+    lo0: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+    en0: [{ address: '10.0.0.5', family: 'IPv4', internal: false }],
+    en1: [{ address: '169.254.1.1', family: 'IPv4', internal: false }],
+    awdl0: [{ address: 'fe80::1', family: 'IPv6', internal: false }],
+  }), 'en0:IPv4:10.0.0.5');
+  assert.notEqual(
+    networkFingerprint({ en0: [{ address: '10.0.0.5', family: 'IPv4', internal: false }] }),
+    networkFingerprint({
+      en0: [{ address: '10.0.0.5', family: 'IPv4', internal: false }],
+      utun3: [{ address: '10.8.0.2', family: 'IPv4', internal: false }],
+    }),
+  );
+});
+
+test('watchdog timer gaps flag a suspend/resume', () => {
+  assert.equal(watchdogGapDetected({
+    now: 90_000, lastTickAt: 30_000, intervalMs: 60_000,
+  }), false);
+  assert.equal(watchdogGapDetected({
+    now: 200_000, lastTickAt: 30_000, intervalMs: 60_000,
+  }), true);
+  assert.equal(watchdogGapDetected({
+    now: 5_000, lastTickAt: 0, intervalMs: 60_000,
+  }), false);
+});
+
+test('WebSocket watchdog rebuilds when the local network changes', async () => {
+  const { EventEmitter } = await import('node:events');
+  class FakeWebSocket extends EventEmitter {
+    state = 'disconnected';
+    connects = 0;
+    disconnects = 0;
+
+    getState() {
+      return this.state;
+    }
+
+    async connect() {
+      this.connects += 1;
+      this.state = 'connected';
+      this.emit('connected', { type: 'connected', data: { connectionId: 'test' } });
+    }
+
+    disconnect() {
+      this.disconnects += 1;
+      this.state = 'disconnected';
+    }
+  }
+  let networkCalls = 0;
+  const ws = new FakeWebSocket();
+  const runtime = new RuliuRuntime({
+    config: { botId: 'ruliu_test' },
+    token: JSON.stringify({
+      appKey: 'app-key',
+      appSecret: 'app-secret',
+      checkToken: CHECK_TOKEN,
+      encodingAESKey: AES_KEY,
+      agentId: '12345',
+    }),
+    harness: { ensureRunning: async () => {} },
+    state: {},
+    callbackServer: {},
+    autoRegisterCallback: false,
+    transport: 'websocket',
+    wsWatchdogIntervalMs: 10,
+    wsStaleAfterMs: 60_000,
+    wsReconnectTimeoutMs: 500,
+    readNetworkInterfaces: () => (networkCalls++ < 2
+      ? { en0: [{ address: '10.0.0.5', family: 'IPv4', internal: false }] }
+      : { en0: [{ address: '10.0.0.6', family: 'IPv4', internal: false }] }),
+    createWebSocketClient: () => ws,
+    createApi: () => ({ getAccessToken: async () => 'access-token' }),
+  });
+  try {
+    await runtime.start();
+    const deadline = Date.now() + 1_500;
+    while (ws.connects < 2 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(ws.connects >= 2, 'network switch rebuilt the connection');
+    assert.equal(ws.getState(), 'connected');
+  } finally {
+    await runtime.stop();
+  }
+});
+
+test('WebSocket watchdog rebuilds after a simulated suspend/resume', async () => {
+  const { EventEmitter } = await import('node:events');
+  class FakeWebSocket extends EventEmitter {
+    state = 'disconnected';
+    connects = 0;
+    disconnects = 0;
+
+    getState() {
+      return this.state;
+    }
+
+    async connect() {
+      this.connects += 1;
+      this.state = 'connected';
+      this.emit('connected', { type: 'connected', data: { connectionId: 'test' } });
+    }
+
+    disconnect() {
+      this.disconnects += 1;
+      this.state = 'disconnected';
+    }
+  }
+  const ws = new FakeWebSocket();
+  const runtime = new RuliuRuntime({
+    config: { botId: 'ruliu_test' },
+    token: JSON.stringify({
+      appKey: 'app-key',
+      appSecret: 'app-secret',
+      checkToken: CHECK_TOKEN,
+      encodingAESKey: AES_KEY,
+      agentId: '12345',
+    }),
+    harness: { ensureRunning: async () => {} },
+    state: {},
+    callbackServer: {},
+    autoRegisterCallback: false,
+    transport: 'websocket',
+    wsWatchdogIntervalMs: 10,
+    wsStaleAfterMs: 60_000,
+    wsReconnectTimeoutMs: 500,
+    readNetworkInterfaces: () => ({}),
+    createWebSocketClient: () => ws,
+    createApi: () => ({ getAccessToken: async () => 'access-token' }),
+  });
+  try {
+    await runtime.start();
+    const busyUntil = Date.now() + 60;
+    while (Date.now() < busyUntil) {
+      // Block the event loop past two watchdog intervals, as a suspend would.
+    }
+    const deadline = Date.now() + 1_500;
+    while (ws.connects < 2 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(ws.connects >= 2, 'suspend/resume gap rebuilt the connection');
+  } finally {
+    await runtime.stop();
+  }
 });
 
 test('WebSocket watchdog rebuilds a long connection whose pings stopped answering', async () => {

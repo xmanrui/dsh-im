@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { networkInterfaces as osNetworkInterfaces } from 'node:os';
 import { createConnectionDiagnostics, atConnectionStage } from '../shared/connection-error.mjs';
 import { sendRememberedConnectionTest } from '../shared/connection-test.mjs';
 import { fetchImageBuffer } from '../shared/image-prompt.mjs';
@@ -15,6 +16,45 @@ import {
 import { createRuliuBridgeStatus, RuliuHarnessBridge } from './ruliu-bridge.mjs';
 
 const RULIU_IMAGE_AUTH_HOSTS = ['api.im.baidu.com', 'apiin.im.baidu.com'];
+
+/**
+ * A compact fingerprint of the machine's real network addresses.
+ *
+ * Loopback, link-local and internal interfaces are ignored: they carry no
+ * routable connection, and macOS `awdl`/`llw` link-local addresses come and go
+ * without meaning the network changed. Everything else (Wi-Fi, wired, VPN
+ * utun) participates, so a switch or VPN change yields a different value.
+ */
+export function networkFingerprint(interfaces = osNetworkInterfaces()) {
+  if (!interfaces || typeof interfaces !== 'object') return '';
+  const entries = [];
+  for (const [name, addresses] of Object.entries(interfaces)) {
+    if (!Array.isArray(addresses)) continue;
+    for (const item of addresses) {
+      if (!item || item.internal === true) continue;
+      const address = typeof item.address === 'string' ? item.address : '';
+      if (address === '' || address.startsWith('fe80:') || address.startsWith('169.254.')) continue;
+      entries.push(`${name}:${String(item.family ?? '')}:${address}`);
+    }
+  }
+  entries.sort();
+  return entries.join('|');
+}
+
+/**
+ * True when the watchdog timer fired far later than scheduled, which is what
+ * a machine suspend/resume (or a frozen process) looks like to a Node timer.
+ */
+export function watchdogGapDetected({
+  now,
+  lastTickAt,
+  intervalMs,
+  factor = 2,
+} = {}) {
+  if (!Number.isFinite(now) || !Number.isFinite(lastTickAt) || lastTickAt <= 0) return false;
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) return false;
+  return now - lastTickAt > intervalMs * factor;
+}
 
 /**
  * Decide whether the long connection needs to be rebuilt.
@@ -114,6 +154,9 @@ export class RuliuRuntime {
   #wsReconnectTimeoutMs;
   #wsLastActivityAt = 0;
   #wsDisconnectedObservedAt = 0;
+  #wsLastTickAt = 0;
+  #wsNetworkFingerprint = null;
+  #readNetworkInterfaces;
   #abortController;
   #stopped = true;
   #routeRegistered = false;
@@ -137,6 +180,7 @@ export class RuliuRuntime {
     wsWatchdogIntervalMs = 60_000,
     wsStaleAfterMs = 360_000,
     wsReconnectTimeoutMs = 60_000,
+    readNetworkInterfaces = osNetworkInterfaces,
     createWebSocketClient = null,
     createApi = (options) => new RuliuApi(options),
   }) {
@@ -165,6 +209,8 @@ export class RuliuRuntime {
       && Number(wsStaleAfterMs) > 0 ? Number(wsStaleAfterMs) : 360_000;
     this.#wsReconnectTimeoutMs = Number.isFinite(Number(wsReconnectTimeoutMs))
       && Number(wsReconnectTimeoutMs) > 0 ? Number(wsReconnectTimeoutMs) : 60_000;
+    this.#readNetworkInterfaces = typeof readNetworkInterfaces === 'function'
+      ? readNetworkInterfaces : osNetworkInterfaces;
     this.#createWebSocketClient = createWebSocketClient;
     this.#createApi = createApi;
   }
@@ -319,6 +365,8 @@ export class RuliuRuntime {
     this.#wsWatchdogBusy = false;
     this.#wsLastActivityAt = 0;
     this.#wsDisconnectedObservedAt = 0;
+    this.#wsLastTickAt = 0;
+    this.#wsNetworkFingerprint = null;
     this.#credential = null;
     if (this.#routeRegistered && this.#callbackServer) {
       this.#callbackServer.unregisterRoute(this.#config.botId);
@@ -404,6 +452,8 @@ export class RuliuRuntime {
   #startWebSocketWatchdog() {
     this.#stopWebSocketWatchdog();
     if (this.#stopped || !this.#ws) return;
+    this.#wsLastTickAt = Date.now();
+    this.#wsNetworkFingerprint = this.#currentNetworkFingerprint();
     const timer = setInterval(() => {
       void this.#checkWebSocket();
     }, this.#wsWatchdogIntervalMs);
@@ -416,12 +466,40 @@ export class RuliuRuntime {
     this.#wsWatchdog = null;
   }
 
+  #currentNetworkFingerprint() {
+    try {
+      return networkFingerprint(this.#readNetworkInterfaces?.());
+    } catch {
+      return '';
+    }
+  }
+
   async #checkWebSocket() {
     if (this.#stopped || this.#transport !== 'websocket') return;
     const ws = this.#ws;
+    const now = Date.now();
+    const lastTickAt = this.#wsLastTickAt;
+    this.#wsLastTickAt = now;
+    const fingerprint = this.#currentNetworkFingerprint();
+    const networkChanged = this.#wsNetworkFingerprint !== null
+      && fingerprint !== this.#wsNetworkFingerprint;
+    this.#wsNetworkFingerprint = fingerprint;
     if (!ws || this.#wsWatchdogBusy) return;
     const state = typeof ws.getState === 'function' ? ws.getState() : 'connected';
-    const now = Date.now();
+    if (state === 'connected' && networkChanged) {
+      await this.#recoverWebSocket('local network changed');
+      return;
+    }
+    if (state === 'connected' && watchdogGapDetected({
+      now,
+      lastTickAt,
+      intervalMs: this.#wsWatchdogIntervalMs,
+    })) {
+      // The timer skipped: the machine was suspended. A socket that survived
+      // sleep may or may not still be routed, so rebuild instead of trusting it.
+      await this.#recoverWebSocket('machine resumed from suspend');
+      return;
+    }
     if (state === 'disconnected') {
       // The SDK's own retry loop never leaves the state this way while it is
       // retrying, so only rebuild once the disconnect has been observed for a
