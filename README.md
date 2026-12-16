@@ -119,12 +119,34 @@ Connect IM bots to DeepSeek Harness by scanning a QR code, using an App Manifest
 | WhatsApp | 使用手机 WhatsApp 扫码关联设备 | WhatsApp Web 长连接。默认仅响应账号自聊，也可选择指定联系人或开放响应。群聊仅在被 @ 或回复机器人消息时触发，主人普通发言不触发。LID（`@lid`）自聊直接发送完整回答，不显示“正在输入”和逐步预览。其他聊天保留原有的已读和输入提示，每秒编辑同一条消息显示工具进度和回答，编辑失败时发送完整文字。长回复自动分段。 |
 | iMessage | 在 macOS Messages.app 中登录 iMessage，并按[渠道说明](docs/imessage.md)授予本机权限 | 使用 macOS 原生 Messages.app 收发文本私聊；不依赖 BlueBubbles；每个 macOS 用户账户使用一个本机 iMessage 身份 |
 | Matrix（实验功能） | 填写 homeserver 地址，并提供访问令牌，或用户 ID 与密码 | CS API 长轮询接收；私聊直接回复，房间被 @ 后响应，支持线程回复、HTML 白名单富文本与编辑式流式输出，可回传图片和结果文件；包含实验性房间消息加解密，限制见下文 |
+| 如流（实验功能） | 在如流开放平台创建企业机器人，填写 AppKey、AppSecret、Agent ID；可按需填写回调配置的 Check Token、EncodingAESKey。默认使用 HTTP 回调，也可通过配置启用长连接 | HTTP 回调或长连接接收文本、图片与文件（文件按 fid 下载，必要时查询消息详情）；通过开放 API 回复文本和图片（图片以 base64 发送，单张原始字节不超过 1 MB，超过时用 sharp 压缩/转换）；结果文件上传如流 BOS 后以临时下载链接发送（官方机器人 API 无原生文件消息类型）；复用 DSH-IM 的会话、命令、文本审批与提问流程；语音暂不支持 |
 
 WhatsApp 会保存最近 2,000 条机器人群消息的标识，重启后仍可通过引用这些消息唤醒机器人。升级前未记录或已超出保留范围的历史消息不会作为唤醒依据；请 @ 机器人或回复其新消息。
 
 Matrix 加密目前仅供非敏感测试：默认 optional 模式尝试启动加密引擎，失败时跳过收到的加密消息；required 模式在引擎启动失败时拒绝连接。尚未实现交互式设备验证、密钥备份、SSSS 或媒体附件内容加密，本次发布未验证真实 homeserver／Element 互通，请勿将其视为完整的端到端保密保障。
 
 企业微信自建应用的回调基址、代理地址和企业可信 IP 配置，见[企业微信自建应用接入说明](docs/企业微信自建应用接入.md)。
+
+如流渠道默认在 `0.0.0.0:30988` 监听回调路径 `/dsh-im-ruliu/<botId>`，并在连接机器人时尝试自动调用如流开放平台接口注册回调。若推导出的地址不可达，请在 profile 的 `xmanrui-dsh-im` 配置中设置 `ruliu.callbackBaseUrl`（例如 `http://10.0.0.5:30988`）后重启 DSH，或在如流后台手动填写机器人卡片显示的地址；`ruliu.callbackListenHost`、`ruliu.callbackListenPort`、`ruliu.autoRegisterCallback`、`ruliu.messageFormat` 也可按需修改。如流 API 默认使用 `https://api.im.baidu.com`，内网环境可在接入表单中改为 `http://apiin.im.baidu.com`。
+
+如果本机或内网地址无法被如流服务器访问（常见于笔记本），在 profile 的 `xmanrui-dsh-im` 配置中启用长连接：
+
+```yaml
+- id: xmanrui-dsh-im
+  config:
+    ruliu:
+      transport: websocket
+      # 可选：内网网关
+      # wsGateway: infoflow-open-gateway.baidu.com
+```
+
+连接时插件会使用如流 WebSocket 网关接收事件，并调用如流接口把机器人切换为长连接模式；长连接模式不要求回调地址可达。
+
+长连接通过服务端心跳（ping/pong）检测存活：连接若因电脑休眠或网络切换变成半开状态（没有关闭事件），插件会主动重建长连接，无需重启 DSH。除心跳超时兜底外，watchdog 检测到休眠唤醒（定时器停顿超过两个检查周期）或本机网络地址变化（Wi-Fi/有线/VPN）时会立即重建连接；普通断开先由 SDK 自动重连，SDK 放弃重试后由 watchdog 接管。
+
+如流图片与文件：私聊读取 `MsgType=image` 的 `PicUrl`/`ImgDownloadurl`，群聊读取 `IMAGE` 元素的 `downloadurl`/`imgDownloadurl`；新字段 `ImgDownloadurl`/`imgDownloadurl` 需要携带 app access token 下载。文件消息优先读取 `fid`/`fileId`（单聊或群聊 `FILE` 元素），通过如流文件服务 `/open-file-service/file/get/download/url/{robot-chat}/byFid` 换成临时地址后，再以 `x-openapi-gateway-identity` 拉取；如果实时载荷没有 `fid`，会用消息详情接口补全。旧版 `FileUrl`/`downloadurl` 字段仍兼容。出站图片沿用原接口。普通文件在如流机器人 API 中没有原生文件消息类型，因此插件会把结果文件上传到如流 BOS，再发送一条带 24 小时临时下载链接的消息；接收方可直接打开下载，但该链接不是聊天记录里的原生附件。入站文件下载需要机器人应用开通“读取/下载聊天文件”类的 API 权限；如果如流返回 `api未授权`，文件会下载失败，需要机器人管理员在如流开放平台或管理后台开通该权限后重试。
+
+如流原生表情在实时消息中会被服务端压缩为 `[表情]` 占位；插件会在收到这类消息时调用消息详情接口，把占位还原为表情名称（例如 `[送花花]`）。普通 Unicode 表情（😀👍🌸）可直接收发；如流机器人公开 API 没有发送原生表情/表情包的消息类型，出站仍以 Unicode 文本或图片为准。
 
 其他 IM 平台可继续按同一渠道适配器结构接入。
 

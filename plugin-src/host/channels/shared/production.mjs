@@ -57,6 +57,13 @@ export async function createTokenProductionController(ctx, config, internals, de
   const ResolvedHarness = internals.HarnessClient ?? HarnessClient;
   const ResolvedController = internals.Controller ?? Controller;
   const ResolvedRuntime = internals.Runtime ?? Runtime;
+  const controllerOptions = typeof definitions.controllerOptions === 'function'
+    ? definitions.controllerOptions(config)
+    : (definitions.controllerOptions ?? {});
+  if (!controllerOptions || typeof controllerOptions !== 'object'
+    || Array.isArray(controllerOptions)) {
+    throw new TypeError(`dsh-im ${channel} controllerOptions must be an object`);
+  }
   const channelRuntimeOptions = typeof runtimeOptions === 'function' ? runtimeOptions(config) : {};
   if (!channelRuntimeOptions || typeof channelRuntimeOptions !== 'object'
     || Array.isArray(channelRuntimeOptions)) {
@@ -162,6 +169,7 @@ export async function createTokenProductionController(ctx, config, internals, de
   // defined, so the reference is held in a slot rather than captured directly.
   let controllerRef = null;
   const coreController = new ResolvedController({
+    ...controllerOptions,
     credentials: ctx.credentials,
     configStore: observedConfigStore,
     // Channel settings scoped per chat need the archived group list (titles and

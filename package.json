@@ -2,7 +2,7 @@
   "name": "@xmanrui/dsh-im",
   "version": "5.14.1",
   "icon": "./assets/logo-plugin-message-link-gradient.webp",
-  "description": "把微信、飞书、企微、钉钉、QQ、Telegram、WhatsApp、Slack、Discord、Matrix接入DSH。 Connect Telegram, WhatsApp, Slack, Discord, Matrix, WeChat, Feishu, WeCom, DingTalk, and QQ to DSH.",
+  "description": "把微信、飞书、企微、钉钉、QQ、Telegram、WhatsApp、Slack、Discord、Matrix、百度如流接入DSH。 Connect Telegram, WhatsApp, Slack, Discord, Matrix, Ruliu, WeChat, Feishu, WeCom, DingTalk, and QQ to DSH.",
   "keywords": [
     "deepseek-harness",
     "dsh",
@@ -23,6 +23,8 @@
     "whatsapp",
     "imessage",
     "matrix",
+    "ruliu",
+    "infoflow",
     "ai-office"
   ],
   "author": "xmanrui (https://github.com/xmanrui)",
@@ -127,6 +129,7 @@
     "undici": "7.30.1"
   },
   "devDependencies": {
+    "@core-workspace/infoflow-sdk-nodejs": "0.1.7",
     "@deepseek-ai/cordis": "4.0.1",
     "@larksuiteoapi/node-sdk": "1.73.0",
     "@whiskeysockets/baileys": "7.0.0-rc14",

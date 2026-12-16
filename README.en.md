@@ -115,12 +115,34 @@ Connect IM bots to DeepSeek Harness by scanning a QR code, using an App Manifest
 | WhatsApp | Scan a QR code with mobile WhatsApp to link a device | WhatsApp Web responds only to self-chat by default. You can also allow selected contacts or everyone. Groups require a mention or a reply to a bot message, including for the linked account. LID (`@lid`) self-chats receive the full answer in new messages without typing indicators or previews. Other chats keep their read receipts and typing indicators, with progress and answers updated once per second. Failed edits fall back to a complete text reply. Long replies split automatically. |
 | iMessage | Sign in to iMessage in macOS Messages.app and grant the local permissions described in the [channel notes](docs/imessage.md) | Native macOS Messages.app transport for text DMs; no BlueBubbles or third-party gateway; one local iMessage identity per macOS user account |
 | Matrix (experimental) | Enter the homeserver URL plus an access token, or a user id with a password | CS API long polling; DMs are answered directly and rooms answer when the bot is @-mentioned, with thread replies, allowlisted HTML, edit-based streaming, and image/result-file delivery; includes experimental room-message encryption/decryption, subject to the limits below |
+| Ruliu (experimental) | Create an enterprise bot in the Ruliu Open Platform; enter its AppKey, AppSecret, and Agent ID; fill the callback Check Token and EncodingAESKey when using HTTP callbacks. HTTP callbacks are the default, and a long connection can be enabled with configuration | Receives text, images, and files through an HTTP callback or long connection (files are downloaded via `fid`, with a message-detail fallback) and replies with text and images through the open API (images are sent as base64; a single image must be at most 1 MB raw and is compressed/converted with sharp when larger); result files are uploaded to Ruliu BOS and sent as a temporary download link (the bot API exposes no native file message); reuses DSH-IM sessions, commands, and text approvals/questions; voice is not yet supported |
 
 WhatsApp retains the identifiers of the latest 2,000 bot messages sent to groups, so replies to those messages still work after a restart. Replies to older messages outside that history, including unrecorded messages sent before upgrading, do not wake the bot; mention the bot or reply to one of its new messages instead.
 
 Matrix encryption is currently for non-sensitive testing only. The default optional mode attempts to start the crypto engine and skips incoming encrypted messages if it fails; required mode refuses to connect when crypto startup fails. Interactive device verification, key backup, SSSS, and attachment-content encryption are not implemented. This release has not been validated against a live homeserver/Element setup; do not treat it as a complete end-to-end confidentiality guarantee.
 
 Other IM platforms can be added through the same channel-adapter structure.
+
+The Ruliu channel listens on `0.0.0.0:30988` at `/dsh-im-ruliu/<botId>` by default and tries to register the callback through the Ruliu Open Platform API when the bot connects. If the derived address is unreachable, set `ruliu.callbackBaseUrl` (for example `http://10.0.0.5:30988`) in the profile's `xmanrui-dsh-im` config and restart DSH, or enter the URL shown on the bot card in the Ruliu console manually; `ruliu.callbackListenHost`, `ruliu.callbackListenPort`, `ruliu.autoRegisterCallback`, and `ruliu.messageFormat` are also configurable. The Ruliu API defaults to `https://api.im.baidu.com`; intranet deployments can enter `http://apiin.im.baidu.com` in the connection form.
+
+When the local or intranet address is not reachable from Ruliu servers (common on laptops), enable the long connection in the profile's `xmanrui-dsh-im` config:
+
+```yaml
+- id: xmanrui-dsh-im
+  config:
+    ruliu:
+      transport: websocket
+      # Optional intranet gateway
+      # wsGateway: infoflow-open-gateway.baidu.com
+```
+
+The plugin connects to the Ruliu WebSocket gateway to receive events and switches the bot to long-connection mode through the Ruliu API; the long-connection mode does not require a reachable callback URL.
+
+The long connection relies on server heartbeat (ping/pong) liveness. If the socket becomes half-open after a computer sleep or network change (no close event fires), the plugin rebuilds the connection without restarting DSH. Besides the heartbeat-timeout fallback, the watchdog rebuilds immediately when it detects a suspend/resume (a timer gap longer than two watchdog intervals) or a change in the machine's routable network addresses (Wi-Fi, wired, or VPN). After an ordinary disconnect the SDK retries first; the watchdog takes over if the SDK gives up.
+
+Ruliu images and files: direct chats read `PicUrl`/`ImgDownloadurl` on `MsgType=image`, and groups read `IMAGE` items with `downloadurl`/`imgDownloadurl`; the new `ImgDownloadurl`/`imgDownloadurl` fields require the app access token. File messages read `fid`/`fileId` (direct chats or group `FILE` items), resolve it through the Ruliu file service (`/open-file-service/file/get/download/url/{robot-chat}/byFid`), and fetch the bytes with `x-openapi-gateway-identity`; if the realtime payload has no `fid`, the message-detail API fills it in. Legacy `FileUrl`/`downloadurl` fields remain supported. Outbound images use the existing endpoints. Ruliu's bot API has no native file-message type, so result files are uploaded to Ruliu BOS and sent as a message containing a 24-hour temporary download link; recipients can open it directly, but it is not a native attachment in the chat history. Inbound file downloads require the bot app to have a Ruliu API permission for reading/downloading chat files; if Ruliu returns `api未授权`, the download fails and a bot administrator must enable that permission in the Ruliu platform or management console.
+
+Ruliu native faces are collapsed to the literal `[表情]` placeholder in real-time messages. The plugin calls the message-detail API for such messages and restores the face names (for example `[送花花]`). Ordinary Unicode emoji (😀👍🌸) work directly; the public Ruliu bot API exposes no message type for sending native faces or stickers, so outbound messages remain Unicode text or images.
 The iMessage contribution is documented separately in [the iMessage channel
 notes](docs/imessage.md); it uses the native macOS Messages.app and requires no
 third-party gateway.

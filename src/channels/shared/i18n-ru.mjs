@@ -24,6 +24,7 @@ import whatsapp from './i18n-ru/whatsapp.mjs';
 import matrix from './i18n-ru/matrix.mjs';
 import office from './i18n-ru/office.mjs';
 import email from './i18n-ru/email.mjs';
+import ruliu from './i18n-ru/ruliu.mjs';
 
 export const RU = Object.freeze(Object.assign(
   {},
@@ -47,4 +48,5 @@ export const RU = Object.freeze(Object.assign(
   matrix,
   office,
   email,
+  ruliu,
 ));
