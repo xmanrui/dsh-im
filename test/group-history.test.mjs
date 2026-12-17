@@ -231,7 +231,7 @@ test('Host skill catalogs preserve group access without granting access to other
   observe('turn/start', { turn: 3 });
   observe('user/message', { source: { kind: 'user', rpcId: 'feishu-rpc' } });
   observe('user/message', { source: { kind: 'skill-catalog', form: 'message' } });
-  assert.throws(() => history.execute({}, exec), /authorized request/);
+  assert.deepEqual(await history.execute({}, exec), { groupId: 'feishu-group' });
   close();
 });
 
@@ -255,6 +255,57 @@ test('queued and inline workspace instructions leave group access unchanged', as
   observe(instructions);
   observe(input);
   assert.equal(registry.resolve(session), null);
+  close();
+});
+
+test('unsolicited host and plugin injections do not revoke group access', async () => {
+  const registry = new GroupHistoryAccessRegistry();
+  const store = { query: async (groupId) => ({ groupId }) };
+  const session = { id: 'injection-session', events: [] };
+  const observeEvent = (event) => { session.events.push(event); registry.observe(session, event); };
+  const observe = (data) => observeEvent({ type: 'user/message', data });
+  const [history] = createGroupHistoryTools(registry);
+  const exec = { agent: { session } };
+  const close = registry.open(session.id, 'im-rpc', { store, groupId: 'g' });
+  observeEvent({ type: 'turn/start', data: { turn: 1 } });
+  observe({ source: { kind: 'ptc-mode' } });
+  assert.throws(() => history.execute({}, exec), /authorized request/);
+  observe({ source: { kind: 'user', rpcId: 'im-rpc' } });
+  const injections = [
+    { kind: 'ptc-mode' },
+    { kind: 'compact-checkpoint' },
+    { kind: 'plugin:memos-cloud', form: 'recall' },
+    { kind: 'plugin:future-plugin', form: 'capability-plan' },
+    { kind: 'skill-catalog', form: 'message' },
+  ];
+  for (const source of injections) {
+    observe({ source });
+    assert.deepEqual(await history.execute({}, exec), { groupId: 'g' }, source.kind);
+  }
+  observe({ source: { kind: 'user' } });
+  assert.throws(() => history.execute({}, exec), /authorized request/);
+  close();
+  observe({ source: { kind: 'ptc-mode' } });
+  assert.equal(registry.resolve(session), null);
+});
+
+test('non-user messages with an RPC ID still deny group access', async () => {
+  const registry = new GroupHistoryAccessRegistry();
+  const store = { query: async (groupId) => ({ groupId }) };
+  const session = { id: 'rpc-injection-session', events: [] };
+  const observeEvent = (event) => { session.events.push(event); registry.observe(session, event); };
+  const observe = (data) => observeEvent({ type: 'user/message', data });
+  const [history] = createGroupHistoryTools(registry);
+  const exec = { agent: { session } };
+  const close = registry.open(session.id, 'im-rpc', { store, groupId: 'g' });
+  observeEvent({ type: 'turn/start', data: { turn: 1 } });
+  observe({ source: { kind: 'plugin:future-plugin', form: 'notice', rpcId: 'other-rpc' } });
+  observe({ source: { kind: 'user', rpcId: 'im-rpc' } });
+  assert.throws(() => history.execute({}, exec), /authorized request/);
+  observeEvent({ type: 'turn/end', data: { turn: 1 } });
+  observeEvent({ type: 'turn/start', data: { turn: 2 } });
+  observe({ source: { kind: 'user', rpcId: 'im-rpc' } });
+  assert.deepEqual(await history.execute({}, exec), { groupId: 'g' });
   close();
 });
 

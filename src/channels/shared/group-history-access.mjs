@@ -27,9 +27,13 @@ export class GroupHistoryAccessRegistry {
   claim(session, message, turn) {
     const id = session?.id ?? session?.header?.id;
     if (!id || !Number.isInteger(turn)) return;
-    // Workspace instructions may arrive inline or through the next-step inbox.
+    // Host and plugin injections share the user/message event type but carry no
+    // RPC ID and are not requests: snapshots, catalogs, PTC resets, workspace
+    // instructions, other plugins' context. They must not revoke access. Real
+    // requests either carry an rpcId or use the user source kind; a user-kind
+    // message without an rpcId is still treated as input and denies the turn.
     const source = message?.source;
-    if (source?.kind === 'agent-instructions' && source.form === 'instructions' && source.rpcId == null) return;
+    if (source && source.rpcId == null && source.kind !== 'user') return;
     const key = this.#key(id, source?.rpcId);
     const request = this.#requests.get(key);
     let scope = this.#turns.get(id);
