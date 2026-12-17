@@ -12,6 +12,7 @@ import {
   slackBotMessageSkipsMention,
 } from './bot-message-access.mjs';
 import { createSlackBridgeStatus, SlackHarnessBridge } from './slack-bridge.mjs';
+import { applySlackPromptSpeakerName } from './slack-speaker-name.mjs';
 
 const RECONNECT_DELAYS_MS = Object.freeze([1_000, 3_000, 5_000, 10_000, 30_000]);
 const SLACK_MESSAGE_LIMIT = 38_000;
@@ -782,7 +783,13 @@ export class SlackRuntime {
           void captureGroupHistory(this.#groupHistory, message, groupHistoryEntry('slack', packet.payload, message, {
             scope: this.#config.platformId.split(':')[0],
           }), { logger: this.#logger })
-            .then(() => bridge.accept(message)).catch((error) => {
+            .then(() => {
+              // Only the live group turn reaches the shared bridge with a
+              // speaker label; captureGroupHistory above saw the baseline
+              // message and its contextSource is never rewritten.
+              applySlackPromptSpeakerName(message, packet.payload?.event);
+              return bridge.accept(message);
+            }).catch((error) => {
             if (generation !== this.#generation || this.#stopped) return;
             this.#logger.error?.(
               `[dsh-im:slack] bot ${this.#config.botId} message handling failed:`,
