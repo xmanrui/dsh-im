@@ -158,12 +158,14 @@ function requiredString(value, name) {
 
 const SLACK_MARKDOWN_TEXT_LIMIT = 12_000;
 
-function safeOutgoingText(value, { trim = true } = {}) {
+function safeOutgoingText(value, { trim = true, mentionUserId = '' } = {}) {
   const raw = typeof value === 'string' ? value : '';
   const text = trim ? raw.trim() : raw;
   if (!text) throw new TypeError('Slack message text is required');
   return text
-    .replace(/<@([A-Z0-9]+)>/gi, '@$1')
+    .replace(/<@([A-Z0-9]+)(?:\|[^<>\n]*)?>/gi, (_match, userId) => (
+      mentionUserId && userId.toUpperCase() === mentionUserId ? `<@${mentionUserId}>` : `@${userId}`
+    ))
     .replace(/<!(channel|here|everyone)(?:\^[^>]*)?>/gi, '@$1');
 }
 
@@ -282,8 +284,13 @@ export class SlackApi {
       : null;
   }
 
-  postMessage({ channelId, text, threadTs, signal, format = 'plain' }) {
-    const outgoing = format === 'markdown_text' ? markdownTextField(text) : safeOutgoingText(text);
+  postMessage({ channelId, text, threadTs, signal, format = 'plain', mentionUserId }) {
+    const allowedMentionUserId = mentionUserId === undefined || mentionUserId === null || mentionUserId === ''
+      ? ''
+      : slackId(mentionUserId, 'mention user id').toUpperCase();
+    const outgoing = format === 'markdown_text'
+      ? markdownTextField(text)
+      : safeOutgoingText(text, { mentionUserId: format === 'plain' ? allowedMentionUserId : '' });
     const markdownText = format === 'markdown_text';
     return this.#request('chat.postMessage', {
       tokenKind: 'bot',

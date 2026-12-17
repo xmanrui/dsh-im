@@ -58,6 +58,27 @@ function stripBotMention(value, botUserId) {
     .trim();
 }
 
+function slackMentionUserIds(text) {
+  const ids = [];
+  for (const match of String(text ?? '').matchAll(/<@([A-Z][A-Z0-9]{4,30})(?:\|[^<>\n]*)?>/gi)) {
+    const id = match[1].toUpperCase();
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+function explicitSlackMentionTarget(text, botUserId) {
+  const self = typeof botUserId === 'string' ? botUserId.toUpperCase() : '';
+  if (!self) return undefined;
+  const targets = slackMentionUserIds(text).filter((id) => id !== self);
+  return targets.length === 1 ? targets[0] : undefined;
+}
+
+function containsSlackMentionTarget(text, mentionUserId) {
+  const target = typeof mentionUserId === 'string' ? mentionUserId.toUpperCase() : '';
+  return target !== '' && slackMentionUserIds(text).includes(target);
+}
+
 function slackFileUrl(file) {
   return typeof file?.url_private_download === 'string' && file.url_private_download
     ? file.url_private_download : file?.url_private;
@@ -211,6 +232,11 @@ export function normalizeSlackEvent(payload, botUserId, {
   const senderAlternateId = senderIds.find((id) => id !== senderId);
   const threadTs = String(event.thread_ts ?? event.ts);
   const replyTo = slackThreadReplyReference(event, loadReply);
+  // Only a person's own Slack message can grant a mention target. Admitted
+  // bot/app messages never inherit this permission from their text.
+  const explicitMentionUserId = !event.bot_id && !event.app_id && event.subtype !== 'bot_message'
+    ? explicitSlackMentionTarget(event.text, botUserId)
+    : undefined;
   return {
     messageId: String(payload.event_id),
     senderId,
@@ -245,6 +271,7 @@ export function normalizeSlackEvent(payload, botUserId, {
       threadTs,
       recipientUserId: senderId,
       recipientTeamId: String(event.user_team ?? payload.team_id ?? ''),
+      ...(explicitMentionUserId ? { mentionUserId: explicitMentionUserId } : {}),
     },
     connectionTestTarget: { channelId },
   };
@@ -450,11 +477,15 @@ export class SlackBotClient {
   async sendText(target, text) {
     const chunks = splitMessageText(text, SLACK_MESSAGE_LIMIT);
     const providerMessageIds = [];
+    const mentionUserId = typeof target?.mentionUserId === 'string' && target.mentionUserId
+      ? target.mentionUserId
+      : undefined;
     for (const chunk of chunks) {
       const result = await this.#api.postMessage({
         channelId: target.channelId,
         threadTs: target.threadTs,
         text: chunk,
+        ...(mentionUserId ? { mentionUserId } : {}),
         signal: this.#signal,
       });
       if (typeof result?.ts === 'string' && result.ts) providerMessageIds.push(result.ts);
@@ -465,6 +496,11 @@ export class SlackBotClient {
   async sendDelivery(target, value) {
     const block = createTextDeliveryBlock(value);
     if (block.format === 'plain') return this.sendText(target, block.text);
+    if (containsSlackMentionTarget(block.text, target?.mentionUserId)) {
+      // Slack Markdown blocks do not resolve mrkdwn user-mention tokens, so
+      // an explicitly permitted mention is delivered as an ordinary message.
+      return this.sendText(target, block.text);
+    }
     const providerMessageIds = [];
     // Standard Markdown blocks have a 12,000-character payload limit.
     for (const chunk of chunkMarkdownParts(block.text, SLACK_STREAM_CHUNK_LIMIT)) {
@@ -501,6 +537,10 @@ export class SlackBotClient {
   }
 
   openStream(target) {
+    // Turns with a person-designated mention target use plain final delivery:
+    // a streaming Markdown preview could expose a non-mention rendering first
+    // and cannot guarantee native mention handling for the final text.
+    if (typeof target?.mentionUserId === 'string' && target.mentionUserId) return null;
     return createSlackMessageStream({
       api: this.#api,
       target,

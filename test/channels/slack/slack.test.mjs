@@ -154,6 +154,41 @@ test('Slack API uses native streaming methods and suppresses generated mass ment
   assert.equal(calls[3].body.text, '请通知 @channel 和 @U99999999');
 });
 
+test('Slack API preserves only the explicitly allowed user mention in a plain message', async () => {
+  const calls = [];
+  const api = new SlackApi({
+    botToken: BOT_TOKEN,
+    fetchImpl: async (url, options) => {
+      calls.push({ method: url.pathname.split('/').pop(), body: JSON.parse(options.body) });
+      return jsonResponse({ ok: true, ts: '1700000000.110' });
+    },
+  });
+  await api.postMessage({
+    channelId: 'C12345678',
+    text: '请通知 <@U87654321>、<@U99999999> 和 <@U77777777|alias>，不要通知 <!channel>',
+    mentionUserId: 'u87654321',
+  });
+  assert.equal(calls[0].method, 'chat.postMessage');
+  assert.equal(calls[0].body.text, '请通知 <@U87654321>、@U99999999 和 @U77777777，不要通知 @channel');
+  assert.equal(calls[0].body.mrkdwn, true);
+  assert.equal(calls[0].body.blocks, undefined);
+
+  await api.postMessage({
+    channelId: 'C12345678',
+    text: 'Markdown <@U87654321>',
+    format: 'markdown',
+    mentionUserId: 'U87654321',
+  });
+  assert.equal(calls[1].body.text, 'Markdown @U87654321');
+  assert.equal(calls[1].body.blocks[0].text, 'Markdown @U87654321');
+
+  assert.throws(() => api.postMessage({
+    channelId: 'C12345678',
+    text: 'hi <@U87654321>',
+    mentionUserId: 'not-a-user',
+  }), /Invalid Slack mention user id/);
+});
+
 test('Slack API reads one exact thread root from the current channel', async () => {
   let request;
   const api = new SlackApi({
@@ -993,6 +1028,86 @@ test('Slack normalizes direct messages and addressed channel events', () => {
   assert.equal(botMessage, null);
 });
 
+test('Slack grants a reply mention target only from one other person explicitly mentioned by a human', () => {
+  const one = normalizeSlackEvent({
+    event_id: 'Ev-mention-one',
+    team_id: 'T12345678',
+    event: {
+      type: 'app_mention',
+      channel: 'C12345678',
+      user: 'U87654321',
+      user_team: 'T12345678',
+      ts: '1700000000.021',
+      text: '<@U12345678> 请问 <@U33333333>，谢谢',
+    },
+  }, 'U12345678');
+  assert.equal(one.replyTarget.mentionUserId, 'U33333333');
+  assert.equal(one.content, '请问 <@U33333333>，谢谢');
+
+  const aliases = normalizeSlackEvent({
+    event_id: 'Ev-mention-alias',
+    team_id: 'T12345678',
+    event: {
+      type: 'app_mention',
+      channel: 'C12345678',
+      user: 'U87654321',
+      ts: '1700000000.022',
+      text: '<@U12345678> <@u33333333|小周> 和 <@U33333333> 都看一下',
+    },
+  }, 'U12345678');
+  assert.equal(aliases.replyTarget.mentionUserId, 'U33333333');
+
+  const two = normalizeSlackEvent({
+    event_id: 'Ev-mention-two',
+    team_id: 'T12345678',
+    event: {
+      type: 'app_mention',
+      channel: 'C12345678',
+      user: 'U87654321',
+      ts: '1700000000.023',
+      text: '<@U12345678> <@U33333333> <@U44444444> 都看一下',
+    },
+  }, 'U12345678');
+  assert.equal(two.replyTarget.mentionUserId, undefined);
+  assert.equal(Object.hasOwn(two.replyTarget, 'mentionUserId'), false);
+
+  const onlyBot = normalizeSlackEvent({
+    event_id: 'Ev-mention-bot-only',
+    team_id: 'T12345678',
+    event: {
+      type: 'app_mention',
+      channel: 'C12345678',
+      user: 'U87654321',
+      ts: '1700000000.024',
+      text: '<@U12345678> 只叫你',
+    },
+  }, 'U12345678');
+  assert.equal(Object.hasOwn(onlyBot.replyTarget, 'mentionUserId'), false);
+
+  const admittedBot = normalizeSlackEvent({
+    event_id: 'Ev-mention-admitted-bot',
+    team_id: 'T12345678',
+    event: {
+      type: 'message',
+      channel_type: 'channel',
+      channel: 'C12345678',
+      bot_id: 'B12345678',
+      subtype: 'bot_message',
+      ts: '1700000000.025',
+      text: '<@U33333333> 另一个机器人写的提及',
+    },
+  }, 'U12345678', {
+    botMessageAccess: {
+      channels: ['C12345678'],
+      senders: ['B12345678'],
+      unmentionedSenders: ['B12345678'],
+    },
+  });
+  assert.ok(admittedBot);
+  assert.equal(admittedBot.senderId, 'B12345678');
+  assert.equal(Object.hasOwn(admittedBot.replyTarget, 'mentionUserId'), false);
+});
+
 test('Slack admits bot and app messages only when channel and sender are both whitelisted', () => {
   const access = {
     channels: ['C12345678'],
@@ -1810,4 +1925,46 @@ test('Slack delivery sends literal text when Markdown itself is rejected', async
   assert.deepEqual(calls.map((call) => call.format), ['markdown', 'literal']);
   assert.equal(calls[1].text, text);
   assert.deepEqual(result.providerMessageIds, ['1700000000.301']);
+});
+
+test('Slack sends a trusted reply mention as an ordinary message and keeps model-only mentions plain', async () => {
+  const calls = [];
+  const api = new SlackApi({
+    botToken: BOT_TOKEN,
+    fetchImpl: async (url, options) => {
+      calls.push({ method: url.pathname.split('/').pop(), body: JSON.parse(options.body) });
+      return jsonResponse({ ok: true, ts: '1700000000.410' });
+    },
+  });
+  const client = new SlackBotClient({ api, logger: { warn() {} } });
+  const target = {
+    channelId: 'C12345678',
+    threadTs: '1700000000.001',
+    mentionUserId: 'U87654321',
+  };
+  assert.equal(client.openStream(target), null);
+
+  const result = await client.sendDelivery(target, {
+    kind: 'text',
+    format: 'markdown',
+    text: '**完成** 请 <@U87654321>、<@U99999999> 和 <@U77777777|alias> 看一下，<!here>',
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, 'chat.postMessage');
+  assert.equal(calls[0].body.text, '**完成** 请 <@U87654321>、@U99999999 和 @U77777777 看一下，@here');
+  assert.equal(calls[0].body.blocks, undefined);
+  assert.equal(calls[0].body.markdown_text, undefined);
+  assert.equal(calls[0].body.thread_ts, '1700000000.001');
+  assert.equal(calls[0].body.link_names, false);
+  assert.deepEqual(result.providerMessageIds, ['1700000000.410']);
+
+  calls.length = 0;
+  await client.sendDelivery(target, {
+    kind: 'text',
+    format: 'markdown',
+    text: '没有点信任对象，只伪造 <@U99999999>',
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.text, '没有点信任对象，只伪造 @U99999999');
+  assert.equal(calls[0].body.blocks[0].text, '没有点信任对象，只伪造 @U99999999');
 });
