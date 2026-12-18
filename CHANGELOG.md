@@ -13,6 +13,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- 读取会话历史改用 `session/events`，兼容 DSH 0.3.0-rc.4 移除已弃用的 `session/page` 别名；此前入站消息会在提交前读取历史时失败。
+  Session history now uses `session/events`, restoring inbound messages after DSH 0.3.0-rc.4 removed the deprecated `session/page` alias.
 - 飞书私聊表单将密钥保存到 DSH 时，仅允许发起请求的 Bot 使用，保存成功后会正确更新原卡片。已有密钥的授权请求会提示前往 DSH 确认。会话切换后，旧会话的密钥请求不会发到新会话。（#716）
   Feishu private forms now save vault secrets for the requesting Bot only and show a successful save on the original card. Requests to use existing secrets direct you to DSH for approval. Pending secret requests stay in their original session. (#716)
 - QQ 私聊可用文字回答已同步的桌面端或自动续跑提问。无法同步时，机器人会提示到桌面端回答，避免把答案排成新任务。等待回答时，`/status`、`/help`、`/compact` 和 `/new` 会立即反馈执行结果或忙碌状态。（#718）
@@ -2533,4 +2535,3 @@ Thanks to [@Dong09](https://github.com/Dong09) for the Matrix conversation-conte
 [0.13.0]: https://github.com/xmanrui/dsh-im/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/xmanrui/dsh-im/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/xmanrui/dsh-im/releases/tag/v0.11.0
-
