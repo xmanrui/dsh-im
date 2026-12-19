@@ -1,11 +1,13 @@
 import { extractConnectionEvidence, atConnectionStage, createConnectionDiagnostics } from '../shared/connection-error.mjs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { connectionTestMessage } from '../shared/connection-test.mjs';
 import { t } from '../shared/i18n.mjs';
 import { publicMessageFailure } from '../shared/message-failure.mjs';
 import { deriveQqBotIdentity, maskQqAppId } from './config-store.mjs';
+import { ExclusiveInboundConsumers, normalizeExternalText } from './external-consumer.mjs';
 import { publicQqStateError } from './state-error.mjs';
+import { verifyQqApp } from './verify-app.mjs';
 import { normalizeQqVoiceSettings, validQqVoiceSettings } from './voice-settings.mjs';
 
 const ACTIVE_ATTEMPT_STATES = new Set(['starting', 'pending', 'refreshing', 'connecting']);
@@ -22,6 +24,13 @@ function safeError(code, message) {
 
 function connectionError(error, message) {
   return publicQqStateError(error) ?? safeError('connection-failed', message);
+}
+
+function isQqConnected(runtime) {
+  const status = runtime?.status;
+  return status?.ready === true
+    && status.qqConnectionState === 'connected'
+    && status.harnessReachable === true;
 }
 
 function publicAttempt(record) {
@@ -44,10 +53,12 @@ export class QqController {
   #configStore;
   #voiceDefaults;
   #createRuntime;
+  #verifyApp;
   #deleteState;
   #logger;
   #diagnostics;
   #runtimes = new Map();
+  #inboundConsumers = new ExclusiveInboundConsumers();
   #errors = new Map();
   #attempts = new Map();
   #activeAttemptId = null;
@@ -61,6 +72,7 @@ export class QqController {
     configStore,
     voice,
     createRuntime,
+    verifyApp = verifyQqApp,
     deleteState = async () => {},
     logger = console,
   }) {
@@ -74,11 +86,13 @@ export class QqController {
       throw new TypeError('QqController requires a config store');
     }
     if (typeof createRuntime !== 'function') throw new TypeError('createRuntime is required');
+    if (typeof verifyApp !== 'function') throw new TypeError('verifyApp must be a function');
     this.#qrAuth = qrAuth;
     this.#credentials = credentials;
     this.#configStore = configStore;
     this.#voiceDefaults = normalizeQqVoiceSettings(voice);
     this.#createRuntime = createRuntime;
+    this.#verifyApp = verifyApp;
     this.#deleteState = deleteState;
     this.#logger = logger;
     this.#diagnostics = createConnectionDiagnostics({ channel: 'qq', logger });
@@ -219,6 +233,7 @@ export class QqController {
       if (this.#closed) throw new Error('QQ controller is closed');
       const config = {
         botId: identity.botId,
+        consumerMode: previousConfig?.consumerMode ?? 'standalone',
         appId: normalizedAppId,
         secretRef: identity.secretRef,
         ownerUserOpenid: previousConfig?.ownerUserOpenid ?? '*',
@@ -309,10 +324,131 @@ export class QqController {
     });
   }
 
+  async #deliveryAccount(config, signal) {
+    let verified;
+    try {
+      signal?.throwIfAborted();
+      const resolved = await this.#credentials.resolve(config.secretRef);
+      signal?.throwIfAborted();
+      const appSecret = cleanString(resolved?.value);
+      if (!appSecret) throw new Error('Account credentials unavailable');
+      verified = await this.#verifyApp({ appId: config.appId, appSecret,
+        ...(signal ? { signal } : {}) });
+    } catch (cause) {
+      signal?.throwIfAborted();
+      const error = new Error('Account credentials could not be verified', { cause });
+      error.code = 'account-unverified';
+      throw error;
+    }
+    if (!verified?.appId || verified.appId !== config.appId) {
+      const error = new Error('Authenticated account identity changed');
+      error.code = 'account-changed';
+      throw error;
+    }
+    const fingerprint = createHash('sha256').update(JSON.stringify({
+      provider: 'qq', appId: config.appId, botId: config.botId,
+    })).digest('hex');
+    return { fingerprint, ...(verified.name ? { name: verified.name } : {}) };
+  }
+
+  async describeDeliveryAccount(botId, { signal } = {}) {
+    this.#assertOpen('capability-unavailable');
+    return this.#withBotTransition(botId, async () => {
+      this.#assertOpen('capability-unavailable');
+      const config = this.#requireBot(botId);
+      const account = await this.#deliveryAccount(config, signal);
+      this.#assertOpen('capability-unavailable');
+      return { version: 1, botId, channel: 'qq', account,
+        connected: isQqConnected(this.#runtimes.get(botId)),
+        capabilities: ['proactive-text-checked', 'exclusive-text-consumer', 'reply-text-checked'] };
+    });
+  }
+
+  async consumeInbound(botId, { expectedFingerprint, onEvent, signal } = {}) {
+    this.#assertOpen();
+    return this.#withBotTransition(botId, async () => {
+      this.#assertOpen();
+      signal?.throwIfAborted();
+      const config = this.#requireBot(botId);
+      const account = await this.#deliveryAccount(config);
+      this.#assertOpen('capability-unavailable');
+      signal?.throwIfAborted();
+      if (account.fingerprint !== expectedFingerprint) {
+        const error = new Error('Authenticated account identity changed');
+        error.code = 'account-changed';
+        throw error;
+      }
+      const dispose = this.#inboundConsumers.register(botId, { fingerprint: expectedFingerprint, onEvent, signal });
+      try {
+        const saved = { ...config, consumerMode: 'external-consumer' };
+        await this.#configStore.save(saved);
+        this.#assertOpen('capability-unavailable');
+        signal?.throwIfAborted();
+        const resolved = await this.#credentials.resolve(saved.secretRef);
+        this.#assertOpen('capability-unavailable');
+        signal?.throwIfAborted();
+        const appSecret = cleanString(resolved?.value);
+        if (!appSecret) {
+          const error = new Error('account-unverified');
+          error.code = 'account-unverified';
+          throw error;
+        }
+        await this.#startRuntime(saved, appSecret);
+        signal?.throwIfAborted();
+        this.#touch();
+        return dispose;
+      } catch (error) {
+        dispose();
+        throw error;
+      }
+    });
+  }
+
+  async replyChecked(botId, route, text, { expectedFingerprint, signal } = {}) {
+    this.#assertOpen();
+    return this.#withBotTransition(botId, async () => {
+      this.#assertOpen();
+      const config = this.#requireBot(botId);
+      const account = await this.#deliveryAccount(config);
+      this.#assertOpen('capability-unavailable');
+      signal?.throwIfAborted();
+      if (account.fingerprint !== expectedFingerprint) {
+        const error = new Error('Authenticated account identity changed');
+        error.code = 'account-changed';
+        throw error;
+      }
+      signal?.throwIfAborted();
+      const runtime = this.#runtimes.get(botId);
+      if (config.consumerMode !== 'external-consumer' || !isQqConnected(runtime)
+        || typeof runtime.replyChecked !== 'function') {
+        const error = new Error('capability-unavailable');
+        error.code = 'capability-unavailable';
+        throw error;
+      }
+      return runtime.replyChecked(route, text, { signal });
+    });
+  }
+
   async sendProactiveText(botId, target, text, options = {}) {
+    const checked = options.expectedFingerprint !== undefined;
+    this.#assertOpen(checked ? 'capability-unavailable' : undefined);
     const config = this.#configStore.get(botId);
     if (!config) throw new Error('Unknown QQ bot');
     return this.#withBotTransition(botId, async () => {
+      this.#assertOpen(checked ? 'capability-unavailable' : undefined);
+      if (checked) {
+        const current = this.#requireBot(botId);
+        const account = await this.#deliveryAccount(current);
+        this.#assertOpen('capability-unavailable');
+        if (account.fingerprint !== options.expectedFingerprint) {
+          const error = new Error('Authenticated account identity changed');
+          error.code = 'account-changed';
+          throw error;
+        }
+        options.beforeSend?.();
+        this.#assertOpen('capability-unavailable');
+        options.signal?.throwIfAborted();
+      }
       const runtime = this.#runtimes.get(botId);
       if (!runtime?.status?.ready || typeof runtime.sendProactiveText !== 'function') {
         const error = new Error(t('QQ机器人尚未连接'));
@@ -351,6 +487,7 @@ export class QqController {
     const config = this.#configStore.get(botId);
     if (!config) throw new Error('Unknown QQ bot');
     await this.#withBotTransition(botId, async () => {
+      this.#inboundConsumers.remove(botId);
       const previous = await atConnectionStage('credential.read', () => this.#credentials.resolve(config.secretRef), 'credential-store');
       await this.#stopRuntime(botId);
       try {
@@ -427,6 +564,7 @@ export class QqController {
   async close() {
     if (this.#closed) return;
     this.#closed = true;
+    this.#inboundConsumers.close();
     if (this.#activeAttemptId) await this.cancelProvisioning(this.#activeAttemptId);
     await Promise.allSettled([...this.#transitions.values()]);
     await Promise.allSettled([...this.#runtimes.keys()].map((botId) => this.#stopRuntime(botId)));
@@ -470,6 +608,7 @@ export class QqController {
     const previousSecret = await atConnectionStage('credential.read', () => this.#credentials.resolve(identity.secretRef), 'credential-store');
     const config = {
       botId: identity.botId,
+      consumerMode: previousConfig?.consumerMode ?? 'standalone',
       appId,
       secretRef: identity.secretRef,
       ownerUserOpenid,
@@ -516,9 +655,45 @@ export class QqController {
     if (this.#closed) throw new Error('QQ controller is closed');
     await this.#stopRuntime(config.botId);
     if (this.#closed) throw new Error('QQ controller is closed');
-    const runtime = await atConnectionStage('runtime.prepare', () => this.#createRuntime({
+    let runtime;
+    runtime = await atConnectionStage('runtime.prepare', () => this.#createRuntime({
       botId: config.botId, config, appSecret,
       voice: () => this.#configStore.get(config.botId)?.voice ?? this.#voiceDefaults,
+      acceptExternal: async (event, { signal } = {}) => {
+        const assertCurrent = () => {
+          this.#assertOpen('capability-unavailable');
+          signal?.throwIfAborted();
+          if (this.#runtimes.get(config.botId) !== runtime) {
+            const error = new Error('consumer-unavailable');
+            error.code = 'consumer-unavailable';
+            throw error;
+          }
+          const current = this.#requireBot(config.botId);
+          if (current.consumerMode !== 'external-consumer'
+            || current.appId !== config.appId
+            || current.secretRef !== config.secretRef
+            || current.ownerUserOpenid !== config.ownerUserOpenid) {
+            const error = new Error('account-changed');
+            error.code = 'account-changed';
+            throw error;
+          }
+          return current;
+        };
+        const evidence = await this.#withBotTransition(config.botId, async () => {
+          const current = assertCurrent();
+          const account = await this.#deliveryAccount(current);
+          assertCurrent();
+          return normalizeExternalText(event, { botId: current.botId,
+            appId: current.appId, fingerprint: account.fingerprint });
+        });
+        // Never hold the account queue across application work: onEvent may
+        // await a checked reply, and stop must be able to abort its signal.
+        assertCurrent();
+        if (evidence === null) return { accepted: true, ignored: true };
+        const result = await this.#inboundConsumers.accept(config.botId, evidence, signal);
+        assertCurrent();
+        return result;
+      },
     }));
     if (!runtime || typeof runtime.start !== 'function' || typeof runtime.stop !== 'function') {
       throw new TypeError('createRuntime returned an invalid QQ runtime');
@@ -541,6 +716,20 @@ export class QqController {
     await runtime?.stop().catch((error) => {
       this.#logger.warn?.(`[dsh-im:qq] bot ${botId} failed to stop cleanly:`, extractConnectionEvidence(error).details);
     });
+  }
+
+  #requireBot(botId) {
+    const config = this.#configStore.get(botId);
+    if (!config) throw new Error('Unknown QQ bot');
+    return config;
+  }
+
+  #assertOpen(code) {
+    if (this.#closed) {
+      const error = new Error('QQ controller is closed');
+      if (code) error.code = code;
+      throw error;
+    }
   }
 
   async #resolveSecret(ref) {

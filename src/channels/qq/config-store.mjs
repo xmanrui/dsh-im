@@ -48,6 +48,7 @@ function normalizeBot(value) {
   if (derived.botId !== botId || derived.secretRef !== secretRef) return null;
   return Object.freeze({
     botId,
+    consumerMode: value.consumerMode === 'external-consumer' ? 'external-consumer' : 'standalone',
     appId,
     secretRef,
     ownerUserOpenid,

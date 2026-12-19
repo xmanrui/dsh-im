@@ -10,6 +10,7 @@ import { QqController } from '../../../../src/channels/qq/qq-controller.mjs';
 import { QqRuntime } from '../../../../src/channels/qq/qq-runtime.mjs';
 import { QqQrAuth } from '../../../../src/channels/qq/qr-auth.mjs';
 import { QqStateStore } from '../../../../src/channels/qq/state-store.mjs';
+import { verifyQqApp } from '../../../../src/channels/qq/verify-app.mjs';
 import {
   BotWorkspaceStore,
   createBotWorkspaceScope,
@@ -54,6 +55,7 @@ export async function createProductionController(ctx, config = {}, internals = {
   const Harness = internals.HarnessClient ?? QqHarnessClient;
   const Controller = internals.Controller ?? QqController;
   const Runtime = internals.Runtime ?? QqRuntime;
+  const verifyApp = internals.verifyApp ?? internals.verifyQqApp ?? verifyQqApp;
   const QrAuth = internals.QrAuth ?? QqQrAuth;
   const createSupervisor = internals.createConnectionSupervisor ?? createConnectionSupervisor;
   const logger = typeof ctx.logger === 'function' ? ctx.logger('dsh-im:qq') : (ctx.logger ?? console);
@@ -132,8 +134,9 @@ export async function createProductionController(ctx, config = {}, internals = {
     credentials: ctx.credentials,
     configStore: observedConfigStore,
     voice: config.voice,
+    verifyApp,
     logger,
-    createRuntime: async ({ botId, config: botConfig, appSecret, voice }) => {
+    createRuntime: async ({ botId, config: botConfig, appSecret, voice, acceptExternal }) => {
       const state = await stateFor(botId);
       await workspaces.ensure(botId, {
         defaultAgentPreset: config.agentPreset,
@@ -145,6 +148,8 @@ export async function createProductionController(ctx, config = {}, internals = {
       });
       return new Runtime({
         config: botConfig,
+        consumerMode: botConfig.consumerMode,
+        acceptExternal,
         voice,
         appSecret,
         harness: workspaceScope.harness,

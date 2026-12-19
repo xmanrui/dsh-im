@@ -27,6 +27,7 @@ test('QQ config stores only non-secret bot identity with mode 0600', async (t) =
   assert.doesNotMatch(document, /appSecret|private-secret/);
   assert.deepEqual(store.get(identity.botId), {
     ...identity,
+    consumerMode: 'standalone',
     appId: '102345678',
     ownerUserOpenid: 'owner-openid',
     createdAt: '2026-08-15T00:00:00.000Z',
