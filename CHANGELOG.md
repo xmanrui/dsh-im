@@ -13,6 +13,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- 修复 DSH 0.3.0-rc.4 下两项回归：会话历史改用 `session/events`（`session/page` 已移除，否则入站消息在提交前失败）；主动投递 HTTP 路由显式声明 `auth: 'anonymous'`，修复 0.3 路由默认要求认证后返回的 401。
+  Restore DSH 0.3.0-rc.4 operation: read session history through `session/events` (the removed `session/page` made inbound messages fail before submission), and declare the proactive delivery HTTP route `auth: 'anonymous'` to undo the 401 caused by the new default route authentication.
 - 飞书私聊表单将密钥保存到 DSH 时，仅允许发起请求的 Bot 使用，保存成功后会正确更新原卡片。已有密钥的授权请求会提示前往 DSH 确认。会话切换后，旧会话的密钥请求不会发到新会话。（#716）
   Feishu private forms now save vault secrets for the requesting Bot only and show a successful save on the original card. Requests to use existing secrets direct you to DSH for approval. Pending secret requests stay in their original session. (#716)
 - QQ 私聊可用文字回答已同步的桌面端或自动续跑提问。无法同步时，机器人会提示到桌面端回答，避免把答案排成新任务。等待回答时，`/status`、`/help`、`/compact` 和 `/new` 会立即反馈执行结果或忙碌状态。（#718）

@@ -124,6 +124,10 @@ export function installDeliveryHttp(ctx, service) {
     kind: 'exact',
     path: DELIVERY_HTTP_PATH,
     handler: createDeliveryHttpHandler(service),
+    // DSH 0.3 makes WebServer routes require authentication by default. This
+    // endpoint was public before that change and local scripts call it without
+    // a session credential, so declare anonymous explicitly to keep it reachable.
+    auth: 'anonymous',
   };
   return ctx.effect(
     () => ctx.webServer.register(route),
