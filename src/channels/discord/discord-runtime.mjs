@@ -303,8 +303,10 @@ export function normalizeDiscordMessage(message, botId, {
   fetchImpl = fetch,
   loadReply,
 } = {}) {
+  // Default (0), reply (19), slash-command (20) and context-menu (23) messages
+  // carry user content. Other types are system notices, e.g. a thread rename.
   if (!message?.id || !message?.channel_id || !message?.author?.id
-    || Number(message.type) === 21) return null;
+    || ![0, 19, 20, 23].includes(Number(message.type ?? 0))) return null;
   const direct = !message.guild_id;
   const addressed = direct
     || message.mentions?.some((mention) => String(mention?.id) === String(botId));
