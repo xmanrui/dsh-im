@@ -5957,8 +5957,37 @@ export class FeishuHarnessBridge {
     };
   }
 
+  async #contextSenderName(event, snapshot) {
+    if (!snapshot?.config.fields.includes('senderName')) return;
+    const name = nonEmptyString(event.sender?.sender_name);
+    if (name) return name;
+
+    // Live events often carry only an ID. Read just this message, never a
+    // quoted message or another member's profile, and bound the optional lookup.
+    const messages = this.#client.im?.v1?.message;
+    if (typeof messages?.get !== 'function') return;
+    const messageId = event.message.message_id;
+    try {
+      const result = await waitForFeishuOperation((signal) => messages.get({
+        path: { message_id: messageId },
+        params: { with_sender_name: true },
+      }, { signal }), {
+        signal: this.#signal,
+        timeoutMs: Math.min(this.#requestTimeoutMs, 2_000),
+        stage: 'sender name lookup',
+      });
+      if (result?.code) return;
+      const item = result?.data?.items?.find((entry) => entry?.message_id === messageId);
+      return nonEmptyString(item?.sender?.sender_name);
+    } catch {
+      this.#signal?.throwIfAborted();
+      // Missing message-read permission must not prevent a normal turn.
+    }
+  }
+
   async #preparePrompt(event, key, message) {
     const snapshot = this.#acceptedMessageIds.get(event.message.message_id);
+    const senderName = await this.#contextSenderName(event, snapshot);
     const originalFiles = Array.isArray(message.files) ? [...message.files] : [];
     const originalImages = Array.isArray(message.images) ? [...message.images] : [];
     const build = async (input) => {
@@ -5974,6 +6003,7 @@ export class FeishuHarnessBridge {
       const enhanced = enhanceContextContent(original, snapshot, () => ({
         channel: 'feishu',
         senderId: senderOpenId(event),
+        senderName,
         chatId: event.message.chat_id,
         threadId: event.message.thread_id,
       }));
