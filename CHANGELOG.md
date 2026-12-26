@@ -6,13 +6,25 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+## [5.15.0] - 2026-12-26
+
 ### Added / 新增
 
-- Slack 的机器人/应用消息白名单新增「免 @ 白名单」：命中频道与发送者白名单的机器人消息，只有发送者同时列入免 @ 白名单时才不需要 @ 本机器人即可触发；该列表必须是机器人/应用白名单的子集，留空保持原有必须 @ 的行为。
-  Slack's bot/app message whitelist gains an explicit no-mention list: an admitted bot message triggers without a mention only when its sender is also listed there. The list must be a subset of the bot/app whitelist, and an empty list keeps the original mention requirement.
+- QQ 审批卡片显示工具、调用参数和原因，可点击「同意」或「拒绝」。卡片过长或发送失败时改用完整的文字审批。旧按钮不会处理新请求。（#711）
+  QQ approval cards show the tool, arguments and reason with Approve and Reject buttons. Oversized or rejected cards fall back to the full text prompt. Buttons apply only to their original request.
+- DS Bot 会向已绑定的聊天通知待填写的密钥请求和新视图。飞书私聊可直接在卡片中填写并提交新密钥。（#716）
+  DS Bot notifies linked chats about pending secret requests and new views. In a Feishu private chat, you can submit a new secret directly in the card.
+- Slack 新增「免 @ 白名单」。已获准在指定频道发言的机器人或应用，只有同时列入此名单才能免 @ 触发。默认仍需 @，保存时会校验名单。（#717）
+  Slack bots and apps allowed in a channel can trigger replies without a mention if they are also on the new no-mention list. The list is checked on save and defaults to empty.
+- Slack 群聊会将消息事件中的发言人名称提供给模型，方便区分发言人。历史记录和权限判断保持不变。（#729）
+  Slack group prompts include speaker names when available in the incoming event. History and access checks are unchanged.
 
 ### Fixed / 修复
 
+- 飞书可以读取富文本消息及引用中附带的文件。开启发送者名称字段后，群聊和私聊的增强上下文会尽量补全姓名。（#723、#734、#752）
+  Feishu preserves files embedded in rich posts and quoted posts. With sender names enabled, group and private chats look up missing names for the model when available.
+- AgentMail 的邮件回复会回到原会话，回复审批邮件时也能匹配待处理的请求。（#756、#757）
+  AgentMail replies now stay in the original session so email approval replies can reach the pending request.
 - 修复升级到 DSH 0.3 后脚本通过 HTTP 主动投递消息时收到 401 的问题。该接口允许匿名发送，请仅在本机或可信网络中开放。（#736）
   Fixed HTTP 401 errors for scripts sending messages after upgrading to DSH 0.3. The endpoint accepts anonymous requests, so limit access to the local machine or a trusted network. (#736)
 - iMessage 发起的任务等待审批时，仍能及时读取「批准」和「拒绝」，同一聊天的普通消息继续按顺序处理。（#740）
@@ -21,14 +33,19 @@ This file records the notable changes in each dsh-im release. Its format follows
   Feishu now restarts and logs connections stuck connecting or reconnecting for two minutes, with backoff after failed recovery attempts. (#745)
 - 微信等渠道在已有回合中插话或遇到较长的历史记录时，能继续跟踪本次请求的回答，避免任务已结束但后续消息仍在排队。（#725）
   IM replies now follow the matching prompt across history pages and turns already in progress, so a completed task no longer holds up later messages. (#725)
-- 读取会话历史改用 `session/events`，兼容 DSH 0.3.0-rc.4 移除已弃用的 `session/page` 别名；此前入站消息会在提交前读取历史时失败。
-  Session history now uses `session/events`, restoring inbound messages after DSH 0.3.0-rc.4 removed the deprecated `session/page` alias.
+- DSH 0.3.0-rc.4 移除 `session/page` 后，部分入站消息无法提交。插件现改用 `session/events` 读取会话历史。（#731、#743）
+  Session history now uses `session/events`, restoring inbound messages after DSH 0.3.0-rc.4 removed the deprecated `session/page` alias. (#731, #743)
 - 飞书私聊表单将密钥保存到 DSH 时，仅允许发起请求的 Bot 使用，保存成功后会正确更新原卡片。已有密钥的授权请求会提示前往 DSH 确认。会话切换后，旧会话的密钥请求不会发到新会话。（#716）
   Feishu private forms now save vault secrets for the requesting Bot only and show a successful save on the original card. Requests to use existing secrets direct you to DSH for approval. Pending secret requests stay in their original session. (#716)
 - QQ 私聊可用文字回答已同步的桌面端或自动续跑提问。无法同步时，机器人会提示到桌面端回答，避免把答案排成新任务。等待回答时，`/status`、`/help`、`/compact` 和 `/new` 会立即反馈执行结果或忙碌状态。（#718）
   QQ private chats accept text answers to synced desktop and automatic goal questions. If the question is unavailable in QQ, the bot directs you to the desktop instead of queuing your answer as a new task. While a question is pending, `/status`, `/help`, `/compact` and `/new` respond immediately with a result or a busy notice.
 - Discord 子区改名、置顶、成员加入等系统消息不再被当作用户发言提交给会话。（#535）
   Discord system notices, such as thread renames, pins, and member joins, are no longer submitted to the session as user messages. (#535)
+
+### Security / 安全
+
+- 将构建使用的 `semver` 更新至 7.8.6，依赖锁中的 Axios 更新至 1.23.0、mailparser 更新至 3.15.13。请同步更新已有安装的依赖锁，以获取运行时依赖的修复。
+  Updated the bundled `semver` to 7.8.6 and the lockfile to Axios 1.23.0 and mailparser 3.15.13. Refresh existing application lockfiles to pick up the runtime dependency fixes.
 
 ## [5.14.1] - 2026-12-15
 
@@ -2422,7 +2439,8 @@ Thanks to [@Dong09](https://github.com/Dong09) for the Matrix conversation-conte
 - 改进 npm 发布包结构，保留 CLI 入口并避免安装脚本拦截。
   Improved npm package contents to preserve the CLI entry point and avoid install-script blocking.
 
-[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.14.1...HEAD
+[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.15.0...HEAD
+[5.15.0]: https://github.com/xmanrui/dsh-im/compare/v5.14.1...v5.15.0
 [5.14.1]: https://github.com/xmanrui/dsh-im/compare/v5.14.0...v5.14.1
 [5.14.0]: https://github.com/xmanrui/dsh-im/compare/v5.13.1...v5.14.0
 [5.13.1]: https://github.com/xmanrui/dsh-im/compare/v5.13.0...v5.13.1
