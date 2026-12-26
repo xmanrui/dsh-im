@@ -152,6 +152,13 @@ export function normalizeAgentMailMessage(raw) {
     uid: id,
     // The RFC Message-ID is the thread key; it only comes with the full read.
     messageId: String(raw.rfc_message_id ?? '').trim(),
+    // Threading headers: normalizeEmail() resolves the conversation from the
+    // References chain. Dropping these made every AgentMail reply its own
+    // thread key, and therefore a brand-new Harness session.
+    references: Array.isArray(raw.references)
+      ? raw.references
+      : (raw.references ? [String(raw.references)] : []),
+    inReplyTo: String(raw.in_reply_to ?? '').trim(),
     from: { value: people(raw.from ? [raw.from] : []) },
     to: { value: people(raw.to) },
     cc: { value: people(raw.cc) },
@@ -430,6 +437,8 @@ export class AgentMailTransport {
         ...summary,
         // The full read is the only place the thread id and body appear.
         messageId: full.messageId || summary.messageId,
+        references: full.references.length > 0 ? full.references : summary.references,
+        inReplyTo: full.inReplyTo || summary.inReplyTo,
         text: full.text || summary.text,
         html: full.html || summary.html,
         attachments: this.#withAttachmentContent(summary.uid, attachments),
@@ -487,8 +496,15 @@ export class AgentMailTransport {
       const uploaded = await this.#uploadAttachments(attachments);
       for (const id of uploaded) args.push('--attachment', id);
     }
-    await this.#withConfirmation(args, body, headers);
-    return { sent: true, to, subject: subject ?? replySubject(''), references };
+    const sent = await this.#withConfirmation(args, body, headers);
+    const messageId = await this.#sentMessageId(sent);
+    return {
+      sent: true,
+      to,
+      subject: subject ?? replySubject(''),
+      references,
+      ...(messageId ? { messageId } : {}),
+    };
   }
 
   /** Send a new message rather than a reply. */
@@ -502,6 +518,30 @@ export class AgentMailTransport {
     }
     await this.#withConfirmation(args, body, headers);
     return { sent: true, to, subject };
+  }
+
+  /**
+   * The RFC Message-ID of the message we just sent.
+   *
+   * +reply's document only says `queued: true`; its stderr points at the sent
+   * message's uid, and one read brings back the rfc_message_id. The runtime
+   * needs it for #rememberReply(): a client that references only our reply
+   * (iOS Mail sends a one-entry References) cannot resolve the thread otherwise.
+   */
+  async #sentMessageId(result) {
+    const output = `${result?.stderr ?? ''}\n${result?.stdout ?? ''}`;
+    const uid = /message\s+\+read\s+--id\s+(msg_\S+)/.exec(output)?.[1];
+    if (!uid) return null;
+    try {
+      const { document } = await this.#call(['message', '+read', '--id', uid], {
+        signal: this.#signal,
+      });
+      return String(document?.data?.rfc_message_id ?? '').trim() || null;
+    } catch {
+      // The mail is already queued; failing to read its Message-ID must not
+      // turn a successful send into a failed one.
+      return null;
+    }
   }
 
   /** Reply bodies are trimmed to the same ceiling as the IMAP transport. */
@@ -580,12 +620,12 @@ export class AgentMailTransport {
     const withBody = [...args, '--body', body];
     const first = await this.#call(withBody, { signal: this.#signal });
     const token = String(first.document?.data?.confirmation_token ?? '').trim();
-    if (!token) return first.document;
+    if (!token) return first;
     const confirmed = await this.#call(
       [...withBody, '--confirmation-token', token],
       { signal: this.#signal },
     );
-    return confirmed.document;
+    return confirmed;
   }
 }
 
