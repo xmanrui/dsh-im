@@ -592,12 +592,15 @@ function consumeInteractionOwnership(ownership, entries) {
       continue;
     }
     if (event.type === 'user/message' && event.data?.source?.rpcId === ownership.promptRpcId) {
-      ownership.active = true;
+      // Reading an earlier start for a mid-turn reply must not transfer
+      // another client's approvals or control of the already running turn.
+      ownership.turn = event.data?.turn ?? ownership.openTurn;
+      ownership.active = ownership.turn !== null;
       ownership.started = true;
       ownership.completed = false;
-      ownership.turn = event.data?.turn ?? ownership.openTurn;
       continue;
     }
+    if (event.type === 'turn/end') ownership.openTurn = null;
     if (event.type === 'turn/end' && event.data?.turn === ownership.turn) {
       ownership.active = false;
       ownership.completed = true;
@@ -648,9 +651,26 @@ export function harnessToolCallFromEvent(event) {
   return null;
 }
 
+// A prompt inserted into an existing turn can lack its own turn number.
+// Only search beyond the baseline when this exact input needs a boundary.
+function needsEarlierTurnBoundary(entries, afterSeq, promptRpcId) {
+  const prompt = entries.find((entry) => {
+    const event = entry.event ?? entry;
+    return event.seq > afterSeq && event.type === 'user/message'
+      && event.data?.source?.rpcId === promptRpcId && event.data?.turn == null;
+  });
+  if (!prompt) return false;
+  const promptSeq = (prompt.event ?? prompt).seq;
+  return !entries.some((entry) => {
+    const event = entry.event ?? entry;
+    return event.seq < promptSeq && (event.type === 'turn/start' || event.type === 'turn/end');
+  });
+}
+
 export class HarnessReplyTracker {
   #promptRpcId;
   #promptFailure;
+  #baselineSeq;
   #lastSeq;
   #openTurn = null;
   #targetTurn = null;
@@ -670,6 +690,7 @@ export class HarnessReplyTracker {
   constructor({ promptRpcId, afterSeq = -1, reasoning = false, finalAnswerOnly = false }) {
     this.#promptRpcId = promptRpcId;
     this.#promptFailure = new PromptFailureTracker(promptRpcId, afterSeq);
+    this.#baselineSeq = afterSeq;
     this.#lastSeq = afterSeq;
     // Reasoning updates are opt-in per consumer: only channels that surface
     // thinking traces (Telegram thinking mode) subscribe; every other channel
@@ -774,21 +795,22 @@ export class HarnessReplyTracker {
       if (fromMux && !isReasoning) continue;
       const failedTurn = fromMux ? null : this.#promptFailure.consume(event);
       if (isReasoning) {
-        if (!live || !Number.isFinite(seq)) continue;
+        if (!live || !Number.isFinite(seq) || seq <= this.#baselineSeq) continue;
         if (this.#targetTurn === null) this.#bufferReasoning(event);
         else this.#emitReasoning(event, pushUpdate);
         continue;
       }
       if (this.#targetTurn === null) {
+        // Use earlier boundaries as context only. Never consume old content
+        // or bind a turn without a post-baseline receipt for this RPC.
+        if (event.type === 'turn/start') this.#openTurn = event.data?.turn ?? null;
+        if (event.type === 'turn/end') this.#openTurn = null;
         if (seq <= this.#lastSeq) continue;
-        if (event.type === 'turn/start') {
-          this.#openTurn = event.data?.turn ?? null;
-          continue;
-        }
         if (event.type === 'user/message' && event.data?.source?.rpcId === this.#promptRpcId) {
-          this.#lastSeq = seq;
           this.#targetTurn = event.data?.turn ?? this.#openTurn;
-          if (live && this.#targetTurn !== null) {
+          if (this.#targetTurn === null) continue;
+          this.#lastSeq = seq;
+          if (live) {
             pushUpdate({ type: 'turn-start', turn: this.#targetTurn });
             // Only earlier fragments flush here. Later steps remain in the
             // sorted batch, interleaved with their tool calls and results.
@@ -2036,20 +2058,21 @@ export class HarnessClient {
     }
   }
 
-  async #replyHistory(sessionId, afterSeq, transferred, signal) {
+  async #replyHistory(sessionId, afterSeq, promptRpcId, signal, firstPage) {
     const events = [];
     let beforeSeq;
     for (let page = 0; page < 20; page += 1) {
       signal?.throwIfAborted();
-      const history = await this.#sessionRpc('session.history', {
+      const history = page === 0 && firstPage ? firstPage : await this.#sessionRpc('session.history', {
         sessionId, maxMessages: 50,
         ...(beforeSeq === undefined ? {} : { beforeSeq }),
       }, 30_000, { signal });
       signal?.throwIfAborted();
       events.push(...(history.events ?? []));
       const oldest = Math.min(...(history.events ?? []).map((entry) => (entry.event ?? entry).seq));
-      if (!transferred || !history.hasMore || oldest <= afterSeq + 1) return { events };
-      if (!Number.isSafeInteger(oldest) || oldest === beforeSeq) break;
+      if (!history.hasMore || (oldest <= afterSeq + 1
+        && !needsEarlierTurnBoundary(events, afterSeq, promptRpcId))) return { events };
+      if (!Number.isSafeInteger(oldest) || (beforeSeq !== undefined && oldest >= beforeSeq)) break;
       beforeSeq = oldest;
     }
     // Do not attribute or complete a turn from an incomplete replay window.
@@ -2353,8 +2376,7 @@ export class HarnessClient {
           options.assertCurrent?.();
           let history;
           try {
-            history = confirmedHistory
-              ?? await this.#replyHistory(sessionId, tracker.lastSeq, Boolean(transferredPromptRpcId), signal);
+            history = await this.#replyHistory(sessionId, tracker.lastSeq, promptRpcId, signal, confirmedHistory);
             confirmedHistory = null;
             failedReads = 0;
           } catch (error) {
