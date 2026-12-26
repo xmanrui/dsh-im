@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- 修复 DSH 切换 PTC 模式、压缩会话或 Memos Cloud 召回记忆后，当前群聊请求无法继续查询群记录和文件的问题。（#726）
+  Group requests retain access to their own history and files across DSH PTC mode changes, compaction checkpoints and Memos Cloud recall. (#726)
+
 ## [5.15.0] - 2026-12-26
 
 ### Added / 新增
