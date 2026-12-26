@@ -11946,6 +11946,75 @@ test('step push: in a thread group the step messages stay inside the topic threa
   );
 });
 
+test('Feishu senderName uses the event or the matching message only when selected', async () => {
+  const reads = [];
+  const client = stepPushTextClient(() => {});
+  client.im.v1.message.get = async ({ path, params }) => {
+    reads.push({ path, params });
+    if (path.message_id === 'om_denied') throw new Error('not authorized');
+    return { code: 0, data: { items: [
+      { message_id: 'om_other', sender: { sender_name: 'Other' } },
+      { message_id: 'om_lookup', sender: { id: 'ou_user', sender_name: '小林' } },
+    ] } };
+  };
+  const { bridge, asked } = topicTurnFixture({
+    client, mentionTopicReply: false,
+    contextEnhancement: {
+      botId: 'bot',
+      getSettings: () => ({
+        group: { enabled: true, fields: ['senderName'], guidance: '' },
+        direct: { enabled: true, fields: ['senderId'], guidance: '' },
+      }),
+    },
+  });
+  const named = groupMentionEvent('om_named', 'hello');
+  named.sender.sender_name = 'Alice';
+  for (const input of [named, groupMentionEvent('om_lookup', 'hello'),
+    groupMentionEvent('om_denied', 'hello'), event('om_private', 'hello')]) {
+    await bridge.accept(input);
+    await bridge.waitForIdle();
+  }
+  assert.deepEqual(reads, ['om_lookup', 'om_denied'].map((message_id) => ({
+    path: { message_id }, params: { with_sender_name: true },
+  })));
+  assert.match(asked[0].text, /"senderName":"Alice"/);
+  assert.match(asked[1].text, /"senderName":"小林"/);
+  assert.equal(asked[2].text, 'hello');
+  assert.match(asked[3].text, /"senderId":"ou_user"/);
+  assert.doesNotMatch(asked[3].text, /senderName/);
+});
+
+test('Feishu direct senderName lookup times out without blocking the prompt', async () => {
+  const client = stepPushTextClient(() => {});
+  let reads = 0;
+  client.im.v1.message.get = async ({ path }) => {
+    reads++;
+    if (path.message_id === 'om_timeout') return new Promise(() => {});
+    return { code: 0, data: { items: [
+      { message_id: path.message_id, sender: { sender_name: 'Grace' } },
+    ] } };
+  };
+  const { bridge, asked } = topicTurnFixture({
+    client, mentionTopicReply: false, requestTimeoutMs: 20,
+    contextEnhancement: {
+      botId: 'bot',
+      getSettings: () => ({
+        group: { enabled: false, fields: ['senderName'], guidance: '' },
+        direct: { enabled: true, fields: ['senderName'], guidance: '' },
+      }),
+    },
+  });
+  for (const input of [event('om_timeout', 'one'), event('om_success', 'two'),
+    groupMentionEvent('om_disabled', 'three')]) {
+    await bridge.accept(input);
+    await bridge.waitForIdle();
+  }
+  assert.equal(reads, 2);
+  assert.equal(asked[0].text, 'one');
+  assert.match(asked[1].text, /"senderName":"Grace"/);
+  assert.equal(asked[2].text, 'three');
+});
+
 test('step push on: context enhancement surfaces as an injection step', async () => {
   const fixture = stateFixture();
   const sent = [];
