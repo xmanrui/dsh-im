@@ -19,6 +19,8 @@ This file records the notable changes in each dsh-im release. Its format follows
   Files with the same name and content submitted through both the return-file tool and `present` in a single turn are delivered once. (#674)
 - 修复 DSH 切换 PTC 模式、压缩会话或 Memos Cloud 召回记忆后，当前群聊请求无法继续查询群记录和文件的问题。（#726）
   Group requests retain access to their own history and files across DSH PTC mode changes, compaction checkpoints and Memos Cloud recall. (#726)
+- 企业微信机器人会遵循 DSH 进程已启用的 Node.js 环境代理和直连例外。首次握手卡住时可在启动时限内重试，连接失败时能区分握手与订阅认证，并保留可用的错误码。（#749）
+  WeCom bots now respect the Host's Node.js environment proxy and bypass settings. A stalled handshake can retry during startup. Diagnostics distinguish handshake failures from subscription errors and retain available status codes. (#749)
 
 ## [5.15.0] - 2026-12-26
 

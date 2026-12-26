@@ -255,6 +255,8 @@ GitHub 源安装会直接拉取并构建 Git 依赖；pnpm 10 及以上版本可
 
 如果本机必须通过正向代理访问飞书，请在启动 `dsh web` 前把 `HTTPS_PROXY` 设置为包含协议的 HTTP 代理 URL（例如 `http://proxy:8080`；也支持小写 `https_proxy`，并兼容使用 `HTTP_PROXY` 作为回退），修改后重启 Host。飞书注册和凭据验证会复用 SDK 的代理感知 HTTP 客户端，消息长连接会显式通过这个代理建立 WebSocket；长连接目前不读取 `ALL_PROXY` 或 `NO_PROXY`。
 
+企业微信智能机器人的长连接使用 `ws`。需要代理时，在启动 DSH 的进程中设置 `NODE_USE_ENV_PROXY=1` 和 `HTTPS_PROXY`。如果代理不支持 WebSocket 且本机可以直连，请将 `openws.work.weixin.qq.com` 追加到已有的 `NO_PROXY`，然后重启 DSH。诊断中的 `connection.start` 表示连接握手阶段，`credential.verify` 表示握手后的订阅认证阶段。认证被拒绝时请核对 Bot ID 和 Secret 是否属于同一个机器人。
+
 如果本机无法直连 Telegram Bot API，请使用 Node.js 22.21 或更高版本，并在启动 `dsh web` 前启用 Node 的环境变量代理支持：
 
 ```sh
