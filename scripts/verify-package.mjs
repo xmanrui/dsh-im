@@ -177,14 +177,15 @@ if (client.includes('settings.plugins.tab') || clientSources.includes('settings.
 }
 // Connections still have no channel-enable toggle. Checkable inputs are owned
 // only by the shared context editor, the saved-target Session sync row, the
-// email settings, the Telegram thinking-traces block, Feishu panel settings,
+// email settings, Telegram thinking traces and group triggers, Feishu panel settings,
 // the conversation-directory settings form, the delivery-target picker, and
 // the general Delivery tab.
 // The context editor contains one switch template and one mapped field-input
 // template; the delivery target adds one ordinary checkbox template; the
 // delivery-target picker adds one checkbox template mapped over suggestions.
 // Telegram thinking-traces block adds two ordinary checkbox templates (traces
-// and frame numbering). General settings adds three switch templates for
+// and frame numbering). Group triggers add one service message checkbox.
+// General settings adds three switch templates for
 // shared reply content, Feishu panel preferences and QQ voice messages.
 // Conversation-directory settings adds one
 // switch template reused for the bot override and channel default. The Delivery
@@ -194,6 +195,10 @@ const contextEditorSource = await readFile(resolve(root, 'plugin-src/client/cont
 const deliverySettingsSource = await readFile(resolve(root, 'plugin-src/client/delivery-settings.js'), 'utf8');
 const emailSettingsSource = await readFile(resolve(root, 'plugin-src/client/channels/email/index.js'), 'utf8');
 const thinkingTracesSource = await readFile(resolve(root, 'plugin-src/client/channels/telegram/thinking-traces.js'), 'utf8');
+const telegramGroupTriggersSource = await readFile(
+  resolve(root, 'plugin-src/client/channels/telegram/group-triggers-settings.js'),
+  'utf8',
+);
 const botGeneralSettingsSource = await readFile(resolve(root, 'plugin-src/client/bot-general-settings.js'), 'utf8');
 const conversationDirectorySettingsSource = await readFile(resolve(root, 'plugin-src/client/channels/feishu/conversation-directory-settings.js'), 'utf8');
 const deliverySyncSettingsSource = await readFile(
@@ -205,6 +210,7 @@ const otherClientSources = clientSources
   .replace(deliverySettingsSource, '')
   .replace(emailSettingsSource, '')
   .replace(thinkingTracesSource, '')
+  .replace(telegramGroupTriggersSource, '')
   .replace(botGeneralSettingsSource, '')
   .replace(conversationDirectorySettingsSource, '')
   .replace(deliverySyncSettingsSource, '');
@@ -213,6 +219,8 @@ if (/role:\s*["']switch|type:\s*["']checkbox/.test(otherClientSources)
   || /role:\s*["']switch["']/u.test(deliverySettingsSource)
   || (thinkingTracesSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 2
   || /role:\s*["']switch["']/u.test(thinkingTracesSource)
+  || (telegramGroupTriggersSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
+  || /role:\s*["']switch["']/u.test(telegramGroupTriggersSource)
   || (botGeneralSettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 3
   || (botGeneralSettingsSource.match(/role:\s*["']switch["']/g) ?? []).length !== 3
   || (conversationDirectorySettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
@@ -220,8 +228,8 @@ if (/role:\s*["']switch|type:\s*["']checkbox/.test(otherClientSources)
   || (deliverySyncSettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
   || /role:\s*["']switch["']/u.test(deliverySyncSettingsSource)
   || (client.match(/role:\s*["']switch["']/g) ?? []).length !== 5
-  || (client.match(/type:\s*["']checkbox["']/g) ?? []).length !== 11) {
-  throw new Error('checkable inputs must be limited to context enhancement, Session sync, email settings, Telegram thinking traces, Feishu panel settings, QQ voice, reply content, conversation-directory settings, the delivery-target picker, and the Delivery tab');
+  || (client.match(/type:\s*["']checkbox["']/g) ?? []).length !== 12) {
+  throw new Error('checkable inputs must be limited to context enhancement, Session sync, email settings, Telegram thinking traces and group triggers, Feishu panel settings, QQ voice, reply content, conversation-directory settings, the delivery-target picker, and the Delivery tab');
 }
 if (!host.includes('bot.voice.set') || !client.includes('bot.voice.set')
   || !host.includes('src/channels/qq/voice-worker.mjs')) {

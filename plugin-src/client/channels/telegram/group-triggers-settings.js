@@ -47,7 +47,19 @@ export function entryFromConfig(value) {
   const mode = GROUP_TRIGGER_MODE_OPTIONS.some((option) => option.value === value?.mode)
     ? value.mode : 'off';
   const senders = Array.isArray(value?.senders) ? value.senders.map((id) => String(id)) : [];
-  return { mode, sendersText: senders.join('\n') };
+  return {
+    mode,
+    sendersText: senders.join('\n'),
+    ...(value?.serviceMessages === true ? { serviceMessages: true } : {}),
+  };
+}
+
+function scopeFromEntry(entry) {
+  return {
+    mode: entry.mode,
+    senders: splitMemberIds(entry.sendersText),
+    ...(entry.serviceMessages === true ? { serviceMessages: true } : {}),
+  };
 }
 
 /** RPC snapshot → editor state. */
@@ -119,6 +131,23 @@ function MembersField({ entry, onChange, disabled }) {
       onChange: (event) => onChange(event.target.value),
     }),
     help ? h('span', { className: 'dim-channelHelp' }, help) : null);
+}
+
+function RuleFields({ entry, onChange, disabled }) {
+  return h(React.Fragment, null,
+    h(MembersField, { entry, disabled, onChange: (sendersText) => onChange({ sendersText }) }),
+    h('label', { className: 'dim-accountSettingsRow' },
+      h('span', { className: 'dim-accountSettingsText' },
+        h('span', { className: 'dim-accountSettingsLabel' }, '响应群服务消息'),
+        h('span', { className: 'dim-accountSettingsHelp' },
+          '开启后，入群、置顶和话题变更等事件无需 @ 即可触发回复，仍遵守成员名单。')),
+      h('input', {
+        type: 'checkbox',
+        className: 'dim-accountSettingsSwitch',
+        checked: entry.serviceMessages === true,
+        disabled: disabled || entry.mode === 'off',
+        onChange: (event) => onChange({ serviceMessages: event.target.checked }),
+      })));
 }
 
 function ValueRow({ label, value, suffix }) {
@@ -250,12 +279,12 @@ export function TelegramGroupTriggersSettings({ account, rpcCall }) {
     try {
       const groups = {};
       for (const [chatId, entry] of Object.entries(state.groups)) {
-        groups[chatId] = { mode: entry.mode, senders: splitMemberIds(entry.sendersText) };
+        groups[chatId] = scopeFromEntry(entry);
       }
       const value = unwrapRpcResult(await rpcCall(GROUP_TRIGGERS_ENDPOINTS.set, {
         botId,
         config: {
-          defaults: { mode: state.defaults.mode, senders: splitMemberIds(state.defaults.sendersText) },
+          defaults: scopeFromEntry(state.defaults),
           groups,
         },
         removed: state.removed,
@@ -279,10 +308,10 @@ export function TelegramGroupTriggersSettings({ account, rpcCall }) {
           disabled: saving,
           onChange: (mode) => updateDefault({ mode }),
         })),
-      h(MembersField, {
+      h(RuleFields, {
         entry: state.defaults,
         disabled: saving,
-        onChange: (sendersText) => updateDefault({ sendersText }),
+        onChange: updateDefault,
       })),
 
     chatIds.map((chatId) => {
@@ -309,10 +338,10 @@ export function TelegramGroupTriggersSettings({ account, rpcCall }) {
               suffix: '（默认）',
             }),
         configured
-          ? h(MembersField, {
+          ? h(RuleFields, {
               entry,
               disabled: saving,
-              onChange: (sendersText) => updateGroup(chatId, { sendersText }),
+              onChange: (patch) => updateGroup(chatId, patch),
             })
           : null,
         h('div', { className: 'dim-accessActions' },
@@ -360,10 +389,10 @@ export function TelegramGroupTriggersSettings({ account, rpcCall }) {
           disabled: saving,
           onChange: (mode) => setAddDraft({ ...addEntry, mode }),
         })),
-      h(MembersField, {
+      h(RuleFields, {
         entry: addEntry,
         disabled: saving,
-        onChange: (sendersText) => setAddDraft({ ...addEntry, sendersText }),
+        onChange: (patch) => setAddDraft({ ...addEntry, ...patch }),
       }),
       h('div', { className: 'dim-accessActions' },
         h('button', {

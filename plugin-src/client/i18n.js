@@ -185,6 +185,8 @@ const EN = Object.freeze({
   '机器人设置页签': 'Bot settings tabs',
   '投递设置': 'Delivery settings',
   '机器人群聊行为': 'Bot in groups',
+  '响应群服务消息': 'Respond to group service messages',
+  '开启后，入群、置顶和话题变更等事件无需 @ 即可触发回复，仍遵守成员名单。': 'Joins, pins and topic changes can trigger replies without a mention. Member lists still apply.',
   '新群聊默认设置': 'Default for new groups',
   '响应条件': 'React to',
   '不响应': 'Do not react',

@@ -208,3 +208,23 @@ test('settings projection hides removed chats and lists seen groups', () => {
     lastSenderName: 'Ann',
   }]);
 });
+
+test('service events require explicit opt-in even for all messages and still obey sender lists', () => {
+  const event = { chatId: GROUP, senderId: '111', service: true };
+  for (const mode of GROUP_TRIGGER_MODES) {
+    const scope = { mode, senders: ['111'] };
+    const config = normalizeGroupTriggers({ defaults: scope });
+    assert.equal(groupTriggerAddressed(config, { ...event, tagged: true }), false, mode);
+    const enabled = normalizeGroupTriggers({
+      defaults: { ...scope, serviceMessages: 'true' },
+      groups: { [GROUP]: { ...scope, serviceMessages: true } },
+    });
+    const restored = normalizeGroupTriggers(groupTriggersSettings(enabled));
+    assert.equal(groupTriggerAddressed(restored, event), mode !== 'off', mode);
+    assert.equal(groupTriggerAddressed(restored, { ...event, chatId: '-200' }), false);
+    assert.equal(groupTriggerAddressed(restored, { ...event, senderId: '222' }),
+      mode === 'all' || mode === 'mention');
+    assert.equal(groupTriggerAddressed(restored, { ...event, service: false }),
+      mode === 'all' || mode === 'all-list');
+  }
+});

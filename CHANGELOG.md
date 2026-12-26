@@ -6,8 +6,17 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Added / 新增
+
+- Telegram 可按群开启「响应群服务消息」，默认关闭。开启后，入群、置顶和话题变更等事件无需 @ 即可触发回复，仍遵守群静默设置和成员名单。（#674）
+  Telegram can respond to group service messages when enabled for a group or in the defaults. Joins, pins and topic changes then need no mention. Muted groups and member lists still apply. This option is off by default. (#674)
+- Telegram 可将 `.ogg`、`.oga` 和 `.opus` 文件作为语音消息发送，格式被拒绝时改发文件。（#674）
+  Telegram sends `.ogg`, `.oga` and `.opus` files as voice notes and falls back to a file if the format is rejected. (#674)
+
 ### Fixed / 修复
 
+- 同一轮中通过返回文件工具和 `present` 同时提交的同名同内容文件只发送一次。（#674）
+  Files with the same name and content submitted through both the return-file tool and `present` in a single turn are delivered once. (#674)
 - 修复 DSH 切换 PTC 模式、压缩会话或 Memos Cloud 召回记忆后，当前群聊请求无法继续查询群记录和文件的问题。（#726）
   Group requests retain access to their own history and files across DSH PTC mode changes, compaction checkpoints and Memos Cloud recall. (#726)
 

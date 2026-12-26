@@ -29,6 +29,7 @@ const MIME_BY_EXTENSION = new Map([
   ['.mov', 'video/quicktime'],
   ['.mp3', 'audio/mpeg'],
   ['.mp4', 'video/mp4'],
+  ['.oga', 'audio/ogg'],
   ['.ogg', 'audio/ogg'],
   ['.opus', 'audio/ogg'],
   ['.pdf', 'application/pdf'],
@@ -670,15 +671,29 @@ export class OutboundArtifactRegistry {
       return [];
     }
     const claimed = this.#claimedTurns.get(keyForTurn) ?? new Map();
-    this.#claimedTurns.set(keyForTurn, claimed);
+    // A return-file tool and present() can finish in either order. Only a
+    // successful tool result can replace a presented copy with the same name.
+    const identity = (file) => `${file.digest}:${file.fileName}`;
+    const returned = new Set();
+    for (const file of committed.values()) {
+      if (file.registeredBy.toolName === OUTBOUND_ARTIFACT_TOOL && artifactStorage.has(file)) {
+        returned.add(identity(file));
+      }
+    }
     const artifacts = [];
     for (const [key, artifact] of committed) {
       if (!artifactStorage.has(artifact)) continue;
+      if (artifact.registeredBy.toolName === HOST_PRESENT_TOOL && returned.has(identity(artifact))) {
+        cleanupArtifactStorage(artifact);
+        continue;
+      }
       claimed.set(key, artifact);
       artifacts.push(artifact);
     }
-    if (claimed.size === 0) this.#claimedTurns.delete(keyForTurn);
-    else if (!this.#bindClaimSignal(keyForTurn, signal)) return [];
+    if (claimed.size > 0) {
+      this.#claimedTurns.set(keyForTurn, claimed);
+      if (!this.#bindClaimSignal(keyForTurn, signal)) return [];
+    }
     return artifacts;
   }
 
