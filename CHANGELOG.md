@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- 企业微信 WebSocket 握手成功后，如果订阅认证一直没有回包，机器人会按原有规则重试。认证完成前断线时，诊断会标明断线阶段和原因。（#749）
+  WeCom bots retry when the WebSocket opens but the subscription receives no response. Diagnostics identify a connection that closes before authentication finishes. (#749)
+
 ## [5.16.0] - 2026-12-26
 
 ### Added / 新增

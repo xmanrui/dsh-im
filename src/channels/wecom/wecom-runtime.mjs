@@ -34,7 +34,7 @@ function connectionFailure(error) {
     code: 'http-error', status: Number(upgrade[1]),
   });
   if (message === 'Opening handshake has timed out') {
-    return Object.assign(timeoutError(), { handshakeTimedOut: true });
+    return Object.assign(timeoutError(), { attemptTimedOut: true });
   }
   return error;
 }
@@ -70,6 +70,7 @@ export class WecomRuntime {
   #createBridge;
   #status = createWecomRuntimeStatus();
   #client = null;
+  #subscriptionTimer;
   #bridge = null;
   #starting = null;
   #startController = null;
@@ -143,8 +144,9 @@ export class WecomRuntime {
     const agent = https.globalAgent;
     const proxyEnv = agent.options?.proxyEnv;
     const proxyConfigured = Boolean(proxyEnv?.https_proxy || proxyEnv?.HTTPS_PROXY);
-    // Leave time for the SDK's own reconnect delay and a second handshake.
-    const handshakeTimeout = Math.min(8_000, Math.ceil(this.#connectTimeoutMs * 0.4));
+    // Leave room for the SDK's reconnect delay and a second attempt. The
+    // original startup deadline still bounds all handshakes and subscriptions.
+    const attemptTimeout = Math.min(8_000, Math.ceil(this.#connectTimeoutMs * 0.4));
     // Transport errors are reported through the typed events below. Raw SDK
     // messages may contain credentials, proxy addresses or incoming frames.
     const sdkLogger = {
@@ -168,12 +170,22 @@ export class WecomRuntime {
         }
       },
     };
+    let socket;
     const client = this.#createClient({
       botId: this.#config.remoteBotId,
       secret: this.#secret,
       logger: sdkLogger,
       maxReconnectAttempts: this.#maxReconnectAttempts,
-      wsOptions: { handshakeTimeout, ...(proxyEnv ? { agent } : {}) },
+      wsOptions: {
+        handshakeTimeout: attemptTimeout,
+        ...(proxyEnv ? { agent } : {}),
+        // ws exposes the individual connection here. Terminating just this
+        // socket lets the SDK apply its normal retry limits and backoff.
+        finishRequest(request, webSocket) {
+          socket = webSocket;
+          request.end();
+        },
+      },
     });
     if (!client || typeof client.connect !== 'function' || typeof client.disconnect !== 'function') {
       throw new TypeError('Enterprise WeChat client factory returned an invalid client');
@@ -212,16 +224,22 @@ export class WecomRuntime {
       } catch { /* A logger cannot interrupt connection setup. */ }
     };
     const recordFailure = (error) => {
-      const hint = error.code === 'connect-timeout'
-        ? stage === 'credential.verify'
+      let hint;
+      if (error.code === 'connect-timeout') {
+        hint = stage === 'credential.verify'
           ? t('企业微信 WebSocket 已连接，但未收到订阅认证结果。请检查机器人凭据和网络连接。')
-          : t('企业微信 WebSocket 握手超时，请检查 DSH 进程的代理和网络设置。')
-        : undefined;
+          : t('企业微信 WebSocket 握手超时，请检查 DSH 进程的代理和网络设置。');
+      } else if (error.code === 'ERR_STREAM_PREMATURE_CLOSE' && stage === 'credential.verify') {
+        hint = t('企业微信 WebSocket 在订阅认证完成前断开。请检查网络和代理是否支持长连接。');
+      }
       this.#status.error = this.#diagnostics.report(error, {
-        operation: 'connection.monitor', botId: this.#config.botId, automatic: true, reuse: true,
+        operation: 'connection.monitor', botId: this.#config.botId, reuse: true,
+        // Deduplicate background failures only. A repeated startup failure
+        // needs the last attempt's count and elapsed time in the RPC response.
+        automatic: authenticated,
         stage, transport: 'websocket', host: 'openws.work.weixin.qq.com',
         attempts, proxyConfigured, durationMs: Date.now() - startedAt,
-        timeoutMs: error.handshakeTimedOut ? handshakeTimeout : this.#connectTimeoutMs,
+        timeoutMs: error.attemptTimedOut ? attemptTimeout : this.#connectTimeoutMs,
         publicError: { hint },
       }).publicError;
       this.#status.lastError = this.#status.error.message;
@@ -232,9 +250,20 @@ export class WecomRuntime {
       lastFailure = undefined;
       trace('connected');
       this.#status.lastCheckedAt = Date.now();
+      // The SDK sends aibot_subscribe on open, but only starts heartbeats
+      // after authentication. A lost response otherwise leaves an idle socket.
+      if (socket && this.#maxReconnectAttempts !== 0) {
+        const pending = socket;
+        this.#subscriptionTimer = setTimeout(() => {
+          if (this.#client !== client || signal.aborted || pending !== socket || stage !== 'credential.verify') return;
+          onError(Object.assign(timeoutError(), { attemptTimedOut: true }));
+          pending.terminate();
+        }, attemptTimeout);
+      }
     };
     const onAuthenticated = () => {
       if (this.#client !== client || signal.aborted) return;
+      clearTimeout(this.#subscriptionTimer);
       authenticated = true;
       trace('authenticated');
       stage = 'connection.poll';
@@ -250,6 +279,12 @@ export class WecomRuntime {
     };
     const onDisconnected = () => {
       if (this.#client !== client) return;
+      clearTimeout(this.#subscriptionTimer);
+      if (stage === 'credential.verify' && !lastFailure) {
+        onError(Object.assign(new Error('WeCom closed before subscription completed'), {
+          code: 'ERR_STREAM_PREMATURE_CLOSE',
+        }));
+      }
       trace('disconnected');
       this.#status.ready = false;
       this.#status.wecomConnectionState = 'connecting';
@@ -386,6 +421,7 @@ export class WecomRuntime {
   }
 
   async #stopActive() {
+    clearTimeout(this.#subscriptionTimer);
     const client = this.#client;
     const bridge = this.#bridge;
     this.#client = null;

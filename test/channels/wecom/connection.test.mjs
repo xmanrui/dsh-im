@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import https from 'node:https';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { WSClient } from '@wecom/aibot-node-sdk';
 import { WebSocketServer } from 'ws';
 
@@ -79,6 +80,68 @@ test('WeCom real SDK retries a stalled first upgrade within the startup deadline
   const events = logs.filter(([message]) => message === '[dsh-im:wecom] connection')
     .map(([, details]) => details.event);
   assert.deepEqual(events, ['connecting', 'disconnected', 'reconnecting', 'connected', 'authenticated']);
+});
+
+test('WeCom retries an unanswered subscription within the original startup deadline', async t => {
+  let subscriptions = 0;
+  const { url } = await subscribe(t, (client, headers) => {
+    if (++subscriptions === 1) return;
+    client.send(JSON.stringify({ headers, errcode: 0 }));
+  });
+  const { runtime, logs } = fixture(t, url, { retries: 1, timeout: 1_500 });
+  const status = await runtime.start();
+  assert.equal(subscriptions, 2);
+  assert.equal(status.ready, true);
+  assert.equal(status.error, null);
+  const events = logs.filter(([message]) => message === '[dsh-im:wecom] connection')
+    .map(([, details]) => details.event);
+  assert.deepEqual(events, ['connecting', 'connected', 'disconnected', 'reconnecting', 'connected', 'authenticated']);
+});
+
+test('WeCom also bounds subscription waits on SDK reconnect after startup', async t => {
+  let first;
+  let subscriptions = 0;
+  const { url } = await subscribe(t, (client, headers) => {
+    subscriptions++;
+    if (subscriptions === 1) first = client;
+    if (subscriptions === 2) return;
+    client.send(JSON.stringify({ headers, errcode: 0 }));
+  });
+  const { runtime } = fixture(t, url, { retries: 2, timeout: 1_000 });
+  await runtime.start();
+  first.terminate();
+  await t.waitFor(() => {
+    assert.equal(subscriptions, 3);
+    assert.equal(runtime.status.ready, true);
+  }, { timeout: 2_500 });
+  // A timer from the old socket must not tear down the authenticated one.
+  await delay(500);
+  assert.equal(subscriptions, 3);
+  assert.equal(runtime.status.ready, true);
+  assert.equal(runtime.status.error, null);
+});
+
+test('WeCom retains the final subscription timeout and respects the SDK retry limit', async t => {
+  const { url, handshakes } = await subscribe(t, () => {});
+  const { runtime } = fixture(t, url, { retries: 1, timeout: 1_500 });
+  await assert.rejects(runtime.start(), { code: 'connect-timeout' });
+  const { details } = runtime.status.error;
+  assert.equal(handshakes(), 2);
+  assert.equal(details.attempts, 2);
+  assert.equal(details.stage, 'credential.verify');
+  assert.equal(details.reason, 'timeout');
+  assert.equal(details.timeoutMs, 600);
+  assert.equal(runtime.status.ready, false);
+});
+
+test('WeCom reports a close before the subscription response without exposing the close reason', async t => {
+  const { url } = await subscribe(t, client => client.close(1008, 'private-secret'));
+  const { runtime, logs } = fixture(t, url);
+  await assert.rejects(runtime.start());
+  const { details } = runtime.status.error;
+  assert.equal(details.stage, 'credential.verify');
+  assert.equal(details.reason, 'ERR_STREAM_PREMATURE_CLOSE');
+  assert.doesNotMatch(JSON.stringify([logs, details]), /private-secret/);
 });
 
 test('WeCom distinguishes a silent subscription from a failed WebSocket upgrade', async t => {
