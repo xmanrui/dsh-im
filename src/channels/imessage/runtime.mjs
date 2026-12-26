@@ -30,6 +30,8 @@ export class IMessageRuntime {
   #diagnostics;
   #replyTimeoutMs; #pollIntervalMs; #createApi; #status = createIMessageRuntimeStatus();
   #api; #bridge; #abortController; #timer; #polling; #stopped = true;
+  #readCursor = 0;
+  #inFlight = new Map();
   constructor({ config, token, harness, state, contextEnhancement, accessPolicy, logger = console,
     replyTimeoutMs = 600_000, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     createApi = (options) => new MacOSMessagesApi(options) }) {
@@ -74,6 +76,7 @@ export class IMessageRuntime {
       if (this.#state.cursor() === null && typeof this.#api.getLatestMessageRowId === 'function') {
         await this.#state.setCursor(await this.#api.getLatestMessageRowId());
       }
+      this.#readCursor = this.#state.cursor() ?? 0;
       const client = new IMessageBotClient(this.#api, this.#abortController.signal);
       this.#bridge = new IMessageHarnessBridge({ bot: client, harness: this.#harness, state: this.#state,
         contextEnhancement: this.#contextEnhancement, accessPolicy: this.#accessPolicy, status: this.#status,
@@ -83,20 +86,62 @@ export class IMessageRuntime {
     } catch (error) { this.#status.ready = false; this.#status.connectionState = 'failed'; this.#status.error = this.#diagnostics.report(error, { operation: 'connection.restore', reuse: true, botId: this.#config?.botId, automatic: true }).publicError;
       this.#status.lastError = this.#status.error.message; await this.stop(); throw error; }
   }
-  async stop() { this.#stopped = true; clearTimeout(this.#timer); this.#timer = null; this.#abortController?.abort(); await this.#polling?.catch(() => {}); this.#polling = null; this.#bridge = null; this.#api = null; this.#status.ready = false; }
+  async stop() {
+    this.#stopped = true;
+    clearTimeout(this.#timer);
+    this.#timer = null;
+    this.#abortController?.abort();
+    await this.#polling?.catch(() => {});
+    this.#polling = null;
+    await Promise.allSettled([...this.#inFlight.values()].map(entry => entry.task));
+    await this.#bridge?.waitForIdle();
+    this.#bridge = null;
+    this.#api = null;
+    this.#status.ready = false;
+  }
   #schedulePoll(delay) { if (this.#stopped) return; this.#timer = setTimeout(() => { this.#polling = this.#poll().finally(() => this.#schedulePoll(this.#pollIntervalMs)); }, delay); this.#timer.unref?.(); }
+  #reportError(error) {
+    if (this.#stopped) return;
+    this.#status.error = this.#diagnostics.report(error, {
+      operation: 'connection.monitor', botId: this.#config?.botId, automatic: true,
+    }).publicError;
+    this.#status.lastError = this.#status.error.message;
+  }
+
+  // accept() includes the entire turn. Let the bridge serialize normal messages
+  // while the next poll can still deliver an approval or a /stop to that turn.
+  #dispatch(message, rowid) {
+    const before = this.#readCursor;
+    const task = this.#bridge.accept(message).catch(error => {
+      this.#readCursor = Math.min(this.#readCursor, before);
+      this.#reportError(error);
+    }).finally(() => this.#inFlight.delete(rowid));
+    this.#inFlight.set(rowid, { before, task });
+  }
+
   async #poll() {
     if (!this.#api || !this.#bridge || this.#stopped) return;
     try {
-      const rows = await this.#api.listMessages({ after: this.#state.cursor() ?? 0, limit: 100 });
+      // Only checkpoint a completed prefix. On restart, unfinished rows can
+      // be read again and the bridge deduplicates already handled GUIDs.
+      let checkpoint = this.#readCursor;
+      for (const { before } of this.#inFlight.values()) checkpoint = Math.min(checkpoint, before);
+      if (checkpoint > (this.#state.cursor() ?? 0)) await this.#state.setCursor(checkpoint);
+      if (this.#stopped) return;
+      const after = this.#readCursor;
+      const rows = await this.#api.listMessages({ after, limit: 100 });
+      // An earlier delivery may have failed while SQLite was reading.
+      if (this.#stopped || after !== this.#readCursor) return;
       const messages = Array.isArray(rows) ? rows : rows?.messages ?? rows?.data ?? [];
       for (const raw of messages) {
+        if (!Number.isSafeInteger(raw.rowid) || raw.rowid <= this.#readCursor) continue;
         const message = normalizeIMessage(raw, { botId: this.#config.platformId });
-        if (message) await this.#bridge.accept(message);
-        if (Number.isSafeInteger(raw.rowid)) await this.#state.setCursor(raw.rowid);
+        if (message && !this.#inFlight.has(raw.rowid)) this.#dispatch(message, raw.rowid);
+        this.#readCursor = raw.rowid;
       }
       this.#status.lastCheckedAt = Date.now(); this.#status.lastError = null; this.#status.error = null; this.#diagnostics.clear();
-    } catch (error) { if (!this.#stopped) { this.#status.error = this.#diagnostics.report(error, { operation: 'connection.monitor', botId: this.#config?.botId, automatic: true }).publicError;
-      this.#status.lastError = this.#status.error.message;  } }
+    } catch (error) {
+      this.#reportError(error);
+    }
   }
 }

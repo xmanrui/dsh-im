@@ -1138,6 +1138,9 @@ export class TextHarnessBridge {
   async #process(message, messageId, senderId, conversationKey, {
     alreadyRecorded = false,
   } = {}) {
+    // A queued message may reach the head only because shutdown aborted
+    // the preceding turn. Leave it unseen so a polling channel can replay it.
+    if (this.#signal?.aborted) return;
     if (!alreadyRecorded) {
       if (this.#state.hasSeen(messageId)) return;
       await this.#state.markSeen(messageId);

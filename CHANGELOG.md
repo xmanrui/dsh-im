@@ -13,6 +13,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- iMessage 发起的任务等待审批时，仍能及时读取「批准」和「拒绝」，同一聊天的普通消息继续按顺序处理。（#740）
+  iMessage now reads approval decisions while the originating turn is waiting, keeping ordinary messages in the same chat in order. (#740)
 - 飞书机器人连续两分钟卡在连接或重连状态时会自动重启连接并记录诊断信息，恢复失败时逐步延长重试间隔。（#745）
   Feishu now restarts and logs connections stuck connecting or reconnecting for two minutes, with backoff after failed recovery attempts. (#745)
 - 微信等渠道在已有回合中插话或遇到较长的历史记录时，能继续跟踪本次请求的回答，避免任务已结束但后续消息仍在排队。（#725）
