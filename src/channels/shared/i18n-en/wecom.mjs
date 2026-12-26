@@ -1,5 +1,7 @@
 // English translations (wecom area). Keys are exact Chinese literals passed to t().
 export default {
+  '企业微信 WebSocket 已连接，但未收到订阅认证结果。请检查机器人凭据和网络连接。': 'The WeCom WebSocket connected, but subscription authentication did not respond. Check the bot credentials and network connection.',
+  '企业微信 WebSocket 握手超时，请检查 DSH 进程的代理和网络设置。': 'The WeCom WebSocket handshake timed out. Check the proxy and network settings of the DSH process.',
   '▣ 第 {segment} 段 · 任务仍在进行，继续见下一条 ↓':
     '▣ Part {segment} · Task still running, continuing in the next message ↓',
   '继续执行中…': 'Continuing…',

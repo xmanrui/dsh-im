@@ -250,6 +250,8 @@ After installation, follow the built-in instructions on each channel page to sca
 
 If this machine must use a forward proxy to reach Feishu, set `HTTPS_PROXY` to a full HTTP proxy URL before starting `dsh web` (for example, `http://proxy:8080`; lowercase `https_proxy` is also supported, with `HTTP_PROXY` accepted as a fallback), then restart the Host after changing it. Feishu registration and credential verification reuse the SDK's proxy-aware HTTP client, while the message WebSocket explicitly uses that proxy; the WebSocket path does not currently read `ALL_PROXY` or `NO_PROXY`.
 
+WeCom bots use `ws` for their persistent connection. To use a proxy, set `NODE_USE_ENV_PROXY=1` and `HTTPS_PROXY` in the environment that launches DSH. If the proxy cannot carry WebSockets and direct access works, append `openws.work.weixin.qq.com` to `NO_PROXY` and restart DSH. The diagnostic stage `connection.start` covers the handshake and `credential.verify` covers subscription authentication. If authentication is rejected, check that the Bot ID and Secret belong to the same bot.
+
 If this machine cannot reach the Telegram Bot API directly, use Node.js 22.21 or newer and enable Node's environment proxy support before starting `dsh web`:
 
 ```sh

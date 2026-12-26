@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- 企业微信机器人会遵循 DSH 进程已启用的 Node.js 环境代理和直连例外。首次握手卡住时可在启动时限内重试，连接失败时能区分握手与订阅认证，并保留可用的错误码。（#749）
+  WeCom bots now respect the Host's Node.js environment proxy and bypass settings. A stalled handshake can retry during startup. Diagnostics distinguish handshake failures from subscription errors and retain available status codes. (#749)
+
 ## [5.15.0] - 2026-12-26
 
 ### Added / 新增
