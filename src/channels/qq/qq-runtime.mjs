@@ -52,6 +52,8 @@ export class QqRuntime {
   #status = createQqRuntimeStatus();
   #bot = null;
   #bridge = null;
+  #consumerMode;
+  #acceptExternal;
   #abortController = null;
   #runTask = null;
   #starting = null;
@@ -67,6 +69,8 @@ export class QqRuntime {
     contextEnhancement,
     groupHistory,
     accessPolicy,
+    consumerMode,
+    acceptExternal,
     voice = config?.voice,
     logger = console,
     replyTimeoutMs = 600_000,
@@ -78,6 +82,9 @@ export class QqRuntime {
       throw new TypeError('QqRuntime requires config, app secret, Harness, and state');
     }
     this.#config = config;
+    this.#consumerMode = (consumerMode ?? config.consumerMode) === 'external-consumer'
+      ? 'external-consumer' : 'standalone';
+    this.#acceptExternal = acceptExternal;
     this.#appSecret = appSecret;
     this.#harness = harness;
     this.#state = state;
@@ -168,6 +175,36 @@ export class QqRuntime {
     return this.#bot.sendText(replyTarget, text);
   }
 
+  async replyChecked(route, text, { signal } = {}) {
+    if (!route || typeof route !== 'object'
+      || typeof route.messageId !== 'string' || !route.messageId || route.messageId.length > 512
+      || typeof route.conversationId !== 'string' || !route.conversationId || route.conversationId.length > 512
+      || typeof route.actorId !== 'string' || !route.actorId || route.actorId.length > 512
+      || (route.scope !== 'group' && route.scope !== 'c2c')
+      || (route.scope === 'c2c' && route.actorId !== route.conversationId)
+      || typeof text !== 'string' || !text.trim() || text.length > 4000) {
+      throw Object.assign(new Error('bad-request'), { code: 'bad-request' });
+    }
+    const bot = this.#bot;
+    if (!bot || !this.#status.ready || this.#status.qqConnectionState !== 'connected'
+      || this.#consumerMode !== 'external-consumer') {
+      throw Object.assign(new Error('bot-not-connected'), { code: 'bot-not-connected' });
+    }
+    signal?.throwIfAborted();
+    const replyTarget = { scope: route.scope, targetId: route.conversationId, msgId: route.messageId };
+    let response;
+    try {
+      response = await bot.sendText(replyTarget, text);
+    } catch (cause) {
+      throw Object.assign(new Error('reply-result-unknown', { cause }), { code: 'reply-result-unknown' });
+    }
+    const messageId = response?.id;
+    if (typeof messageId !== 'string' || !messageId || messageId.length > 512) {
+      throw Object.assign(new Error('reply-result-unknown'), { code: 'reply-result-unknown' });
+    }
+    return { sent: true, messageId };
+  }
+
   get sessionRetryAt() {
     return this.#sessionBlock?.until ?? null;
   }
@@ -239,7 +276,7 @@ export class QqRuntime {
     const controller = new AbortController();
     this.#abortController = controller;
     this.#bot = bot;
-    this.#bridge = new QqHarnessBridge({
+    this.#bridge = this.#consumerMode === 'external-consumer' ? null : new QqHarnessBridge({
       bot,
       ownerUserOpenid: this.#config.ownerUserOpenid,
       harness: this.#harness,
@@ -262,23 +299,25 @@ export class QqRuntime {
     // tags. Parse them into readable text so the Harness sees what the sender
     // actually meant instead of an unusable markup fragment.
     bot.use(contentSanitizer({ parseFaceTags: true }));
-    bot.use?.(this.#typingMiddleware({
-      keepAlive: true,
-      predicate: (ctx) => {
-        const message = ctx?.message;
-        if (!isQqMessageAddressed(message)) return false;
-        if (!this.#accessPolicy) {
-          return message.kind === 'group'
-            || this.#config.ownerUserOpenid === '*'
-            || message.senderId === this.#config.ownerUserOpenid;
-        }
-        return evaluateInboundAccess(this.#accessPolicy, {
-          conversationType: message.kind === 'c2c' ? 'direct' : 'group',
-          senderIds: message.senderId,
-          text: typeof message.content === 'string' ? message.content.trim() : '',
-        }).allowed;
-      },
-    }));
+    if (this.#consumerMode !== 'external-consumer') {
+      bot.use?.(this.#typingMiddleware({
+        keepAlive: true,
+        predicate: (ctx) => {
+          const message = ctx?.message;
+          if (!isQqMessageAddressed(message)) return false;
+          if (!this.#accessPolicy) {
+            return message.kind === 'group'
+              || this.#config.ownerUserOpenid === '*'
+              || message.senderId === this.#config.ownerUserOpenid;
+          }
+          return evaluateInboundAccess(this.#accessPolicy, {
+            conversationType: message.kind === 'c2c' ? 'direct' : 'group',
+            senderIds: message.senderId,
+            text: typeof message.content === 'string' ? message.content.trim() : '',
+          }).allowed;
+        },
+      }));
+    }
 
     let resuming = false;
     const onReady = (data) => {
@@ -306,6 +345,20 @@ export class QqRuntime {
       }
     };
     const onMessage = (_ctx, message) => {
+      if (this.#consumerMode === 'external-consumer') {
+        if (controller.signal.aborted) return;
+        if (typeof this.#acceptExternal !== 'function') {
+          throw Object.assign(new Error('consumer-unavailable'), { code: 'consumer-unavailable' });
+        }
+        const task = Promise.resolve().then(() => this.#acceptExternal(message, { signal: controller.signal }));
+        return task.catch((error) => {
+          if (controller.signal.aborted) return;
+          this.#logger.error?.(
+            `[dsh-im:qq] bot ${this.#config.botId} external consumer failed:`,
+            extractConnectionEvidence(error).details,
+          );
+        });
+      }
       const task = this.#bridge?.accept(message);
       if (!task) return;
       void task.catch((error) => {

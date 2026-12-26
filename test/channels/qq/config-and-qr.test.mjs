@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -27,6 +27,7 @@ test('QQ config stores only non-secret bot identity with mode 0600', async (t) =
   assert.doesNotMatch(document, /appSecret|private-secret/);
   assert.deepEqual(store.get(identity.botId), {
     ...identity,
+    consumerMode: 'standalone',
     appId: '102345678',
     ownerUserOpenid: 'owner-openid',
     createdAt: '2026-08-15T00:00:00.000Z',
@@ -95,4 +96,35 @@ test('QQ voice RPC updates one running bot, validates the full setting and survi
   assert.deepEqual(runtimes[2].voice(), voice);
   assert.deepEqual((await new QqConfigStore(path).load()).get(botId).voice, voice);
   assert.doesNotMatch(await readFile(path, 'utf8'), /secret-value|replacement/);
+});
+
+test('QQ keeps v1 for standalone bots and prevents older readers from dropping exclusive ownership', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-im-qq-modes-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'config.json');
+  const document = async () => JSON.parse(await readFile(path, 'utf8'));
+  const bot = (appId) => ({ ...deriveQqBotIdentity(appId), appId, ownerUserOpenid: 'owner' });
+  const first = bot('a');
+  const second = bot('b');
+  await writeFile(path, JSON.stringify({ version: 1, bots: [first] }));
+  const store = await new QqConfigStore(path).load();
+  assert.equal(store.get(first.botId).consumerMode, 'standalone');
+  await store.save(second);
+  assert.equal((await document()).version, 1);
+  await store.save({ ...first, consumerMode: 'external-consumer' });
+  await store.save({ ...first, connectedAt: '2026-08-15T00:00:00.000Z' });
+  await store.save(second);
+  const saved = await document();
+  assert.equal(saved.version, 2);
+  const reloaded = await new QqConfigStore(path).load();
+  assert.equal(reloaded.get(first.botId).consumerMode, 'external-consumer');
+  assert.equal(reloaded.get(second.botId).consumerMode, 'standalone');
+  await assert.rejects(reloaded.save({ ...first, consumerMode: 'typo' }), /incomplete/);
+  assert.deepEqual(await document(), saved);
+  for (const consumerMode of [undefined, null, 'unknown']) {
+    await writeFile(path, JSON.stringify({ version: 2, bots: [{ ...first, consumerMode }] }));
+    await assert.rejects(new QqConfigStore(path).load(), /invalid bot data/);
+  }
+  await reloaded.save({ ...first, consumerMode: 'standalone' });
+  assert.equal((await document()).version, 1);
 });
