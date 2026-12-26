@@ -2,6 +2,7 @@ import { ExclusiveInboundConsumers, normalizeExternalText } from './external-con
 import { atConnectionStage, createConnectionDiagnostics } from '../shared/connection-error.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { connectionTestMessage } from '../shared/connection-test.mjs';
+import { appendFailureLog } from '../shared/failure-log-file.mjs';
 import { publicMessageFailure } from '../shared/message-failure.mjs';
 import { RegistrationManager } from './registration-manager.mjs';
 import {
@@ -41,6 +42,10 @@ const TARGETED_APP_UPDATE_OPERATIONS = new Set([
 const ALL_VISIBLE_SENDERS = '*';
 const DEFAULT_CALLBACK_PROBE_TIMEOUT_MS = 120_000;
 const MAX_CALLBACK_PROBE_TIMEOUT_MS = 600_000;
+const CONNECTION_GRACE_MS = 120_000;
+const STABLE_CONNECTION_MS = 300_000;
+const RESTART_BACKOFF_INITIAL_MS = 60_000;
+const RESTART_BACKOFF_MAX_MS = 600_000;
 
 function idleConnection() {
   return {
@@ -146,6 +151,9 @@ export class MultiBotDshFeishuController {
   #createBotId;
   #createRegistrationId;
   #runtimes = new Map();
+  #connectingSince = new WeakMap();
+  #restartBackoff = new Map();
+  #now;
   #inboundConsumers = new ExclusiveInboundConsumers();
   #botErrors = new Map();
   #registrations = new Map();
@@ -162,6 +170,7 @@ export class MultiBotDshFeishuController {
     registerApp,
     verifyApp,
     logger = console,
+    now = Date.now,
     credentials,
     configStore,
     createRuntime,
@@ -184,6 +193,7 @@ export class MultiBotDshFeishuController {
       throw new TypeError('callbackProbeTimeoutMs must be between 1 and 600000ms');
     }
     this.#diagnostics = createConnectionDiagnostics({ channel: 'feishu', logger });
+    this.#now = now;
     this.#registerApp = registerApp;
     this.#verifyApp = verifyApp;
     this.#credentials = credentials;
@@ -195,17 +205,41 @@ export class MultiBotDshFeishuController {
     this.#callbackProbeTimeoutMs = callbackProbeTimeoutMs;
   }
 
+  // Give the SDK time to recover. A silent retry loop must not keep a bot
+  // offline forever, and a replacement runtime gets its own grace period.
+  #shouldStart(botId) {
+    const runtime = this.#runtimes.get(botId);
+    const current = connectionStatus(runtime);
+    const retry = this.#restartBackoff.get(botId);
+    const now = this.#now();
+    if (isConnected(current)) {
+      this.#connectingSince.delete(runtime);
+      if (retry) {
+        retry.healthySince ??= now;
+        if (now - retry.healthySince >= STABLE_CONNECTION_MS) this.#restartBackoff.delete(botId);
+      }
+      return false;
+    }
+    if (retry) retry.healthySince = null;
+    if (current.feishuLongConnectionState === 'connecting'
+      || current.feishuLongConnectionState === 'reconnecting') {
+      const since = this.#connectingSince.get(runtime) ?? now;
+      this.#connectingSince.set(runtime, since);
+      if (now - since < CONNECTION_GRACE_MS) return false;
+    } else if (runtime) {
+      this.#connectingSince.delete(runtime);
+    }
+    return !retry || now >= retry.until;
+  }
+
   async initialize() {
     if (this.#closed) return this.status();
     const bots = this.#configStore.list();
     let attempted = false;
-    await Promise.allSettled(bots.map((config) => this.#withBotTransition(config.id, async () => {
-      const current = connectionStatus(this.#runtimes.get(config.id));
-      if (isConnected(current)
-        || current.feishuLongConnectionState === 'connecting'
-        || current.feishuLongConnectionState === 'reconnecting') {
-        return;
-      }
+    await Promise.allSettled(bots.map((bot) => this.#withBotTransition(bot.id, async () => {
+      const { id } = bot;
+      const config = this.#configStore.getBot ? this.#configStore.getBot(id) : bot;
+      if (!config || this.#closed || !this.#shouldStart(id)) return;
       attempted = true;
       if (config.deletionPending) {
         this.#botErrors.set(config.id, {
@@ -230,6 +264,27 @@ export class MultiBotDshFeishuController {
           message: '机器人凭据缺失，请删除后重新扫码接入。',
         });
         return;
+      }
+      // SDK callbacks may have restored the connection while credentials
+      // were being read. Never tear down a now healthy runtime.
+      if (this.#closed || !this.#shouldStart(id)) return;
+      const runtime = this.#runtimes.get(id);
+      const since = this.#connectingSince.get(runtime);
+      const previous = this.#restartBackoff.get(id);
+      if (since !== undefined || previous) {
+        const delay = previous
+          ? Math.min(previous.delay * 2, RESTART_BACKOFF_MAX_MS) : RESTART_BACKOFF_INITIAL_MS;
+        this.#restartBackoff.set(id, { delay, until: this.#now() + delay, healthySince: null });
+        if (since !== undefined) {
+          const { code, details } = this.#diagnostics.report(new Error('Feishu connection stalled'), {
+            operation: 'connection.monitor', code: 'feishu-connection-stalled', botId: id,
+            automatic: true, warning: true,
+          }).publicError;
+          appendFailureLog({ referenceId: details.referenceId, code, reason: 'restart' }, {
+            channel: 'feishu',
+            details: { state: runtime.status.feishuLongConnectionState, elapsedMs: this.#now() - since },
+          });
+        }
       }
       try {
         await this.#startRuntime(config, resolved.value);
@@ -521,6 +576,7 @@ export class MultiBotDshFeishuController {
     this.#assertOpen();
     return this.#withBotTransition(botId, async () => {
       const config = this.#requireBot(botId);
+      this.#restartBackoff.delete(botId);
       if (config.deletionPending) {
         this.#botErrors.set(botId, {
           code: 'deletion_pending',
@@ -951,6 +1007,7 @@ export class MultiBotDshFeishuController {
     await this.#configTransition;
     await Promise.allSettled([...this.#botTransitions.values()]);
     await Promise.allSettled([...this.#runtimes.keys()].map((id) => this.#stopRuntime(id)));
+    this.#restartBackoff.clear();
     await Promise.allSettled(appUpdateProcessing);
     // A committed repair can be between SDK completion and its serialized
     // credential/runtime transition when close begins. Waiting for the repair
@@ -1614,6 +1671,7 @@ export class MultiBotDshFeishuController {
   async #deleteBot(botId) {
     let config = this.#configStore.getBot(botId);
     if (!config) return;
+    this.#restartBackoff.delete(botId);
     this.#inboundConsumers.remove(botId);
     if (!config.deletionPending) {
       config = await this.#configStore.saveBot({ ...config, deletionPending: true });
