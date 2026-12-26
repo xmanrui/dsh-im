@@ -403,7 +403,7 @@ class ModernHarnessApi {
         };
       }
     }
-    const page = await this.#invoke('session', 'page', {
+    const page = await this.#invoke('session', 'events', {
       request: {
         address: { kind: 'session', sessionId },
         throughSeq: cursor,
