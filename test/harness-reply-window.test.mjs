@@ -15,6 +15,7 @@ test('a pre-baseline turn start supplies context only for the exact later prompt
   const updates = tracker.consumeAll([
     start(0, 7), input(1, 'web'), answer(2, 7, 'earlier'),
     { type: 'assistant/chunk', seq: 3, data: { turn: 7, chunk: { type: 'reasoning-delta', text: 'old' } } },
+    { type: 'assistant/chunk', seq: 3.5, data: { turn: 7, chunk: { type: 'reasoning-delta', text: 'web' } } },
     input(4, 'mine'), answer(5, 7, 'mine'), end(6, 7),
     start(7, 8), input(8, 'other'), answer(9, 8, 'other'), end(10, 8),
   ], { live: true });
@@ -34,6 +35,18 @@ test('an unresolved prompt may be replayed, but cannot inherit a closed or subse
   tracker.consumeAll([start(3, 8), ...tail]);
   assert.equal(tracker.finished, true);
   assert.equal(tracker.answer, 'mine');
+});
+
+test('replaying a partial page cannot borrow a later turn start from a previous poll', () => {
+  const tracker = new HarnessReplyTracker({ promptRpcId: 'mine', afterSeq: 2 });
+  const tail = [input(4, 'mine'), end(6, 8), start(7, 9), input(8, 'other')];
+  tracker.consumeAll(tail);
+  tracker.consumeAll([...tail, answer(9, 9, 'foreign'), end(10, 9)]);
+  assert.equal(tracker.turn, null);
+  assert.equal(tracker.answer, '');
+  tracker.consumeAll([start(3, 8), ...tail]);
+  assert.equal(tracker.turn, 8);
+  assert.equal(tracker.finished, true);
 });
 
 test('a mid-turn reply cannot claim Web interactions or control that turn', async () => {

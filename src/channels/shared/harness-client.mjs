@@ -670,9 +670,9 @@ function needsEarlierTurnBoundary(entries, afterSeq, promptRpcId) {
 export class HarnessReplyTracker {
   #promptRpcId;
   #promptFailure;
-  #baselineSeq;
+  #reasoningAfterSeq;
   #lastSeq;
-  #openTurn = null;
+  #turnStart = null;
   #targetTurn = null;
   #assistantText = new AssistantTextAccumulator();
   #finalAssistantText = null;
@@ -690,7 +690,7 @@ export class HarnessReplyTracker {
   constructor({ promptRpcId, afterSeq = -1, reasoning = false, finalAnswerOnly = false }) {
     this.#promptRpcId = promptRpcId;
     this.#promptFailure = new PromptFailureTracker(promptRpcId, afterSeq);
-    this.#baselineSeq = afterSeq;
+    this.#reasoningAfterSeq = afterSeq;
     this.#lastSeq = afterSeq;
     // Reasoning updates are opt-in per consumer: only channels that surface
     // thinking traces (Telegram thinking mode) subscribe; every other channel
@@ -795,7 +795,7 @@ export class HarnessReplyTracker {
       if (fromMux && !isReasoning) continue;
       const failedTurn = fromMux ? null : this.#promptFailure.consume(event);
       if (isReasoning) {
-        if (!live || !Number.isFinite(seq) || seq <= this.#baselineSeq) continue;
+        if (!live || !Number.isFinite(seq) || seq <= this.#reasoningAfterSeq) continue;
         if (this.#targetTurn === null) this.#bufferReasoning(event);
         else this.#emitReasoning(event, pushUpdate);
         continue;
@@ -803,12 +803,21 @@ export class HarnessReplyTracker {
       if (this.#targetTurn === null) {
         // Use earlier boundaries as context only. Never consume old content
         // or bind a turn without a post-baseline receipt for this RPC.
-        if (event.type === 'turn/start') this.#openTurn = event.data?.turn ?? null;
-        if (event.type === 'turn/end') this.#openTurn = null;
+        if (event.type === 'turn/start') this.#turnStart = event;
+        if (event.type === 'turn/end') this.#turnStart = null;
         if (seq <= this.#lastSeq) continue;
         if (event.type === 'user/message' && event.data?.source?.rpcId === this.#promptRpcId) {
-          this.#targetTurn = event.data?.turn ?? this.#openTurn;
+          // An overlapping replay can start before a later turn observed in
+          // the previous poll. Only an earlier start can identify this input.
+          const start = this.#turnStart?.seq < seq ? this.#turnStart : null;
+          this.#targetTurn = event.data?.turn ?? start?.data?.turn ?? null;
           if (this.#targetTurn === null) continue;
+          if (start?.seq <= this.#lastSeq && start.data?.turn === this.#targetTurn) {
+            // The turn was already running. Discard its pre-input fragments,
+            // including any that arrived between the baseline and receipt.
+            this.#reasoningAfterSeq = seq;
+            this.#takePendingReasoning();
+          }
           this.#lastSeq = seq;
           if (live) {
             pushUpdate({ type: 'turn-start', turn: this.#targetTurn });
@@ -828,10 +837,10 @@ export class HarnessReplyTracker {
       if (seq <= this.#lastSeq) continue;
       this.#lastSeq = seq;
 
-      if (event.type === 'turn/start') this.#openTurn = event.data?.turn ?? null;
+      if (event.type === 'turn/start') this.#turnStart = event;
 
       if (event.type === 'user/message' && event.data?.source?.rpcId === this.#promptRpcId) {
-        this.#targetTurn = event.data?.turn ?? this.#openTurn;
+        this.#targetTurn = event.data?.turn ?? this.#turnStart?.data?.turn ?? null;
         if (live) pushUpdate({ type: 'turn-start', turn: this.#targetTurn });
         continue;
       }
@@ -841,7 +850,7 @@ export class HarnessReplyTracker {
         if (event.data?.turn !== this.#targetTurn) continue;
         this.#finished = true;
         this.#reason = event.data?.reason ?? null;
-        this.#openTurn = null;
+        this.#turnStart = null;
         if (live) {
           pushUpdate({
             type: 'turn-end',
