@@ -6,6 +6,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+## [5.16.0] - 2026-12-26
+
 ### Added / 新增
 
 - 同一 Host 上的插件可以独占接收 QQ 文本消息、沿原消息路由回复，并在校验账号和目标后主动发送。默认仍由机器人独立处理。开启独占收件后，旧版插件将拒绝加载该 QQ 配置文件。（#738）
@@ -2461,7 +2463,8 @@ Thanks to [@Dong09](https://github.com/Dong09) for the Matrix conversation-conte
 - 改进 npm 发布包结构，保留 CLI 入口并避免安装脚本拦截。
   Improved npm package contents to preserve the CLI entry point and avoid install-script blocking.
 
-[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.15.0...HEAD
+[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.16.0...HEAD
+[5.16.0]: https://github.com/xmanrui/dsh-im/compare/v5.15.0...v5.16.0
 [5.15.0]: https://github.com/xmanrui/dsh-im/compare/v5.14.1...v5.15.0
 [5.14.1]: https://github.com/xmanrui/dsh-im/compare/v5.14.0...v5.14.1
 [5.14.0]: https://github.com/xmanrui/dsh-im/compare/v5.13.1...v5.14.0
