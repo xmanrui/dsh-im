@@ -12,6 +12,7 @@ import {
 import { getDeliverySyncSettingsStore } from '../../src/channels/shared/delivery-sync-settings-store.mjs';
 import { deliverSessionSyncMirror } from '../../src/channels/shared/session-sync-registry.mjs';
 import { rootScope } from './root-scope.mjs';
+import { splitBlockByTableLimit } from '../../src/channels/feishu/feishu-cards.mjs';
 import { parseFeishuTopicKey } from '../../src/channels/feishu/topic-key.mjs';
 
 /**
@@ -137,7 +138,11 @@ export function createSessionSyncCoordinator({
         return { expectedTopic: { botId, conversationKey } };
       }
       const listed = await deliveryService.listTargets(described.botId);
-      return { hasSavedTargets: Array.isArray(listed?.targets) && listed.targets.length > 0 };
+      return {
+        hasSavedTargets: Array.isArray(listed?.targets) && listed.targets.length > 0,
+        feishuBinding: described.channel === 'feishu'
+          ? { botId: described.botId, conversationKey: described.conversationKey } : undefined,
+      };
     } catch {
       return {};
     }
@@ -227,6 +232,19 @@ export function createSessionSyncCoordinator({
     const policy = targets.length ? {} : await bindingPolicy(sessionId);
     if (targets.length > 0 || policy.hasSavedTargets) {
       return deliverToTargets(sessionId, targets, text, phase, format, card ?? {});
+    }
+    // A bound Session without a saved target bypasses the step-card renderer.
+    // Split only final Feishu answers; pin every page to the original binding.
+    const binding = policy.expectedTopic ?? policy.feishuBinding;
+    if (binding && card && format === 'markdown') {
+      const pages = splitBlockByTableLimit({ kind: 'message', text });
+      if (pages.length > 1) {
+        for (const page of pages) {
+          // Never replay earlier pages if the current delivery is uncertain.
+          if (!await deliverToBinding(sessionId, page.text, phase, format, binding)) return false;
+        }
+        return true;
+      }
     }
     return deliverToBinding(sessionId, text, phase, format, policy.expectedTopic);
   };

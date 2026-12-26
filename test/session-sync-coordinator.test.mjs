@@ -709,6 +709,58 @@ async function scheduledTurn(coordinator, text, sessionId = 'session-1', turn = 
   await coordinator.whenIdle();
 }
 
+test('bound Feishu answers keep complete tables in ordered Markdown cards', async (t) => {
+  const sends = [];
+  const binding = { botId: 'bot-1', conversationKey: 'group:oc_test' };
+  const coordinator = createSessionSyncCoordinator({
+    deliveryService: {
+      ...deliveryService(sends),
+      async describeConversation() { return { channel: 'feishu', ...binding }; },
+      async listTargets() { return { targets: [] }; },
+    },
+    loadSettings: settings(),
+  });
+  t.after(() => coordinator.close());
+  const tables = Array.from({ length: 8 }, (_, i) => `| A | B |\n|---|---|\n| row | ${i} |`);
+  const prefix = '```md\n' + tables[0] + '\n```\n\n';
+  await scheduledTurn(coordinator, prefix + tables.slice(0, 5).join('\n\n'));
+  assert.equal(sends.length, 1, 'a fenced example does not count as a sixth table');
+  assert.deepEqual(sends[0].options, { format: 'markdown' });
+
+  sends.length = 0;
+  const answer = prefix + tables.join('\n\n') + '\n\nDone.';
+  await scheduledTurn(coordinator, answer, 'session-1', 2);
+  assert.equal(sends.length, 2);
+  assert.equal(sends.map(({ text }) => text).join(''), answer);
+  assert.ok(sends[1].text.startsWith(tables[5]));
+  for (const { options } of sends) {
+    assert.deepEqual(options, { format: 'markdown', expectedTopic: binding });
+  }
+});
+
+test('an uncertain Feishu page stops the remaining pages without replaying the answer', async (t) => {
+  const sends = [];
+  const coordinator = createSessionSyncCoordinator({
+    deliveryService: {
+      async describeConversation() {
+        return { channel: 'feishu', botId: 'bot-1', conversationKey: 'group:oc_test' };
+      },
+      async listTargets() { return { targets: [] }; },
+      async deliverSessionText(_sessionId, text, { format }) {
+        sends.push([format, text.split('\n')[0]]);
+        if (sends.length === 2) throw Object.assign(new Error('unknown'), { code: 'send-result-unknown' });
+        return { sent: true };
+      },
+    },
+    loadSettings: settings(),
+    logger: { warn() {} },
+  });
+  t.after(() => coordinator.close());
+  const tables = Array.from({ length: 11 }, (_, i) => `| ${i} | B |\n|---|---|\n| a | b |`);
+  await scheduledTurn(coordinator, tables.join('\n\n'));
+  assert.deepEqual(sends, [['markdown', '| 0 | B |'], ['markdown', '| 5 | B |']]);
+});
+
 test('disabled saved targets never fall through to Session binding delivery', async (t) => {
   const sends = [];
   const service = targetService(sends, [{ channel: 'feishu', botId: 'bot-1', targetId: 't1' }]);
