@@ -13,6 +13,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- 修复升级到 DSH 0.3 后脚本通过 HTTP 主动投递消息时收到 401 的问题。该接口允许匿名发送，请仅在本机或可信网络中开放。（#736）
+  Fixed HTTP 401 errors for scripts sending messages after upgrading to DSH 0.3. The endpoint accepts anonymous requests, so limit access to the local machine or a trusted network. (#736)
 - iMessage 发起的任务等待审批时，仍能及时读取「批准」和「拒绝」，同一聊天的普通消息继续按顺序处理。（#740）
   iMessage now reads approval decisions while the originating turn is waiting, keeping ordinary messages in the same chat in order. (#740)
 - 飞书机器人连续两分钟卡在连接或重连状态时会自动重启连接并记录诊断信息，恢复失败时逐步延长重试间隔。（#745）
