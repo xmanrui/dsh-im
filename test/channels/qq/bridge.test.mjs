@@ -1,6 +1,6 @@
 import { loadDeferredImages } from '../../helpers/deferred-images.mjs';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -13,6 +13,7 @@ import {
   sendQqImage,
 } from '../../../src/channels/qq/qq-bridge.mjs';
 import { connectionTestTarget } from '../../../src/channels/shared/connection-test.mjs';
+import { failureLogPath } from '../../../src/channels/shared/failure-log-file.mjs';
 import {
   OUTBOUND_ARTIFACT_TOOL,
   OutboundArtifactRegistry,
@@ -2365,6 +2366,173 @@ test('QQ only accepts a button for its original visible approval, conversation a
   assert.deepEqual(prompts, ['开始']);
   assert.deepEqual(decisions, [['second', 'rejected']]);
   assert.match(replies.at(-1), /已处理/);
+});
+
+async function questionDelivery(t, send) {
+  const home = await mkdtemp(join(tmpdir(), 'qq-question-delivery-'));
+  const previous = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const opened = deferred(), finished = deferred();
+  const sent = [], answers = [], logs = [];
+  const log = (...args) => logs.push(args);
+  const bridge = new QqHarnessBridge({
+    ownerUserOpenid: 'owner-openid',
+    state: stateFixture([['c2c:owner-openid', 'session-755']]).state,
+    logger: { info: log, warn: log, error: log },
+    bot: {
+      sendText: (target, content) => sendQuestion({ target, content }),
+      send: request => request.msgType === 0 ? sendQuestion(request) : { id: 'final' },
+    },
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, options) => {
+        opened.resolve(options);
+        await finished.promise;
+        return '完成';
+      },
+    },
+  });
+  async function sendQuestion(request) {
+    sent.push(request);
+    return send(sent.length);
+  }
+  const task = bridge.accept(message());
+  t.after(async () => { finished.resolve(); await task; });
+  const options = await opened.promise;
+  const frame = {
+    kind: 'question', interactionId: 'q-755', rpcId: 'q-755', sessionId: 'session-755',
+    payload: { questions: [{ id: 'choice', question: '私密问题', options: [{ label: '私密选项' }] }] },
+    respond: async result => answers.push(result),
+    reconnect: t.mock.fn(),
+  };
+  return {
+    bridge, frame, logs, sent, answers,
+    present: () => options.onInteraction(frame),
+    resolve: () => options.onInteractionResolved(frame),
+    async tick(ms = 0) {
+      t.mock.timers.tick(ms);
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    reply: (messageId, content) => bridge.accept(message({
+      messageId, content, replyTarget: { ...message().replyTarget, msgId: messageId },
+    })),
+  };
+}
+
+test('#755 QQ retries the same passive question without blocking the stream or duplicating a replay', async t => {
+  const journal = t.mock.method(console, 'info', () => {});
+  const f = await questionDelivery(t, attempt => {
+    if (attempt <= 2) throw new ApiError('sensitive server detail', attempt === 1 ? 0 : 503, '/private-path', 12345);
+    return { id: 'qq-receipt' };
+  });
+  await f.present();
+  await f.tick();
+  await f.present();
+  assert.equal(f.sent.length, 1);
+  await f.tick(2_000);
+  assert.equal(f.sent.length, 2);
+  await f.tick(4_000);
+  await f.present();
+  assert.equal(f.sent.length, 3);
+  assert.ok(Number.isInteger(f.sent[0].extra.msg_seq));
+  assert.deepEqual(f.sent[1], f.sent[0]);
+  assert.deepEqual(f.sent[2], f.sent[0]);
+  assert.equal(f.frame.reconnect.mock.callCount(), 0);
+  assert.equal(f.bridge.status.lastError, null);
+  const logs = JSON.stringify(f.logs);
+  for (const text of ['q-755', '503', '12345', 'qq-receipt']) assert.ok(logs.includes(text));
+  assert.match(JSON.stringify(journal.mock.calls.map(call => call.arguments)), /question sent.*qq-receipt/);
+  assert.doesNotMatch(logs, /私密问题|私密选项|sensitive server detail|private-path|owner-openid/);
+  await f.reply('reply', '1');
+  assert.deepEqual(f.answers[0].value.answer.answers, [{ id: 'choice', selected: ['私密选项'] }]);
+});
+
+test('#755 a Web resolution during backoff stops the QQ retry', async t => {
+  const f = await questionDelivery(t, () => { throw new ApiError('busy', 429, '/messages'); });
+  await f.present();
+  await f.tick();
+  await f.resolve();
+  await f.tick(6_000);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.bridge.status.lastError, null);
+  assert.equal(f.frame.reconnect.mock.callCount(), 0);
+  assert.deepEqual(f.answers, []);
+});
+
+test('#755 exhausted QQ retries keep the question for a fresh reply without treating it as an answer', async t => {
+  const f = await questionDelivery(t, attempt => {
+    if (attempt <= 3) throw new ApiError('busy', 502, '/messages');
+    return { id: 'recovered' };
+  });
+  await f.present();
+  await f.tick();
+  await f.tick(2_000);
+  await f.tick(4_000);
+  await f.tick(60_000);
+  assert.equal(f.sent.length, 3);
+  assert.equal(f.bridge.status.lastError, 'QQ 交互问题发送失败。');
+  const record = JSON.parse(await readFile(failureLogPath(), 'utf8'));
+  assert.equal(record.referenceId, f.bridge.status.lastMessageError.referenceId);
+  assert.equal(record.details.httpStatus, 502);
+  assert.equal(record.details.interactionId, 'q-755');
+  assert.doesNotMatch(JSON.stringify(record), /私密|owner-openid|busy/);
+  assert.equal(f.frame.reconnect.mock.callCount(), 0);
+  await f.reply('refresh', '没收到问题');
+  assert.equal(f.sent.length, 4);
+  assert.equal(f.sent.at(-1).target.msgId, 'refresh');
+  assert.deepEqual(f.answers, []);
+  assert.equal(f.bridge.status.lastMessageError, null);
+  assert.equal(f.bridge.status.lastError, null);
+  await f.reply('real-answer', '1');
+  assert.deepEqual(f.answers[0].value.answer.answers, [{ id: 'choice', selected: ['私密选项'] }]);
+});
+
+test('#755 text sent during backoff cannot answer an unseen follow-up question', async t => {
+  const f = await questionDelivery(t, attempt => {
+    if (attempt === 2) throw new ApiError('busy', 503, '/messages');
+    return { id: 'receipt-' + attempt };
+  });
+  f.frame.payload.questions.push({ id: 'note', question: '第二题' });
+  await f.present();
+  const first = f.reply('first', '1');
+  await f.tick();
+  const early = f.reply('early', '收到了吗');
+  await f.tick(2_000);
+  await Promise.all([first, early]);
+  assert.deepEqual(f.answers, []);
+  assert.equal(f.sent.length, 3);
+  assert.deepEqual(f.sent[1], f.sent[2]);
+  await f.reply('second', '备注');
+  assert.equal(f.answers[0].value.answer.answers[1].custom, '备注');
+});
+
+test('#755 a refused follow-up question can be replayed without losing the first answer', async t => {
+  const f = await questionDelivery(t, attempt => {
+    if (attempt === 2) throw new ApiError('denied', 403, '/messages');
+    return { id: 'receipt-' + attempt };
+  });
+  f.frame.payload.questions.push({ id: 'note', question: '第二题' });
+  await f.present();
+  await f.tick();
+  await f.reply('first', '1');
+  await f.tick(30_000);
+  assert.equal(f.sent.length, 2);
+  assert.equal(f.frame.reconnect.mock.callCount(), 0);
+  assert.equal(f.bridge.status.lastError, 'QQ 交互问题发送失败。');
+  await f.present();
+  await f.tick();
+  assert.match(f.sent[2].content, /第二题/);
+  assert.equal(f.sent[2].target.msgId, 'first');
+  await f.reply('second', '备注');
+  assert.deepEqual(f.answers[0].value.answer.answers, [
+    { id: 'choice', selected: ['私密选项'] }, { id: 'note', selected: [], custom: '备注' },
+  ]);
 });
 
 test('QQ deduplicates question replays, cancels orphan questions, and keeps approvals fail-closed', async () => {

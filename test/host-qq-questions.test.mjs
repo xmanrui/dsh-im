@@ -26,6 +26,14 @@ const answer = { answers: [{ id: 'action', selected: ['静态盘点'] }] };
 // runtime and durable store. Replace the provider socket, model and Web answerer.
 async function fixture(t, { failSend, sendGate, disabled = false, canExecuteCommands = true } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'qq-questions-'));
+  if (failSend) {
+    const previous = process.env.DSH_HOME;
+    process.env.DSH_HOME = dir;
+    t.after(() => {
+      if (previous === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = previous;
+    });
+  }
   const state = await new QqStateStore(join(dir, 'state.json')).load();
   await state.setSession(key, sessionId);
   const workspaces = await new BotWorkspaceStore(join(dir, 'workspaces.json'), { defaultWorkspace: dir }).load();
@@ -57,7 +65,7 @@ async function fixture(t, { failSend, sendGate, disabled = false, canExecuteComm
       sent.push({ target, text });
       if (text.includes('如何处理')) {
         await sendGate?.promise;
-        if (failSend) throw Error('platform refused delivery');
+        if (failSend) throw Object.assign(Error('platform refused delivery'), { httpStatus: 403 });
       }
     },
   });

@@ -1,3 +1,5 @@
+import { hash } from 'node:crypto';
+import timers from 'node:timers/promises';
 import { captureGroupHistory } from '../shared/group-history.mjs';
 import { SESSION_NAV_HELP_LINES } from '../shared/command-catalog.mjs';
 import { BusyMessageDispatcher, canAutomaticallySteer } from '../shared/busy-message-dispatcher.mjs';
@@ -13,6 +15,8 @@ import {
   runControlCommand,
 } from '../shared/control-command.mjs';
 import { rememberConnectionTestTarget } from '../shared/connection-test.mjs';
+import { extractConnectionEvidence } from '../shared/connection-error.mjs';
+import { appendFailureLog } from '../shared/failure-log-file.mjs';
 import {
   harnessAnswerForQuestion,
   harnessQuestionText,
@@ -81,7 +85,7 @@ import {
   evaluateInboundAccess,
 } from '../shared/inbound-access.mjs';
 import { ApiError } from '@tencent-connect/qqbot-nodejs';
-import { sendMarkdownReply } from './markdown-reply.mjs';
+import { nextMsgSeq, sendMarkdownReply, sendPlainText } from './markdown-reply.mjs';
 import { normalizeQqVoiceSettings } from './voice-settings.mjs';
 import { prepareQqVoice } from './voice.mjs';
 import {
@@ -96,6 +100,7 @@ function interactionResolvedText() {
   return t('这个问题已在其他客户端处理，无需再次回答。');
 }
 const DEFAULT_FILE_UPLOAD_TIMEOUT_MS = 120_000;
+const QUESTION_RETRY_DELAYS_MS = [2_000, 4_000];
 
 /**
  * Minimum gap between progress notices on one conversation. The turn's own
@@ -863,10 +868,13 @@ export class QqHarnessBridge {
       if (canClaimInteractionReply(message, pending)) {
         pending.claimedReplyMessageId = messageId;
       }
+      // Capture this before queueing: the previous answer may still be
+      // waiting for QQ to acknowledge (or retry) the next question.
+      const attempt = pending.attempt;
       const previous = pending.queue ?? Promise.resolve();
       const current = previous
         .catch(() => undefined)
-        .then(() => this.#processInteractionReply(message, messageId, key, pending))
+        .then(() => this.#processInteractionReply(message, messageId, key, pending, attempt))
         .catch((error) => this.#handleInteractionFailure(message, messageId, error))
         .finally(() => {
           this.#acceptedMessageIds.delete(messageId);
@@ -1775,7 +1783,7 @@ export class QqHarnessBridge {
     }
   }
 
-  async #processInteractionReply(message, messageId, key, expected) {
+  async #processInteractionReply(message, messageId, key, expected, attempt) {
     this.#signal?.throwIfAborted();
     const current = this.#pendingInteractions.get(key);
     const claimed = expected.claimedReplyMessageId === messageId;
@@ -1810,15 +1818,7 @@ export class QqHarnessBridge {
     }
     pending.target = message.replyTarget;
     if (pending.needsPresentation) {
-      try {
-        await this.#presentInteraction(pending);
-      } catch {
-        this.#status.lastError = t('QQ 交互问题发送失败。');
-        this.#logger.error?.('[dsh-im:qq] failed to retry an interaction question');
-        if (pending.sync) pending.sync.withdraw();
-        else pending.interaction.reconnect?.();
-        return;
-      }
+      await this.#presentInteraction(pending);
       const presentedPending = this.#pendingInteractions.get(key);
       if (!presentedPending || presentedPending !== expected || presentedPending.submitting) {
         if (claimed && (!presentedPending || presentedPending !== expected)) {
@@ -1833,6 +1833,9 @@ export class QqHarnessBridge {
       }
     }
 
+    // A reply can beat the ACK, but it must not answer a question that
+    // was only delivered after this message triggered or waited for a retry.
+    if (!attempt || pending.attempt !== attempt || pending.needsPresentation) return;
     if (pending.sync && !await pending.sync.valid()) {
       await this.#bot.sendText(message.replyTarget, interactionResolvedText());
       return;
@@ -1846,14 +1849,9 @@ export class QqHarnessBridge {
         pending.claimedReplyMessageId = null;
       }
       pending.needsPresentation = true;
-      try {
-        await this.#presentInteraction(pending);
-      } catch {
-        this.#status.lastError = t('QQ 交互问题发送失败。');
-        this.#logger.error?.('[dsh-im:qq] failed to send the next interaction question');
-        if (pending.sync) pending.sync.withdraw();
-        else pending.interaction.reconnect?.();
-      }
+      pending.attempt = 0;
+      pending.msgSeq = nextMsgSeq();
+      await this.#presentInteraction(pending);
       return;
     }
 
@@ -1903,6 +1901,16 @@ export class QqHarnessBridge {
     });
   }
 
+  #logQuestion(level, event, details) {
+    // Cordis does not forward these records to the dsh web process log.
+    // Mirror only the question metadata, never SDK errors or message bodies.
+    try {
+      const line = `[dsh-im:qq] question ${event} ${JSON.stringify(details)}`;
+      if (this.#logger !== console) console[level](line);
+      this.#logger[level]?.(line);
+    } catch { /* Diagnostics must not affect delivery. */ }
+  }
+
   async #handleInteraction(interaction, {
     key,
     actor,
@@ -1919,7 +1927,10 @@ export class QqHarnessBridge {
         ...createQqApprovalCard({ bot: this.#bot, target, logger: this.#logger }),
       });
     }
-    if (interaction?.kind !== 'question') return;
+    if (interaction?.kind !== 'question') {
+      this.#logQuestion('warn', 'ignored unknown interaction kind', { scope: target?.scope });
+      return;
+    }
     const questions = interaction?.payload?.questions;
     const interactionId = typeof interaction?.interactionId === 'string'
       ? interaction.interactionId
@@ -1930,11 +1941,17 @@ export class QqHarnessBridge {
       || !Array.isArray(questions)
       || questions.length === 0
       || questions.some((question) => !validHarnessQuestion(question))) {
-      this.#logger.warn?.('[dsh-im:qq] ignored an invalid Harness question interaction');
+      this.#logQuestion('warn', 'ignored invalid frame', { scope: target?.scope });
       return;
     }
 
+    const context = {
+      interactionId, sessionId: interaction.sessionId, scope: target?.scope,
+      targetHash: hash('sha256', key).slice(0, 12),
+    };
+    this.#logQuestion('info', 'received', { ...context, count: questions.length });
     if (interaction.recovered === true) {
+      this.#logQuestion('warn', 'cancelling orphan', context);
       await interaction.respond({
         ok: false,
         error: {
@@ -1952,12 +1969,17 @@ export class QqHarnessBridge {
 
     const existing = this.#pendingInteractions.get(key);
     if (existing?.interactionId === interactionId) {
+      this.#logQuestion('info', 'replayed', { ...context, needsPresentation: existing.needsPresentation });
       existing.interaction = interaction;
-      if (existing.needsPresentation) await this.#presentInteraction(existing);
+      if (existing.needsPresentation) void this.#presentInteraction(existing);
       return;
     }
-    if (this.#interactionKeys.has(interactionId)) return;
+    if (this.#interactionKeys.has(interactionId)) {
+      this.#logQuestion('warn', 'already owned by another chat', context);
+      return;
+    }
     if (existing) {
+      this.#logQuestion('warn', 'cancelling concurrent request', context);
       await interaction.respond({
         ok: false,
         error: {
@@ -1983,6 +2005,9 @@ export class QqHarnessBridge {
       queue: null,
       claimedReplyMessageId: null,
       presentationPromise: null,
+      done: new AbortController(),
+      msgSeq: nextMsgSeq(),
+      attempt: 0,
       submitting: false,
       needsPresentation: true,
     };
@@ -1998,13 +2023,12 @@ export class QqHarnessBridge {
           }).allowed
         : senderAllowed({ kind: 'c2c', senderId: actor }, this.#ownerUserOpenid),
     });
-    try {
-      await this.#presentInteraction(pending);
-    } catch (error) {
-      pending.sync?.withdraw();
-      throw error;
-    }
-    if (sync) return this.#pendingInteractions.get(key) === pending && !pending.needsPresentation;
+    // Harness serializes interaction callbacks. Keep question/resolved flowing
+    // while QQ retries, so a Web answer can cancel the next attempt.
+    const presentation = this.#presentInteraction(pending);
+    if (!sync) return;
+    await presentation;
+    return this.#pendingInteractions.get(key) === pending && !pending.needsPresentation;
   }
 
   async #handleInteractionResolved(resolution) {
@@ -2016,6 +2040,7 @@ export class QqHarnessBridge {
     if (resolution?.kind !== 'question' || typeof interactionId !== 'string') return;
     const key = this.#interactionKeys.get(interactionId);
     if (!key) return;
+    this.#logQuestion('info', 'resolved', { interactionId });
     this.#clearPendingInteraction(key, interactionId);
   }
 
@@ -2024,23 +2049,62 @@ export class QqHarnessBridge {
     if (pending.presentationPromise) return pending.presentationPromise;
     const question = pending.questions[pending.index];
     if (!question) return Promise.resolve();
-    const presentation = (async () => {
-      if (pending.sync && !await pending.sync.valid()) return;
-      await this.#bot.sendText(
-        pending.target,
-        harnessQuestionText(
-          question,
-          pending.index,
-          pending.questions.length,
-          { requiresMention: pending.requiresMention },
-        ),
-      );
-      pending.needsPresentation = false;
-    })().finally(() => {
+    const presentation = this.#sendQuestion(pending, question).finally(() => {
       if (pending.presentationPromise === presentation) pending.presentationPromise = null;
     });
     pending.presentationPromise = presentation;
     return presentation;
+  }
+
+  async #sendQuestion(pending, question) {
+    const { target, interactionId, index, msgSeq } = pending;
+    const { signal } = pending.done;
+    const text = harnessQuestionText(question, index, pending.questions.length, {
+      requiresMention: pending.requiresMention,
+    });
+    for (let attempt = 1; attempt <= QUESTION_RETRY_DELAYS_MS.length + 1; attempt++) {
+      if (signal.aborted || this.#signal?.aborted || (pending.sync && !await pending.sync.valid())) return;
+      const context = { interactionId, question: index + 1, attempt };
+      let receipt;
+      try {
+        // sendText generates a fresh msg_seq each time. Reuse one for an
+        // anchored reply in case QQ accepted it but the ACK was lost.
+        pending.attempt = attempt;
+        receipt = await (target.msgId || target.eventId
+          ? sendPlainText(this.#bot, target, text, msgSeq)
+          : this.#bot.sendText(target, text));
+      } catch (error) {
+        pending.attempt = 0;
+        if (signal.aborted || this.#signal?.aborted) return;
+        const httpStatus = Number.isInteger(error?.httpStatus) ? error.httpStatus : undefined;
+        const retryable = !httpStatus || httpStatus === 408 || httpStatus === 429 || httpStatus >= 500;
+        const delay = retryable && QUESTION_RETRY_DELAYS_MS[attempt - 1];
+        // An SDK exception can contain the user's openid and raw server body.
+        const details = {
+          ...context, httpStatus, bizCode: Number.isInteger(error?.bizCode) ? error.bizCode : undefined,
+          reason: httpStatus === 0 ? 'network-error' : httpStatus ? 'http-error' : extractConnectionEvidence(error).details.reason,
+        };
+        if (!delay) {
+          pending.failure = setLastMessageFailure(this.#status, channelDeliveryFailure(error), {
+            userMessage: t('QQ 交互问题发送失败。'),
+          });
+          this.#logQuestion('error', 'delivery failed', { ...details, referenceId: pending.failure.referenceId });
+          appendFailureLog(pending.failure, { channel: 'qq', details });
+          pending.sync?.withdraw();
+          return;
+        }
+        this.#logQuestion('warn', 'retrying', { ...details, delay });
+        await timers.setTimeout(delay, undefined, { signal }).catch(() => {});
+        continue;
+      }
+      pending.needsPresentation = false;
+      if (pending.failure && this.#status.lastMessageError === pending.failure) {
+        this.#status.lastError = null;
+        clearLastMessageFailure(this.#status);
+      }
+      this.#logQuestion('info', 'sent', { ...context, messageId: providerMessageIdsFor(receipt)[0] });
+      return;
+    }
   }
 
   async #discardResolvedInteractionReply(message, messageId) {
@@ -2057,6 +2121,7 @@ export class QqHarnessBridge {
       || (interactionId !== undefined && pending.interactionId !== interactionId)) return null;
     this.#pendingInteractions.delete(key);
     this.#interactionKeys.delete(pending.interactionId);
+    pending.done.abort();
     pending.sync?.dispose();
     return pending;
   }
