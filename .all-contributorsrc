@@ -819,6 +819,26 @@
       ]
     },
     {
+      "login": "yanhui-channel",
+      "name": "衍辉channel",
+      "avatar_url": "https://avatars.githubusercontent.com/u/31248841",
+      "profile": "https://github.com/yanhui-channel",
+      "contributions": [
+        {
+          "type": "code",
+          "url": "https://github.com/xmanrui/dsh-im/pull/743"
+        },
+        {
+          "type": "doc",
+          "url": "https://github.com/xmanrui/dsh-im/pull/743"
+        },
+        {
+          "type": "test",
+          "url": "https://github.com/xmanrui/dsh-im/pull/743"
+        }
+      ]
+    },
+    {
       "login": "yhay81",
       "name": "Yusuke Hayashi",
       "avatar_url": "https://avatars.githubusercontent.com/u/11132792",

@@ -13,6 +13,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- 修复升级到 DSH 0.3 后脚本通过 HTTP 主动投递消息时收到 401 的问题。该接口允许匿名发送，请仅在本机或可信网络中开放。（#736）
+  Fixed HTTP 401 errors for scripts sending messages after upgrading to DSH 0.3. The endpoint accepts anonymous requests, so limit access to the local machine or a trusted network. (#736)
 - 读取会话历史改用 `session/events`，兼容 DSH 0.3.0-rc.4 移除已弃用的 `session/page` 别名；此前入站消息会在提交前读取历史时失败。
   Session history now uses `session/events`, restoring inbound messages after DSH 0.3.0-rc.4 removed the deprecated `session/page` alias.
 - 飞书私聊表单将密钥保存到 DSH 时，仅允许发起请求的 Bot 使用，保存成功后会正确更新原卡片。已有密钥的授权请求会提示前往 DSH 确认。会话切换后，旧会话的密钥请求不会发到新会话。（#716）
