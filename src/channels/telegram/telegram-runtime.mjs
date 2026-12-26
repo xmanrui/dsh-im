@@ -287,9 +287,9 @@ function telegramReplyReference(message, { quote, loadReplyContent } = {}) {
  * Normalize an inline-keyboard press into the same shape the bridge already
  * consumes for messages, so a button reuses the existing conversation key,
  * access policy, and pending-interaction routing instead of a parallel path.
- * A press always counts as addressed: the user acted on a message the bot sent.
+ * A press targets the bot explicitly. Muted groups and member lists still apply.
  */
-export function normalizeTelegramCallback(update, { botId } = {}) {
+export function normalizeTelegramCallback(update, { botId, groupTriggers } = {}) {
   const callback = update?.callback_query;
   const message = callback?.message;
   const chatId = message?.chat?.id;
@@ -314,7 +314,9 @@ export function normalizeTelegramCallback(update, { botId } = {}) {
     kind: direct ? 'direct' : 'group',
     conversationId,
     data: typeof callback.data === 'string' ? callback.data : '',
-    addressed: true,
+    addressed: direct || groupTriggerAddressed(groupTriggers, {
+      chatId: String(chatId), senderId: String(senderId), tagged: true,
+    }),
     replyTarget: {
       chatId,
       chatType: message.chat.type,
@@ -1090,6 +1092,74 @@ export class TelegramBotClient {
     }
   }
 
+  /**
+   * Replace an already delivered message (a thinking-trace frame) with the
+   * turn's final answer in place, clearing its inline keyboard. Long answers
+   * keep the overflow as ordinary follow-up messages, so nothing is truncated.
+   */
+  async replaceMessage(target, providerMessageId, block = {}) {
+    const messageId = Number(providerMessageId);
+    if (!Number.isSafeInteger(messageId)) {
+      throw new TypeError('Telegram message id must be a safe integer');
+    }
+    const text = typeof block?.text === 'string' ? block.text.trim() : '';
+    if (!text) throw new TypeError('Telegram replacement text must be non-empty');
+    if (block?.format === 'markdown') {
+      let chunks;
+      try {
+        chunks = splitTelegramRichMarkdown(text);
+      } catch (error) {
+        this.#logger?.warn?.('[dsh-im:telegram] Rich Markdown could not be prepared for a replacement; using plain text', error);
+        return this.replaceMessage(target, providerMessageId, { text, format: 'plain' });
+      }
+      // Keep the button usable if Telegram rejects the edit. A rich edit
+      // cannot carry reply_markup, so clear any remaining keyboard afterwards.
+      try {
+        await this.#api.editMessageText({
+          chatId: target.chatId,
+          messageId,
+          richMessage: { markdown: chunks[0].markdown },
+          signal: this.#signal,
+        });
+      } catch (error) {
+        if (!isMessageNotModified(error)) throw error;
+      }
+      try {
+        await this.#api.editMessageReplyMarkup({
+          chatId: target.chatId,
+          messageId,
+          replyMarkup: { inline_keyboard: [] },
+          signal: this.#signal,
+        });
+      } catch (error) {
+        if (!isMessageNotModified(error)) {
+          this.#logger.warn?.('[dsh-im:telegram] could not clear a completed Check button:', error?.message);
+        }
+      }
+      if (chunks.length > 1) {
+        await this.#sendRich(target, createTextDeliveryBlock(
+          chunks.slice(1).map((chunk) => chunk.source).join(''),
+          'markdown',
+        ));
+      }
+      return { providerMessageIds: [String(messageId)] };
+    }
+    const chunks = splitTelegramRegularText(text);
+    try {
+      await this.#api.editMessageText({
+        chatId: target.chatId,
+        messageId,
+        text: chunks[0],
+        replyMarkup: { inline_keyboard: [] },
+        signal: this.#signal,
+      });
+    } catch (error) {
+      if (!isMessageNotModified(error)) throw error;
+    }
+    if (chunks.length > 1) await this.sendText(target, chunks.slice(1).join(''));
+    return { providerMessageIds: [String(messageId)] };
+  }
+
   /** Stop the client-side spinner on a pressed button. */
   async answerInteractionCallback(callbackQueryId, notice) {
     await this.#api.answerCallbackQuery({
@@ -1324,7 +1394,7 @@ export class TelegramBotClient {
     return this.#sendRich(target, createTextDeliveryBlock(value));
   }
 
-  async openDeliveryStream(target) {
+  async openDeliveryStream(target, { traceMarkup = null, onTraceSent } = {}) {
     // Real messages keep the Android composer available for /stop and /steer;
     // private-chat Rich Drafts can block sending for the whole turn (#276).
     const placeholder = await this.#api.sendMessage({
@@ -1332,18 +1402,21 @@ export class TelegramBotClient {
       text: t('正在处理…'),
       replyToMessageId: target.replyToMessageId,
       messageThreadId: target.messageThreadId,
+      ...(traceMarkup ? { replyMarkup: traceMarkup } : {}),
       signal: this.#signal,
     });
     const messageId = placeholder?.message_id;
     if (!Number.isSafeInteger(messageId)) {
       throw new Error('Telegram did not return a placeholder message id');
     }
+    if (traceMarkup) await onTraceSent?.(String(messageId));
     const editBlock = async (block) => {
       if (block.format === 'plain') {
         await this.#api.editMessageText({
           chatId: target.chatId,
           messageId,
           text: block.text,
+          ...(traceMarkup ? { replyMarkup: traceMarkup } : {}),
           signal: this.#signal,
         });
         return deliveryResult('text-fallback', [String(messageId)]);
@@ -1354,6 +1427,25 @@ export class TelegramBotClient {
         richMessage: { markdown: toTelegramRichMarkdown(block.text) },
         signal: this.#signal,
       });
+      // `editMessageText` replaces the keyboard unless one is supplied; a rich
+      // message cannot carry one in the same call, so restore it separately.
+      if (traceMarkup) {
+        try {
+          await this.#api.editMessageReplyMarkup({
+            chatId: target.chatId,
+            messageId,
+            replyMarkup: traceMarkup,
+            signal: this.#signal,
+          });
+        } catch (error) {
+          if (!isMessageNotModified(error)) {
+            this.#logger?.warn?.(
+              '[dsh-im:telegram] unable to keep the Check keyboard on a rich progress frame:',
+              error,
+            );
+          }
+        }
+      }
       return deliveryResult('telegram-rich-draft', [String(messageId)]);
     };
     // One message rewritten in place means a row of identical "Using bash"
@@ -1490,7 +1582,7 @@ export class TelegramBotClient {
    * "think → act" chain build up. Trace lines are best-effort; the final
    * answer must still land, falling back to plain sendText delivery.
    */
-  openThinkingStream(target) {
+  openThinkingStream(target, { traceMarkup = null, onTraceSent } = {}) {
     const client = this;
     const providerMessageIds = [];
     let firstMessageId = null;
@@ -1513,12 +1605,14 @@ export class TelegramBotClient {
         text,
         replyToMessageId: firstMessageId === null ? target.replyToMessageId : undefined,
         messageThreadId: target.messageThreadId,
+        ...(traceMarkup ? { replyMarkup: traceMarkup } : {}),
         signal: this.#signal,
       });
       const id = message?.message_id;
       if (Number.isSafeInteger(id)) {
         if (firstMessageId === null) firstMessageId = id;
         providerMessageIds.push(String(id));
+        if (traceMarkup) await onTraceSent?.(String(id));
       }
     };
     const deliver = async (label, text) => {
@@ -1917,6 +2011,7 @@ export class TelegramRuntime {
         accessPolicy: this.#accessPolicy,
         // Default ON; an explicit false in the bot config opts out.
         thinkingTraces: this.#config?.thinkingTraces !== false,
+        thinkingCheckButton: this.#config?.thinkingCheckButton === true,
         status: this.#status,
         logger: this.#logger,
         replyTimeoutMs: this.#replyTimeoutMs,
@@ -2190,6 +2285,7 @@ export class TelegramRuntime {
         if (signal.aborted) return;
         const callback = normalizeTelegramCallback(update, {
           botId: this.#config.platformId,
+          groupTriggers: this.#groupTriggers,
         });
         if (callback) {
           if (typeof this.#bridge.acceptCallback === 'function') {

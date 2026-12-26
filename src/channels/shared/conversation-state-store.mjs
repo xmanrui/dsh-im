@@ -13,7 +13,7 @@ import {
  */
 const EXTENSION_KEYS = Object.freeze([
   'emailBindings', 'mailCursor', 'pendingAuth', 'threadIds', 'rootAnchors',
-  'whatsappBotMessageIds',
+  'whatsappBotMessageIds', 'telegramCheckFrames',
 ]);
 
 const PENDING_MESSAGE_LIMIT = 200;

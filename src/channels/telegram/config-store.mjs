@@ -6,12 +6,14 @@ import {
 } from '../shared/token-config-store.mjs';
 import { normalizeGroupTriggers } from './group-triggers.mjs';
 import {
+  normalizeThinkingCheckButton,
   normalizeThinkingIntervalSeconds,
   normalizeThinkingNumbering,
 } from '../shared/thinking-cadence.mjs';
 
 export {
   DEFAULT_THINKING_INTERVAL_SECONDS,
+  normalizeThinkingCheckButton,
   normalizeThinkingIntervalSeconds,
   normalizeThinkingNumbering,
   SET_THINKING_CADENCE_ENDPOINT,
@@ -78,9 +80,11 @@ function normalizeTelegramBotExtension(value) {
   const hasGroupTriggers = Object.hasOwn(value, 'groupTriggers');
   const hasThinkingNumbering = Object.hasOwn(value, 'thinkingNumbering');
   const hasThinkingInterval = Object.hasOwn(value, 'thinkingIntervalSeconds');
+  const hasThinkingCheckButton = Object.hasOwn(value, 'thinkingCheckButton');
   const hasSendLimit = Object.hasOwn(value, 'sendLimitPerMinute');
   if (!hasAccessMode && !hasAllowedUsers && !hasThinkingTraces && !hasGroupTriggers
-    && !hasThinkingNumbering && !hasThinkingInterval && !hasSendLimit && !senderAccessDefault) return {};
+    && !hasThinkingNumbering && !hasThinkingInterval && !hasThinkingCheckButton
+    && !hasSendLimit && !senderAccessDefault) return {};
   try {
     const policy = normalizeTelegramAccessPolicy(value);
     return {
@@ -96,6 +100,9 @@ function normalizeTelegramBotExtension(value) {
         ? { thinkingNumbering: normalizeThinkingNumbering(value.thinkingNumbering) } : {}),
       ...(hasThinkingInterval
         ? { thinkingIntervalSeconds: normalizeThinkingIntervalSeconds(value.thinkingIntervalSeconds) }
+        : {}),
+      ...(hasThinkingCheckButton
+        ? { thinkingCheckButton: normalizeThinkingCheckButton(value.thinkingCheckButton) }
         : {}),
       // Stored clamped so a bad value never reaches the runtime.
       ...(hasSendLimit ? { sendLimitPerMinute: normalizeSendLimitPerMinute(value.sendLimitPerMinute) } : {}),

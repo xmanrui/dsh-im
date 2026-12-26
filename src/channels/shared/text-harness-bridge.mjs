@@ -78,6 +78,7 @@ import {
 } from './message-failure.mjs';
 import { logDeliveryFailure } from './delivery-failure-log.mjs';
 import { appendFailureLog } from './failure-log-file.mjs';
+import { recoverAssistantTextByPromptRpcId } from './session-reply-recovery.mjs';
 import { beginStatusReaction } from './status-reaction.mjs';
 import { startNewConversation, isNewCommand, newCommandTitle } from './new-command.mjs';
 import {
@@ -210,6 +211,35 @@ const PENDING_RESTART_NOTICE = '排队中的消息在服务重启时被中断。
 // nonce of the preview message the bot must delete when pressed.
 const TAIL_HIDE_CALLBACK_PREFIX = 'tailhide|';
 
+// Callback namespace for the "Check" button on thinking-trace frames:
+// `cad|<promptRpcId>`. The prompt id is the durable identity of the
+// `user/message` that opened the turn. Only frames registered for that
+// prompt, conversation and sender can request the reply after a restart.
+const CADENCE_CHECK_CALLBACK_PREFIX = 'cad|';
+/** Longest prompt id that still leaves room for the prefix in 64 bytes. */
+const MAX_CADENCE_CHECK_PROMPT_ID = 56;
+
+// Callback namespace for the two buttons of a delivery-failure notice:
+// `fnote|<nonce>|r` resends the lost reply, `fnote|<nonce>|d` deletes the notice
+// itself. The reply body never travels in `callback_data` (Telegram caps it at
+// 64 bytes); the nonce keys the in-memory table below.
+const FAILURE_NOTICE_CALLBACK_PREFIX = 'fnote|';
+const FAILURE_NOTICE_ACTIONS = Object.freeze({ resend: 'r', delete: 'd' });
+/** How many unread failure notices keep their reply body in memory. */
+const MAX_FAILURE_NOTICES = 20;
+
+function failureNoticeCallbackData(nonce, action) {
+  return `${FAILURE_NOTICE_CALLBACK_PREFIX}${nonce}|${action}`;
+}
+
+function parseFailureNoticeCallback(data) {
+  if (typeof data !== 'string' || !data.startsWith(FAILURE_NOTICE_CALLBACK_PREFIX)) return null;
+  const parts = data.slice(FAILURE_NOTICE_CALLBACK_PREFIX.length).split('|');
+  const [nonce, action] = parts;
+  if (parts.length !== 2 || !nonce || !Object.values(FAILURE_NOTICE_ACTIONS).includes(action)) return null;
+  return { nonce, action };
+}
+
 export class TextHarnessBridge {
   #descriptor;
   #bot;
@@ -219,6 +249,7 @@ export class TextHarnessBridge {
   #contextEnhancement;
   #accessPolicy;
   #thinkingTraces;
+  #thinkingCheckButton;
   #status;
   #logger;
   #replyTimeoutMs;
@@ -245,6 +276,10 @@ export class TextHarnessBridge {
   // /tail preview messages by nonce, so the "Hide" press can delete the bot's
   // own preview message. Keyed by nonce → { target, providerMessageId }.
   #tailPreviewMessages = new Map();
+  // Delivery-failure notices by nonce → { target, messageId, markup, retry },
+  // so the "Resend" press can replay a reply the channel never confirmed.
+  #failureNotices = new Map();
+  #checkingFrames = new Set();
   // Optional channel-supplied approval card controller (see HarnessApprovalQueue's
   // render hook). Null keeps every channel's existing plain-text approval flow.
   #approvalCard;
@@ -269,6 +304,7 @@ export class TextHarnessBridge {
     contextEnhancement,
     accessPolicy,
     thinkingTraces = false,
+    thinkingCheckButton = false,
     status = createTextBridgeStatus(),
     logger = console,
     replyTimeoutMs = 600_000,
@@ -293,6 +329,7 @@ export class TextHarnessBridge {
     this.#contextEnhancement = contextEnhancement;
     this.#accessPolicy = accessPolicy;
     this.#thinkingTraces = thinkingTraces;
+    this.#thinkingCheckButton = thinkingCheckButton === true;
     this.#status = status;
     this.#logger = logger;
     this.#replyTimeoutMs = replyTimeoutMs;
@@ -1156,6 +1193,9 @@ export class TextHarnessBridge {
     const batchSubmission = message.batchSubmission;
     let stream = null;
     let streamFinished = false;
+    // The prompt id that the cadence frames carry when the "Check" button is
+    // enabled; null otherwise, and then ask() names the prompt itself.
+    let cadencePromptId = null;
     let semanticStream = false;
     // Thinking streams accept the same delivery-block contract as semantic
     // streams: finish() must receive { text, format } so a markdown answer
@@ -1166,6 +1206,10 @@ export class TextHarnessBridge {
     // running tool call. Declared outside the try so every exit path (including
     // pre-prompt failures like image parsing) clears the timer.
     let keepaliveTimer = null;
+    // The reply this turn produced, kept outside the try so the failure handler
+    // can offer "Resend" when the channel never confirmed the send. Set right
+    // before the answer goes out; null until then and for turns with no answer.
+    let undeliveredReply = null;
     const stopKeepalive = () => {
       if (keepaliveTimer !== null) clearInterval(keepaliveTimer);
       keepaliveTimer = null;
@@ -1294,9 +1338,25 @@ export class TextHarnessBridge {
       await this.#bot.sendTyping?.(target).catch((error) => {
         this.#logger.warn?.(`[dsh-im:${this.#descriptor.key}] typing indicator failed:`, error);
       });
+      if (this.#thinkingCheckButton) cadencePromptId = this.#cadenceCheckPromptId();
+      const traceOptions = cadencePromptId ? {
+        traceMarkup: this.#cadenceCheckMarkup(cadencePromptId),
+        onTraceSent: async (frameId) => {
+          try {
+            await this.#state.rememberCheckFrame({
+              key: conversationKey, senderId, messageId: frameId, promptRpcId: cadencePromptId,
+            });
+          } catch (error) {
+            this.#logger.warn?.('[dsh-im] could not save the Check button binding:', error?.message);
+          }
+        },
+      } : undefined;
       if (this.#thinkingTraces && typeof this.#bot.openThinkingStream === 'function') {
         try {
-          stream = await this.#bot.openThinkingStream(this.#turnDeliveryTarget(target, conversationKey));
+          stream = await this.#bot.openThinkingStream(
+            this.#turnDeliveryTarget(target, conversationKey),
+            traceOptions,
+          );
           thinkingStream = true;
         } catch (error) {
           stream = null;
@@ -1309,7 +1369,10 @@ export class TextHarnessBridge {
       if (!stream) {
         if (typeof this.#bot.openDeliveryStream === 'function') {
           try {
-            stream = await this.#bot.openDeliveryStream(this.#turnDeliveryTarget(target, conversationKey));
+            stream = await this.#bot.openDeliveryStream(
+              this.#turnDeliveryTarget(target, conversationKey),
+              traceOptions,
+            );
             semanticStream = true;
           } catch (error) {
             this.#logger.warn?.(
@@ -1448,6 +1511,9 @@ export class TextHarnessBridge {
         askOptions: {
           groupHistory: message.groupHistory,
           timeoutMs: this.#replyTimeoutMs,
+          // Named up front only when the cadence frames carry the Check button;
+          // otherwise the Harness picks the id as it always did.
+          ...(cadencePromptId ? { promptRpcId: cadencePromptId } : {}),
           signal: this.#signal,
           control: { owner: this, key: conversationKey },
           // Thinking mode needs every update (reasoning + tool calls) in
@@ -1535,6 +1601,9 @@ export class TextHarnessBridge {
         ? t(FILE_ONLY_COMPLETION_TEXT)
         : answer;
       const answerFormat = fileOnlyCompletion ? 'plain' : 'markdown';
+      undeliveredReply = cleanText(visibleAnswer)
+        ? { text: visibleAnswer, format: answerFormat }
+        : null;
       let textDeliveryError = null;
       let textReceipt = null;
       // What the channel observed about the send itself; it is written to the
@@ -1716,8 +1785,13 @@ export class TextHarnessBridge {
         return error.deliveryReceipt;
       }
       stream?.cancel?.();
+      // A reply whose send failed (or was never confirmed) still has a known
+      // body: offer it back with "Resend"/"Delete" instead of a dead notice.
+      const lostReply = ['CHANNEL_DELIVERY_UNCERTAIN', 'CHANNEL_DELIVERY'].includes(failure.code)
+        ? undeliveredReply
+        : null;
       try {
-        await this.#bot.sendText(target, failureText);
+        await this.#sendFailureNotice(target, failureText, lostReply, conversationKey, senderId);
       } catch (sendError) {
         this.#logger.error?.(
           `[dsh-im:${this.#descriptor.key}] failed to send the safe error reply:`,
@@ -2021,6 +2095,16 @@ export class TextHarnessBridge {
     if (!conversationId || !senderId || !messageId || callback?.senderIsBot === true) return;
     const kind = callback.kind === 'group' ? 'group' : 'direct';
     const key = `${kind}:${conversationId}`;
+    const data = typeof callback.data === 'string' ? callback.data : '';
+    if (data.startsWith(FAILURE_NOTICE_CALLBACK_PREFIX)) {
+      const press = parseFailureNoticeCallback(data);
+      if (!press) return this.#answerInteractionCallback(callback);
+      return this.#handleFailureNoticePress(callback, key, press);
+    }
+    if (data.startsWith(CADENCE_CHECK_CALLBACK_PREFIX)) {
+      const promptRpcId = data.slice(CADENCE_CHECK_CALLBACK_PREFIX.length);
+      return this.#handleCadenceCheckPress(callback, key, promptRpcId);
+    }
     // The /tail preview "Hide" button is a stateless delete of the bot's own
     // message; route its namespace before any interaction bookkeeping.
     if (typeof callback?.data === 'string' && callback.data.startsWith(TAIL_HIDE_CALLBACK_PREFIX)) {
@@ -2195,6 +2279,204 @@ export class TextHarnessBridge {
     } catch (error) {
       this.#logger.warn?.(
         `[dsh-im:${this.#descriptor.key}] unable to delete a /tail preview:`,
+        error?.message ?? error,
+      );
+    }
+  }
+
+  /**
+   * The prompt id this turn will be submitted under, or null when the Turn
+   * carries no Check button (channel without buttons, no cadence enabled, or a
+   * Harness that cannot accept a caller-chosen id).
+   */
+  #cadenceCheckPromptId() {
+    if (typeof this.#harness?.newPromptRpcId !== 'function'
+      || typeof this.#state.rememberCheckFrame !== 'function'
+      || typeof this.#state.hasCheckFrame !== 'function') return null;
+    if (!buttonPreviewSupported(this.#descriptor.key, this.#bot)) return null;
+    const id = this.#harness.newPromptRpcId();
+    return typeof id === 'string' && id.length > 0 && Buffer.byteLength(id) <= MAX_CADENCE_CHECK_PROMPT_ID
+      ? id
+      : null;
+  }
+
+  /** The one-button keyboard that every cadence frame of a turn carries. */
+  #cadenceCheckMarkup(promptRpcId) {
+    return {
+      inline_keyboard: [[{
+        text: t('检查'),
+        callback_data: `${CADENCE_CHECK_CALLBACK_PREFIX}${promptRpcId}`,
+      }]],
+    };
+  }
+
+  // Recovery only replays the sender's own answer. Recheck the current
+  // message policy, including changes since the original turn.
+  #canRecoverReply(callback) {
+    return !this.#signal?.aborted && callback.addressed !== false
+      && buttonPreviewSupported(this.#descriptor.key, this.#bot)
+      && evaluateInboundAccess(this.#accessPolicy, {
+        conversationType: callback.kind === 'group' ? 'group' : 'direct',
+        senderIds: [cleanText(callback.senderId)],
+        isCommand: false,
+      }).allowed;
+  }
+
+  async #handleCadenceCheckPress(callback, key, promptRpcId) {
+    const messageId = String(callback.providerMessageId ?? '');
+    const frame = { key, messageId, senderId: cleanText(callback.senderId), promptRpcId };
+    const target = callback.replyTarget;
+    const lock = JSON.stringify([key, messageId]);
+    if (!this.#thinkingCheckButton || !target || !messageId || !promptRpcId
+      || !this.#canRecoverReply(callback) || !this.#state.hasCheckFrame?.(frame)
+      || this.#checkingFrames.has(lock)) return this.#answerInteractionCallback(callback);
+
+    this.#checkingFrames.add(lock);
+    try {
+      await this.#answerInteractionCallback(callback);
+      const sessionId = this.#state.sessionFor(key);
+      if (!sessionId || this.#signal?.aborted) return;
+      const session = this.#harness.workspaceSession?.(sessionId, key);
+      const result = await recoverAssistantTextByPromptRpcId({
+        session, promptRpcId, signal: this.#signal,
+      });
+      if (result.status !== 'ready' || !cleanText(result.text)
+        || this.#state.sessionFor(key) !== sessionId || !this.#canRecoverReply(callback)
+        || !this.#state.hasCheckFrame(frame)) return;
+      if (typeof this.#bot.replaceMessage === 'function') {
+        await this.#bot.replaceMessage(target, messageId, createTextDeliveryBlock(result.text, 'markdown'));
+      } else if (typeof this.#bot.editInteractionCard === 'function') {
+        await this.#bot.editInteractionCard(target, messageId, {
+          text: result.text, markup: { inline_keyboard: [] },
+        });
+      } else return;
+      await this.#state.forgetCheckFrame(frame);
+    } catch (error) {
+      this.#logger.warn?.('[dsh-im] could not recover the reply for a Check button:', error?.message);
+    } finally {
+      this.#checkingFrames.delete(lock);
+    }
+  }
+
+  /**
+   * Send the "reply could not be delivered" notice, with "Resend"/"Delete"
+   * buttons when the channel carries inline keyboards and the lost reply is
+   * known. Every other case keeps the plain notice, so nothing is removed for
+   * a channel without buttons.
+   */
+  async #sendFailureNotice(target, text, lostReply, key, senderId) {
+    const cardCapable = Boolean(lostReply?.text)
+      && buttonPreviewSupported(this.#descriptor.key, this.#bot);
+    if (!cardCapable) {
+      await this.#bot.sendText(target, text);
+      return;
+    }
+    const nonce = createActionNonce(6);
+    const markup = {
+      inline_keyboard: [[
+        {
+          text: t('重新发送'),
+          callback_data: failureNoticeCallbackData(nonce, FAILURE_NOTICE_ACTIONS.resend),
+        },
+        {
+          text: t('删除'),
+          callback_data: failureNoticeCallbackData(nonce, FAILURE_NOTICE_ACTIONS.delete),
+        },
+      ]],
+    };
+    let sent;
+    try {
+      sent = await this.#bot.sendInteractionCard(target, { text, markup });
+    } catch (error) {
+      this.#logger.warn?.(
+        `[dsh-im:${this.#descriptor.key}] unable to send the failure notice card; falling back to text:`,
+        error?.message ?? error,
+      );
+      await this.#bot.sendText(target, text);
+      return;
+    }
+    const messageId = Array.isArray(sent?.providerMessageIds) && sent.providerMessageIds.length > 0
+      ? String(sent.providerMessageIds[0])
+      : undefined;
+    if (!messageId) return;
+    while (this.#failureNotices.size >= MAX_FAILURE_NOTICES) {
+      this.#failureNotices.delete(this.#failureNotices.keys().next().value);
+    }
+    this.#failureNotices.set(nonce, { key, senderId, target, messageId, markup, retry: lostReply, busy: false });
+  }
+
+  async #handleFailureNoticePress(callback, key, press) {
+    const entry = this.#failureNotices.get(press.nonce);
+    if (!entry || entry.key !== key || entry.senderId !== cleanText(callback.senderId)
+      || entry.messageId !== String(callback.providerMessageId ?? '') || !this.#canRecoverReply(callback)) {
+      return this.#answerInteractionCallback(callback, t('这条通知已失效。'));
+    }
+    // Claim before the first await. Delete and Resend share the same claim.
+    if (entry.busy) return this.#answerInteractionCallback(callback);
+    entry.busy = true;
+    try {
+      if (press.action === FAILURE_NOTICE_ACTIONS.delete) {
+        try {
+          await this.#bot.deleteMessage(entry.target, entry.messageId);
+          this.#failureNotices.delete(press.nonce);
+          return this.#answerInteractionCallback(callback, t('已删除。'));
+        } catch (error) {
+          this.#logger.warn?.('[dsh-im] unable to delete a failure notice:', error?.message);
+          return this.#answerInteractionCallback(callback, t('删除失败，请稍后重试。'));
+        }
+      }
+      await this.#answerInteractionCallback(callback, t('正在重新发送…'));
+      if (!this.#canRecoverReply(callback) || this.#failureNotices.get(press.nonce) !== entry) return;
+      await this.#resendFailedReply(entry, press.nonce);
+    } finally {
+      entry.busy = false;
+    }
+  }
+
+  async #resendFailedReply(entry, nonce) {
+    let receipt = null;
+    try {
+      receipt = typeof this.#bot.sendDelivery === 'function'
+        ? await this.#bot.sendDelivery(
+          entry.target,
+          createTextDeliveryBlock(entry.retry.text, entry.retry.format),
+        )
+        : await this.#bot.sendText(entry.target, entry.retry.text);
+    } catch (error) {
+      this.#logger.warn?.(
+        `[dsh-im:${this.#descriptor.key}] resending a lost reply failed:`,
+        error?.message ?? error,
+      );
+    }
+    const resent = Boolean(receipt)
+      && receipt?.deliveryOutcome !== 'failed'
+      && receipt?.deliveryOutcome !== 'unknown';
+    if (!resent) {
+      // Keep both buttons: a second press may still land, and the body is intact.
+      if (typeof this.#bot.editInteractionCard !== 'function') return;
+      try {
+        await this.#bot.editInteractionCard(entry.target, entry.messageId, {
+          text: t('再次发送失败，稍后再试。'),
+          markup: entry.markup,
+        });
+      } catch (error) {
+        this.#logger.warn?.(
+          `[dsh-im:${this.#descriptor.key}] unable to mark a failed resend:`,
+          error?.message ?? error,
+        );
+      }
+      return;
+    }
+    this.#failureNotices.delete(nonce);
+    if (typeof this.#bot.editInteractionCard !== 'function') return;
+    try {
+      await this.#bot.editInteractionCard(entry.target, entry.messageId, {
+        text: t('已重新发送。'),
+        markup: { inline_keyboard: [] },
+      });
+    } catch (error) {
+      this.#logger.warn?.(
+        `[dsh-im:${this.#descriptor.key}] unable to confirm a resend:`,
         error?.message ?? error,
       );
     }

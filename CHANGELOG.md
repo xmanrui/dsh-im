@@ -12,6 +12,10 @@ This file records the notable changes in each dsh-im release. Its format follows
   Telegram can respond to group service messages when enabled for a group or in the defaults. Joins, pins and topic changes then need no mention. Muted groups and member lists still apply. This option is off by default. (#674)
 - Telegram 可将 `.ogg`、`.oga` 和 `.opus` 文件作为语音消息发送，格式被拒绝时改发文件。（#674）
   Telegram sends `.ogg`, `.oga` and `.opus` files as voice notes and falls back to a file if the format is rejected. (#674)
+- Telegram 回复发送失败或结果未确认时，原发起人可以重新发送回复或删除通知。机器人在内存中保留最近 20 条通知的回复，重启后这些通知失效。（#724）
+  When Telegram delivery fails or remains unconfirmed, the original sender can retry the reply or delete the notice. The bot keeps the last 20 replies for retry in memory until restart. (#724)
+- Telegram 可在进度消息和思考过程上显示「检查」按钮，默认关闭。原发起人可以在回合结束后查看对应的最终回答。每个机器人只保存最近 256 条进度消息的关联信息，重启后仍可检查。（#724）
+  Telegram can show a Check button on progress and thinking messages. It is off by default. The original sender can retrieve the answer after the turn finishes. Each bot remembers the last 256 frame bindings across restarts. (#724)
 
 ### Fixed / 修复
 

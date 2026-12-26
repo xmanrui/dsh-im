@@ -6,6 +6,7 @@ import {
   normalizeTelegramAccessPolicy,
 } from './config-store.mjs';
 import {
+  normalizeThinkingCheckButton,
   normalizeThinkingIntervalSeconds,
   normalizeThinkingNumbering,
 } from '../shared/thinking-cadence.mjs';
@@ -62,6 +63,7 @@ export class TelegramController extends TokenBotController {
           thinkingNumbering: normalizeThinkingNumbering(config?.thinkingNumbering),
           // 0 means no pacing, which is also what an absent field means.
           thinkingIntervalSeconds: normalizeThinkingIntervalSeconds(config?.thinkingIntervalSeconds),
+          thinkingCheckButton: normalizeThinkingCheckButton(config?.thinkingCheckButton),
           groupTriggers: normalizeGroupTriggers(config?.groupTriggers),
           sendLimitPerMinute: normalizeSendLimitPerMinute(config?.sendLimitPerMinute),
         };
@@ -85,13 +87,21 @@ export class TelegramController extends TokenBotController {
    * Persist trace numbering and pacing; the runtime restarts with the new
    * values, so the next turn already follows them.
    */
-  async setThinkingCadence(botId, { thinkingNumbering, thinkingIntervalSeconds } = {}) {
+  async setThinkingCadence(botId, {
+    thinkingNumbering,
+    thinkingIntervalSeconds,
+    thinkingCheckButton,
+  } = {}) {
     const numbering = normalizeThinkingNumbering(thinkingNumbering);
     const interval = normalizeThinkingIntervalSeconds(thinkingIntervalSeconds);
     return this.updateBotConfig(botId, (config) => ({
       ...config,
       thinkingNumbering: numbering,
       thinkingIntervalSeconds: interval,
+      // Omitted by older clients: keep whatever the bot already had.
+      ...(thinkingCheckButton === undefined
+        ? {}
+        : { thinkingCheckButton: normalizeThinkingCheckButton(thinkingCheckButton) }),
     }));
   }
 
