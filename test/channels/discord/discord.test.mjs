@@ -563,6 +563,27 @@ test('Discord normalizes DMs and only addressed server messages', () => {
   }, '1234567890123456789'), null);
 });
 
+test('Discord system notices are not normalized into prompts', () => {
+  const botId = '1234567890123456789';
+  const normalize = (type, content) => normalizeDiscordMessage({
+    id: '111111111111111115',
+    channel_id: '222222222222222225',
+    guild_id: '444444444444444444',
+    type,
+    author: { id: '333333333333333335', bot: false },
+    mentions: [],
+    content,
+  }, botId);
+
+  // Renaming a thread posts a type 4 message whose content is the new name.
+  assert.equal(normalize(4, 'Release checklist'), null);
+  // Pins, joins and thread-created notices.
+  for (const type of [6, 7, 18]) assert.equal(normalize(type, ''), null);
+  for (const type of [undefined, 0, 19, 20, 23]) {
+    assert.equal(normalize(type, 'hello')?.content, 'hello');
+  }
+});
+
 test('Discord uses reply snapshots, respects deleted markers, and loads absent snapshots lazily', async () => {
   const botId = '1234567890123456789';
   let loads = 0;

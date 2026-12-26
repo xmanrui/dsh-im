@@ -19,6 +19,8 @@ This file records the notable changes in each dsh-im release. Its format follows
   Feishu private forms now save vault secrets for the requesting Bot only and show a successful save on the original card. Requests to use existing secrets direct you to DSH for approval. Pending secret requests stay in their original session. (#716)
 - QQ 私聊可用文字回答已同步的桌面端或自动续跑提问。无法同步时，机器人会提示到桌面端回答，避免把答案排成新任务。等待回答时，`/status`、`/help`、`/compact` 和 `/new` 会立即反馈执行结果或忙碌状态。（#718）
   QQ private chats accept text answers to synced desktop and automatic goal questions. If the question is unavailable in QQ, the bot directs you to the desktop instead of queuing your answer as a new task. While a question is pending, `/status`, `/help`, `/compact` and `/new` respond immediately with a result or a busy notice.
+- Discord 子区改名、置顶、成员加入等系统消息不再被当作用户发言提交给会话。（#535）
+  Discord system notices, such as thread renames, pins, and member joins, are no longer submitted to the session as user messages. (#535)
 
 ## [5.14.1] - 2026-12-15
 
