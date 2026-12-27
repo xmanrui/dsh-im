@@ -6,8 +6,12 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+## [5.16.1] - 2026-12-27
+
 ### Fixed / 修复
 
+- QQ 发送提问遇到临时故障时会自动重试，期间仍可在网页端作答。网页端回答后，QQ 会停止重试。多步提问中，重发后续问题会保留已提交的答案。（#755）
+  QQ retries temporary delivery failures without blocking answers on the web. A web answer stops the retries. Resending a follow-up question preserves earlier answers. (#755)
 - 企业微信 WebSocket 握手成功后，如果订阅认证一直没有回包，机器人会按原有规则重试。认证完成前断线时，诊断会标明断线阶段和原因。（#749）
   WeCom bots retry when the WebSocket opens but the subscription receives no response. Diagnostics identify a connection that closes before authentication finishes. (#749)
 
@@ -2468,7 +2472,8 @@ Thanks to [@Dong09](https://github.com/Dong09) for the Matrix conversation-conte
 - 改进 npm 发布包结构，保留 CLI 入口并避免安装脚本拦截。
   Improved npm package contents to preserve the CLI entry point and avoid install-script blocking.
 
-[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.16.0...HEAD
+[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.16.1...HEAD
+[5.16.1]: https://github.com/xmanrui/dsh-im/compare/v5.16.0...v5.16.1
 [5.16.0]: https://github.com/xmanrui/dsh-im/compare/v5.15.0...v5.16.0
 [5.15.0]: https://github.com/xmanrui/dsh-im/compare/v5.14.1...v5.15.0
 [5.14.1]: https://github.com/xmanrui/dsh-im/compare/v5.14.0...v5.14.1
