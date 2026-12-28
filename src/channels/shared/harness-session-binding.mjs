@@ -105,14 +105,18 @@ export async function adoptRegisteredWorkspaceSession(client, value, options = {
     workspace !== undefined || archived === true,
   );
   if (!workspace) {
+    // An unregistered Session may only be adopted when its cwd is the reserved
+    // IM directory and that directory still bypasses grouping. With
+    // `groupImWorkspace` on, the directory is a real group, so such a Session
+    // must first appear in workspace.list.
     if (typeof summary.cwd !== 'string' || !isAbsolute(summary.cwd)
       || UNSAFE_WORKSPACE_PATH.test(summary.cwd)
-      || !await client.isUngroupedWorkspace?.(summary.cwd)) {
+      || !await client.shouldBypassGrouping?.(summary.cwd)) {
       throw bindingError('session-not-registered', 'The session is not registered to a Harness workspace');
     }
     workspace = { path: summary.cwd };
   }
-  if (await client.isUngroupedWorkspace?.(workspace.path)) {
+  if (await client.shouldBypassGrouping?.(workspace.path)) {
     await mkdir(workspace.path, { recursive: true });
   }
   const adopted = await client.rpc(method, {

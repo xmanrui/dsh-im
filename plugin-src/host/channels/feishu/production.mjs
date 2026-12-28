@@ -225,6 +225,7 @@ export async function createProductionController(ctx, config = {}, internals = {
     ...connection,
     workspace: defaultWorkspace,
     ungroupedWorkspace,
+    groupImWorkspace: config.groupImWorkspace,
     // This plugin is already hosted by a running DSH process. Starting a
     // second DSH would create a competing server and lifecycle.
     autostart: false,
