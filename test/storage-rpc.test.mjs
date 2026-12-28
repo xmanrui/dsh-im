@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createImHostPlugin } from '../plugin-src/host/index.mjs';
+
+const config = { provider: 'minio', endpoint: 'http://localhost:9000', bucket: 'test', region: 'local', prefix: 'tenant' };
+const credentials = { accessKeyId: 'synthetic-id', secretAccessKey: 'synthetic-secret' };
+const key = 'dsh-feishu/state.json';
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), 'storage-host-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const objects = new Map(), secrets = new Map();
+  class Operator {
+    async write(k, v) { objects.set(k, Buffer.from(v)); }
+    async read(k) {
+      if (!objects.has(k)) throw Object.assign(Error('missing'), { code: 'NotFound' });
+      return objects.get(k);
+    }
+    async delete(k) { objects.delete(k); }
+    async lister(prefix) {
+      const keys = [...objects.keys()].filter(k => k.startsWith(prefix));
+      return { next() { const k = keys.shift(); return k ? { path: () => k } : null; } };
+    }
+  }
+  let installs = 0;
+  const runtime = { load: async () => Operator, detect: async () => ({ ready: true, preinstalled: false }), install: async () => { installs++; } };
+  async function boot(home = root, env = {}) {
+    const routes = new Map();
+    let storage;
+    const noop = () => {};
+    const internals = { storageRuntime: runtime, storageEnv: env, installHostLanguage: noop, installInjectedContext: noop,
+      installInboundTtlRpc: noop, installDeliverySyncRpc: noop, installUpdateRpc: noop };
+    for (const name of ['Weixin','Dingtalk','Wecom','WecomApp','Qq','Slack','Telegram','Discord','Whatsapp','IMessage','Email','Matrix','Office']) internals['apply' + name] = noop;
+    internals.applyFeishu = (_, options) => { storage = options.documentStorage; };
+    await createImHostPlugin(internals).apply({
+      credentials: { set: (k, v) => secrets.set(k, v), resolve: k => ({ value: secrets.get(k) }) },
+      connection: { fetch: { register: route => routes.set(route.path, route) } }, logger: { error: noop },
+    }, { dshHome: home, rpcAuthority: 'loopback' });
+    const route = routes.get('/api/dsh-im/dsh-im-storage');
+    assert.ok(route, 'storage route registered');
+    async function call(method, payload = {}, origin = 'http://localhost') {
+      const res = await route.fetch(new Request('http://localhost' + route.path, { method: 'POST',
+        headers: { host: 'localhost', origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'client-request', rpcId: '1', method: 'dsh-im/dsh-im-storage', payload: { method, payload } }) }));
+      if (!res.ok) return res.status;
+      const { result } = await res.json();
+      assert.doesNotMatch(JSON.stringify(result), /synthetic/);
+      return result;
+    }
+    return { storage, call };
+  }
+  return { root, boot, objects, runtime, installs: () => installs };
+}
+
+test('Host storage authority, explicit install, probe cleanup and validation', async t => {
+  const f = await fixture(t);
+  const { call } = await f.boot();
+  assert.equal((await call('status')).value.mode, 'local');
+  assert.equal(await call('install', {}, 'https://example.org'), 403);
+  assert.equal((await call('install', { command: 'ignored' })).ok, false);
+  assert.equal(f.installs(), 0);
+  assert.equal((await call('install')).ok, true);
+  assert.equal(f.installs(), 1);
+  assert.equal((await call('probe', { config, credentials })).ok, true);
+  assert.equal(f.objects.size, 0);
+});
+
+test('Host migrates, writes through the same gate, restarts, attaches and rejects damaged targets', async t => {
+  const { root, boot, objects, runtime } = await fixture(t);
+  const { storage, call } = await boot();
+  await storage.write(key, '{}');
+  assert.equal((await call('migrate', { config, credentials })).ok, false);
+  const original = '{"sessions":{"chat":"1"}}';
+  await storage.write(key, original);
+  const migrated = await call('migrate', { config, credentials });
+  assert.equal(migrated.ok, true, migrated.error?.code);
+  assert.equal(migrated.value.mode, 'remote');
+  assert.equal(await storage.read(key), original);
+  await storage.write(key, '{"sessions":{}}');
+  assert.equal(await readFile(join(root, 'integrations', key), 'utf8'), original);
+  assert.doesNotMatch(await readFile(join(root, 'integrations/dsh-im/storage.json'), 'utf8'), /synthetic/);
+  assert.equal(await (await boot()).storage.read(key), '{"sessions":{}}');
+  const second = await boot(join(root, 'other'));
+  assert.equal((await second.call('migrate', { config, credentials })).ok, false);
+  assert.equal((await second.call('attach', { config, credentials })).ok, true);
+  const env = { DSH_IM_STORAGE_CONFIG: JSON.stringify(config), DSH_IM_STORAGE_ACCESS_KEY_ID: credentials.accessKeyId, DSH_IM_STORAGE_SECRET_ACCESS_KEY: credentials.secretAccessKey };
+  assert.equal(await (await boot(join(root, 'deployment'), env)).storage.read(key), '{"sessions":{}}');
+  objects.delete('tenant/.migration/migration.json');
+  await assert.rejects(boot(), /STORAGE_INCOMPLETE/);
+  await assert.rejects(storage.delete(key), /INCOMPLETE/);
+  runtime.load = async () => { throw Error('synthetic-secret'); };
+  await assert.rejects(boot(), /STORAGE_UNAVAILABLE/);
+});

@@ -33,19 +33,33 @@ export class StateStore {
   #writeQueue = Promise.resolve();
   #deferred = deferredStateAccess(() => this.#state, () => this.#persist());
 
-  constructor(path) {
+  #document;
+
+  constructor(path, options) {
+    this.#document = channelDocument(options);
     this.#path = path;
-    // The navigation ring is a view over this store's state, shared with the
-    // channels that inherit `ConversationStateStore`.
     Object.assign(this, createSessionRingSupport({
       state: () => this.#state,
       persist: () => this.#persist(),
     }));
   }
 
+  drain() { return this.#writeQueue; }
+
+  async remove() {
+    await this.drain();
+    if (this.#document) return this.#document.delete();
+    await rm(this.#path, { force: true });
+  }
+
   async load() {
+    const remote = await this.#document?.read();
+    if (remote === null) {
+      await this.#persist();
+      return this;
+    }
     try {
-      const parsed = JSON.parse(await readFile(this.#path, 'utf8'));
+      const parsed = remote ?? JSON.parse(await readFile(this.#path, 'utf8'));
       this.#state = {
         version: 1,
         sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
@@ -235,6 +249,7 @@ export class StateStore {
   async #persist() {
     const snapshot = JSON.stringify(this.#state, null, 2) + '\n';
     const operation = this.#writeQueue.then(async () => {
+      if (this.#document) return this.#document.write(snapshot);
       await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
       const temporary = `${this.#path}.tmp`;
       await writeFile(temporary, snapshot, { encoding: 'utf8', mode: 0o600 });
@@ -244,3 +259,6 @@ export class StateStore {
     await operation;
   }
 }
+
+import { channelDocument } from '../shared/channel-document.mjs';
+import { rm } from 'node:fs/promises';

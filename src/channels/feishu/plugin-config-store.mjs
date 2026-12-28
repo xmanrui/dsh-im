@@ -1,3 +1,4 @@
+import { channelDocument } from '../shared/channel-document.mjs';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -100,19 +101,26 @@ export class PluginConfigStore {
   #value = Object.freeze({ version: 2, bots: Object.freeze([]) });
   #writeQueue = Promise.resolve();
 
-  constructor(path) {
+  #document;
+
+  constructor(path, options) {
     this.#path = path;
+    this.#document = channelDocument(options);
   }
 
   async load() {
     try {
-      const parsed = JSON.parse(await readFile(this.#path, 'utf8'));
+      const parsed = this.#document ? await this.#document.read() : JSON.parse(await readFile(this.#path, 'utf8'));
+      if (this.#document && parsed === null) {
+        this.#value = Object.freeze({ version: 2, bots: Object.freeze([]) });
+        return this;
+      }
       const normalized = normalizeDocument(parsed);
       if (!normalized) throw new Error('dsh-feishu config is incomplete or invalid');
+      if (normalized.migrated) await this.#writeDocument(normalized.value);
       this.#value = normalized.value;
-      if (normalized.migrated) await this.#writeDocument(this.#value);
     } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
+      if (this.#document || error?.code !== 'ENOENT') throw error;
       this.#value = Object.freeze({ version: 2, bots: Object.freeze([]) });
     }
     return this;
@@ -174,7 +182,10 @@ export class PluginConfigStore {
 
   async clear() {
     const operation = this.#writeQueue.then(async () => {
-      try {
+      if (this.#document) {
+        await this.#document.delete();
+        await this.#document.read();
+      } else try {
         await unlink(this.#path);
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error;
@@ -210,6 +221,7 @@ export class PluginConfigStore {
   }
 
   async #writeDocument(document) {
+    if (this.#document) return this.#document.write(`${JSON.stringify(document, null, 2)}\n`);
     await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
     const temporary = `${this.#path}.tmp`;
     await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });

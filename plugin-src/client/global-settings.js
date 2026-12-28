@@ -427,11 +427,13 @@ function AttachmentSettingsPanel({ rpcCall }) {
     h(ImageInputSettings, { rpcCall }));
 }
 
+import { StorageSettings } from './storage-settings.js';
+
 export function GlobalSettingsPanel({
-  rpcCall, deliverySyncRpcCall = null, languageRpcCall = null, initialTab = 'general',
+  rpcCall, storageRpcCall, deliverySyncRpcCall = null, languageRpcCall = null, initialTab = 'general',
 }) {
   const [tab, setTab] = React.useState(initialTab);
-  const tabs = GLOBAL_SETTINGS_TABS;
+  const tabs = [...GLOBAL_SETTINGS_TABS, { key: 'storage', label: '文档存储' }];
   const selectTab = (next) => {
     setTab(next);
     globalThis.document?.getElementById(`dim-general-settings-tab-${next}`)?.focus();
@@ -443,7 +445,11 @@ export function GlobalSettingsPanel({
     const delta = key === 'ArrowLeft' ? -1 : 1;
     return tabs[(at + delta + tabs.length) % tabs.length].key;
   };
-  const panel = tab === 'attachments'
+  const panel = tab === 'storage'
+    ? h('div', { id: 'dim-general-settings-panel-storage', className: 'dim-generalSettingsTabPanel',
+      role: 'tabpanel', 'aria-labelledby': 'dim-general-settings-tab-storage' },
+      h(StorageSettings, { rpcCall: storageRpcCall ?? rpcCall }))
+    : tab === 'attachments'
     ? h(AttachmentSettingsPanel, { rpcCall })
     : tab === 'delivery'
       ? h('div', {

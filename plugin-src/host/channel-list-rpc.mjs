@@ -1,3 +1,4 @@
+import { parseChannelDocument } from '../../src/channels/shared/channel-document.mjs';
 // Read-only management RPC for the channel directory and bound-session transcripts.
 // Transcript reads use official sessionQuery; no archive parsing or sqlite access.
 // The directory covers standard bot/account state plus configured Feishu legacy state.
@@ -55,6 +56,10 @@ async function feishuLegacyBotIds(integrationRoot, warnings) {
     }
     return [];
   }
+  return legacyIds(config, warnings);
+}
+
+function legacyIds(config, warnings) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) return [];
   const version2 = config.version === 2 && Array.isArray(config.bots);
   const bots = version2 ? config.bots : [config];
@@ -87,10 +92,30 @@ export async function buildList(config = {}) {
   const warnings = [];
   let scannedFiles = 0;
 
+  const storage = config.feishu?.documentStorage ?? config.documentStorage;
+  if (storage) {
+    const configKey = 'dsh-feishu/config.json';
+    const text = await storage.read(configKey);
+    const legacy = new Set(legacyIds(text === null ? null : parseChannelDocument(configKey, text), warnings));
+    const sessions = [];
+    for (const key of await storage.list('dsh-feishu/')) {
+      const match = /^dsh-feishu\/bots\/([^/]+)\/state\.json$/.exec(key);
+      const ids = key === 'dsh-feishu/state.json' ? [...legacy] : match && !legacy.has(match[1]) ? [match[1]] : [];
+      if (!ids.length) continue;
+      const state = await storage.read(key);
+      if (state === null) continue;
+      if (Buffer.byteLength(state) > MAX_STATE_BYTES) throw Error('STORAGE_STATE_INVALID');
+      const rows = sessionRows(parseChannelDocument(key, state));
+      for (const botId of ids) sessions.push(...rows.map(row => ({ ...row, botId })));
+      scannedFiles += 1;
+    }
+    if (sessions.length) byChannel.set('feishu', { channel: 'feishu', sessions });
+  }
   const integrations = await directoryEntries(integrationsRoot);
   for (const integration of integrations) {
     if (!integration.isDirectory() || !/^dsh-[A-Za-z0-9-]+$/.test(integration.name)) continue;
     const channel = integration.name.slice('dsh-'.length);
+    if (storage && channel === 'feishu') continue;
     const integrationRoot = join(integrationsRoot, integration.name);
     const legacyBotIds = new Set(channel === 'feishu'
       ? await feishuLegacyBotIds(integrationRoot, warnings)

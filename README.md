@@ -187,6 +187,14 @@ WhatsApp、飞书、Telegram、Discord、Slack、QQ 支持自动保存实际收�
 
 Host 可通过 `qq.voice.enabled` 和 `qq.voice.maxSeconds`（1 至 60 的整数）设置默认值，单个机器人的设置优先。收到语音时，如果 QQ 提供了转写文字，插件会将其标为 `[voice]` 交给模型。
 
+## 可选文档存储（实验性）
+
+默认使用本地存储。在「通用设置 → 文档存储」安装 OpenDAL 0.50.0，填写服务端点、地域、桶和独占前缀，测试连接后重新输入凭据。暂停业务，首次使用空前缀选择迁移；恢复已完成迁移的前缀选择接入。切换后重启 Host。同一前缀仅支持一个活动 Host。
+
+当前主要接入飞书的配置、工作区映射、群 Session 绑定和去重。不要依赖此功能迁移其他渠道。Session 正文、工作区文件、凭据和群历史数据库需另行保留。更换设备时仍需配置凭据和工作区路径。
+
+容器可用 `DSH_IM_OPENDAL_DIR` 指向含 `node_modules/opendal` 的预装目录。使用已完成迁移的目标时，可注入 `DSH_IM_STORAGE_CONFIG`（包含 `provider`、`endpoint`、`region`、`bucket`、`prefix` 的 JSON），另行注入 `DSH_IM_STORAGE_ACCESS_KEY_ID` 和 `DSH_IM_STORAGE_SECRET_ACCESS_KEY`。请勿将密钥写入配置 JSON。
+
 ## AI Office Connector
 
 [查看 AI Office Connector 说明](docs/AI-Office-Connector.md)
