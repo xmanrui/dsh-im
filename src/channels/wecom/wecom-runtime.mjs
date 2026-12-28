@@ -1,3 +1,4 @@
+import https from 'node:https';
 import { createConnectionDiagnostics, atConnectionStage } from '../shared/connection-error.mjs';
 import { WSAuthFailureError, WSClient, WSReconnectExhaustedError } from '@wecom/aibot-node-sdk';
 
@@ -7,8 +8,34 @@ import { t } from '../shared/i18n.mjs';
 import { chunkMarkdownText } from '../shared/markdown-chunks.mjs';
 
 function timeoutError() {
-  const error = new Error('Enterprise WeChat WebSocket authentication timed out');
+  const error = new Error('Enterprise WeChat WebSocket connection or authentication timed out');
   error.code = 'connect-timeout';
+  return error;
+}
+
+// The SDK wraps the subscription response in a plain Error. Extract only the
+// numeric code, never the provider's free-form message or proxy URL.
+function connectionFailure(error) {
+  const message = typeof error?.message === 'string' ? error.message : '';
+  const auth = /^Authentication failed: .* \(code: (-?\d{1,12})\)$/su.exec(message);
+  if (auth || error instanceof WSAuthFailureError) {
+    return Object.assign(new Error('WeCom subscription rejected'), {
+      code: 'EAUTH', providerCode: auth?.[1],
+    });
+  }
+  if (error?.code === 'ERR_PROXY_TUNNEL') {
+    const status = /HTTP\/\d(?:\.\d)? (\d{3})\b/u.exec(message);
+    return Object.assign(new Error('WeCom WebSocket proxy tunnel failed'), {
+      code: 'ERR_PROXY_CONNECTION_FAILED', status: status ? Number(status[1]) : undefined,
+    });
+  }
+  const upgrade = /^Unexpected server response: (\d{3})$/u.exec(message);
+  if (upgrade) return Object.assign(new Error('WeCom WebSocket upgrade failed'), {
+    code: 'http-error', status: Number(upgrade[1]),
+  });
+  if (message === 'Opening handshake has timed out') {
+    return Object.assign(timeoutError(), { attemptTimedOut: true });
+  }
   return error;
 }
 
@@ -43,6 +70,7 @@ export class WecomRuntime {
   #createBridge;
   #status = createWecomRuntimeStatus();
   #client = null;
+  #subscriptionTimer;
   #bridge = null;
   #starting = null;
   #startController = null;
@@ -110,19 +138,54 @@ export class WecomRuntime {
     await atConnectionStage('harness.check', () => this.#harness.ensureRunning());
     this.#status.harnessReachable = true;
 
-    // The SDK's own logger reports reply ack errors (errcode/errmsg) that are
-    // invisible otherwise; keep debug/info quiet but surface warn/error.
-    const silentSdkLogger = {
+    signal.throwIfAborted();
+    // ws provides createConnection, which otherwise skips Node's environment
+    // proxy agent. Use the Host's own policy (including NO_PROXY) when enabled.
+    const agent = https.globalAgent;
+    const proxyEnv = agent.options?.proxyEnv;
+    const proxyConfigured = Boolean(proxyEnv?.https_proxy || proxyEnv?.HTTPS_PROXY);
+    // Leave room for the SDK's reconnect delay and a second attempt. The
+    // original startup deadline still bounds all handshakes and subscriptions.
+    const attemptTimeout = Math.min(8_000, Math.ceil(this.#connectTimeoutMs * 0.4));
+    // Transport errors are reported through the typed events below. Raw SDK
+    // messages may contain credentials, proxy addresses or incoming frames.
+    const sdkLogger = {
       debug() {},
       info() {},
-      warn: (...args) => this.#logger.warn?.('[dsh-im:wecom-sdk]', ...args),
-      error: (...args) => this.#logger.error?.('[dsh-im:wecom-sdk]', ...args),
+      warn: (message) => {
+        if (typeof message !== 'string') return;
+        const ack = /^(Reply|Heartbeat) ack error: .*?errcode=(-?\d{1,12}),/u.exec(message);
+        if (ack) this.#logger.warn?.(`[dsh-im:wecom-sdk] ${ack[1]} ack error`, { providerCode: ack[2] });
+        if (message.startsWith('Reply ack timeout')) this.#logger.warn?.('[dsh-im:wecom-sdk] reply ack timeout');
+        if (message.startsWith('Received disconnected_event:')) this.#logger.warn?.('[dsh-im:wecom-sdk] connection replaced by server');
+      },
+      error: (message) => {
+        // These SDK failures have no corresponding error event.
+        if (typeof message === 'string' && message.startsWith('Failed to send reply for reqId ')) {
+          this.#logger.error?.('[dsh-im:wecom-sdk] failed to send reply');
+        }
+        if (['Failed to send auth frame:', 'Failed to parse WebSocket message:',
+          'Failed to send heartbeat:', 'Failed to handle message:', 'File download failed:'].includes(message)) {
+          this.#logger.error?.('[dsh-im:wecom-sdk]', message);
+        }
+      },
     };
+    let socket;
     const client = this.#createClient({
       botId: this.#config.remoteBotId,
       secret: this.#secret,
-      logger: silentSdkLogger,
+      logger: sdkLogger,
       maxReconnectAttempts: this.#maxReconnectAttempts,
+      wsOptions: {
+        handshakeTimeout: attemptTimeout,
+        ...(proxyEnv ? { agent } : {}),
+        // ws exposes the individual connection here. Terminating just this
+        // socket lets the SDK apply its normal retry limits and backoff.
+        finishRequest(request, webSocket) {
+          socket = webSocket;
+          request.end();
+        },
+      },
     });
     if (!client || typeof client.connect !== 'function' || typeof client.disconnect !== 'function') {
       throw new TypeError('Enterprise WeChat client factory returned an invalid client');
@@ -145,13 +208,67 @@ export class WecomRuntime {
     let readyResolve;
     let readyReject;
     let authenticated = false;
+    let stage = 'connection.start';
+    let attempts = 1;
+    let lastFailure;
+    let startedAt = Date.now();
     const ready = new Promise((resolve, reject) => {
       readyResolve = resolve;
       readyReject = reject;
     });
+    const trace = (event) => {
+      try {
+        this.#logger.info?.('[dsh-im:wecom] connection', {
+          event, stage, attempts, proxyConfigured, durationMs: Date.now() - startedAt,
+        });
+      } catch { /* A logger cannot interrupt connection setup. */ }
+    };
+    const recordFailure = (error) => {
+      let hint;
+      if (error.code === 'connect-timeout') {
+        hint = stage === 'credential.verify'
+          ? t('企业微信 WebSocket 已连接，但未收到订阅认证结果。请检查机器人凭据和网络连接。')
+          : t('企业微信 WebSocket 握手超时，请检查 DSH 进程的代理和网络设置。');
+      } else if (error.code === 'ERR_STREAM_PREMATURE_CLOSE' && stage === 'credential.verify') {
+        hint = t('企业微信 WebSocket 在订阅认证完成前断开。请检查网络和代理是否支持长连接。');
+      }
+      this.#status.error = this.#diagnostics.report(error, {
+        operation: 'connection.monitor', botId: this.#config.botId, reuse: true,
+        // Deduplicate background failures only. A repeated startup failure
+        // needs the last attempt's count and elapsed time in the RPC response.
+        automatic: authenticated,
+        stage, transport: 'websocket', host: 'openws.work.weixin.qq.com',
+        attempts, proxyConfigured, durationMs: Date.now() - startedAt,
+        timeoutMs: error.attemptTimedOut ? attemptTimeout : this.#connectTimeoutMs,
+        publicError: { hint },
+      }).publicError;
+      this.#status.lastError = this.#status.error.message;
+    };
+    const onConnected = () => {
+      if (this.#client !== client || signal.aborted) return;
+      stage = 'credential.verify';
+      lastFailure = undefined;
+      trace('connected');
+      this.#status.lastCheckedAt = Date.now();
+      // The SDK sends aibot_subscribe on open, but only starts heartbeats
+      // after authentication. A lost response otherwise leaves an idle socket.
+      if (socket && this.#maxReconnectAttempts !== 0) {
+        const pending = socket;
+        this.#subscriptionTimer = setTimeout(() => {
+          if (this.#client !== client || signal.aborted || pending !== socket || stage !== 'credential.verify') return;
+          onError(Object.assign(timeoutError(), { attemptTimedOut: true }));
+          pending.terminate();
+        }, attemptTimeout);
+      }
+    };
     const onAuthenticated = () => {
       if (this.#client !== client || signal.aborted) return;
+      clearTimeout(this.#subscriptionTimer);
       authenticated = true;
+      trace('authenticated');
+      stage = 'connection.poll';
+      attempts = 1;
+      lastFailure = undefined;
       const now = Date.now();
       this.#status.ready = true;
       this.#status.wecomConnectionState = 'connected';
@@ -162,29 +279,46 @@ export class WecomRuntime {
     };
     const onDisconnected = () => {
       if (this.#client !== client) return;
+      clearTimeout(this.#subscriptionTimer);
+      if (stage === 'credential.verify' && !lastFailure) {
+        onError(Object.assign(new Error('WeCom closed before subscription completed'), {
+          code: 'ERR_STREAM_PREMATURE_CLOSE',
+        }));
+      }
+      trace('disconnected');
       this.#status.ready = false;
       this.#status.wecomConnectionState = 'connecting';
       this.#status.lastCheckedAt = Date.now();
     };
     const onReconnecting = () => {
       if (this.#client !== client) return;
+      if (authenticated && stage === 'connection.poll') {
+        startedAt = Date.now();
+        attempts = 0;
+      }
+      stage = 'connection.start';
+      attempts++;
+      trace('reconnecting');
       this.#status.ready = false;
       this.#status.wecomConnectionState = 'connecting';
       this.#status.lastCheckedAt = Date.now();
     };
     const onError = (error) => {
-      if (this.#client !== client) return;
-      const terminal = error instanceof WSAuthFailureError || error instanceof WSReconnectExhaustedError;
-      if (!authenticated && terminal) readyReject(error);
+      if (this.#client !== client || signal.aborted) return;
+      const exhausted = error instanceof WSAuthFailureError || error instanceof WSReconnectExhaustedError;
+      const failure = exhausted && lastFailure ? lastFailure : connectionFailure(error);
+      const terminal = exhausted || (!authenticated && failure.code === 'EAUTH');
+      if (failure.code === 'EAUTH') stage = 'credential.verify';
+      if (!authenticated && terminal) readyReject(failure);
       if (terminal) {
         this.#status.ready = false;
         this.#status.wecomConnectionState = 'failed';
       }
-      this.#status.error = this.#diagnostics.report(error, { operation: 'connection.monitor', botId: this.#config?.botId, automatic: true }).publicError;
-      this.#status.lastError = this.#status.error.message;
-      this.#logger.warn?.(`[dsh-im:wecom] bot ${this.#config.botId} connection error`);
+      lastFailure = failure;
+      recordFailure(failure);
     };
     const onMessage = (frame) => this.#bridge?.accept(frame);
+    client.on('connected', onConnected);
     client.on('authenticated', onAuthenticated);
     client.on('disconnected', onDisconnected);
     client.on('reconnecting', onReconnecting);
@@ -195,6 +329,7 @@ export class WecomRuntime {
 
     let timer;
     try {
+      trace('connecting');
       client.connect();
       await Promise.race([
         ready,
@@ -202,7 +337,8 @@ export class WecomRuntime {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         }),
         new Promise((_, reject) => {
-          timer = setTimeout(() => reject(timeoutError()), this.#connectTimeoutMs);
+          // A concrete SDK failure is more useful than a timeout during backoff.
+          timer = setTimeout(() => reject(lastFailure ?? timeoutError()), this.#connectTimeoutMs);
         }),
       ]);
       return this.status;
@@ -213,8 +349,7 @@ export class WecomRuntime {
       }
       this.#status.ready = false;
       this.#status.wecomConnectionState = 'failed';
-      this.#status.error = this.#diagnostics.report(error, { operation: 'connection.monitor', botId: this.#config?.botId, automatic: true }).publicError;
-      this.#status.lastError = this.#status.error.message;
+      recordFailure(error);
       await this.#stopActive();
       throw error;
     } finally {
@@ -286,6 +421,7 @@ export class WecomRuntime {
   }
 
   async #stopActive() {
+    clearTimeout(this.#subscriptionTimer);
     const client = this.#client;
     const bridge = this.#bridge;
     this.#client = null;

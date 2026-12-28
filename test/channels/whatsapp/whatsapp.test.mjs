@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { DisconnectReason } from '@whiskeysockets/baileys';
+import { DisconnectReason, proto } from '@whiskeysockets/baileys';
 
 import {
   OUTBOUND_ARTIFACT_TOOL,
@@ -612,6 +612,39 @@ test('WhatsApp access modes allow self-chat, selected contacts, or the existing 
   assert.equal(whatsappInboundAllowed(linkedAccountGroup, {
     accessMode: WHATSAPP_ACCESS_MODES.open,
   }), true);
+});
+
+test('WhatsApp HD dual uploads keep only the full image and its caption', () => {
+  const { SD_IMAGE_PARENT, HD_IMAGE_CHILD } = proto.ContextInfo.PairedMediaType;
+  const key = { remoteJid: ACCOUNT_JID, fromMe: true, id: 'preview' };
+  const photo = (pairedMediaType, fileLength) => ({
+    imageMessage: {
+      mimetype: 'image/jpeg', caption: '看看这张图', fileLength,
+      contextInfo: { pairedMediaType },
+    },
+  });
+  const preview = photo(SD_IMAGE_PARENT, 105382);
+  const hd = {
+    messageContextInfo: {
+      messageAssociation: {
+        associationType: proto.MessageAssociation.AssociationType.HD_IMAGE_DUAL_UPLOAD,
+        parentMessageKey: key,
+      },
+    },
+    associatedChildMessage: { message: photo(HD_IMAGE_CHILD, 991152) },
+  };
+
+  assert.equal(normalizeWhatsappMessage({ key, message: preview }, ACCOUNT_JID), null);
+  assert.equal(normalizeWhatsappMessage({
+    key, message: { ephemeralMessage: { message: preview } },
+  }, ACCOUNT_JID), null);
+  const kept = normalizeWhatsappMessage({ key: { ...key, id: 'hd' }, message: hd }, ACCOUNT_JID);
+  assert.equal(kept.providerMessageId, 'hd');
+  assert.equal(kept.content, '看看这张图');
+  assert.equal(kept.images[0].size, 991152);
+
+  const ordinary = normalizeWhatsappMessage({ key, message: photo(undefined, 105382) }, ACCOUNT_JID);
+  assert.equal(ordinary.images[0].size, 105382);
 });
 
 test('WhatsApp keeps native and document images as images and exposes ordinary documents as files', async () => {
@@ -1679,6 +1712,48 @@ test('WhatsApp sync bursts and manual reactions do not enqueue replies or proces
   assert.deepEqual(sent.filter((content) => typeof content.text === 'string').map((content) => content.text),
     ['正在处理…', 'ONLY_ONE_ANSWER']);
   assert.equal(runtime.status.messagesReceived, 1);
+});
+
+test('WhatsApp replies to its device-qualified LID alias once, even with a synchronous self echo', async (t) => {
+  let callbacks;
+  let asks = 0;
+  const sent = [];
+  const socket = {
+    user: { id: ACCOUNT_JID, lid: ACCOUNT_LID.replace('@', ':66@') },
+    sendPresenceUpdate: async () => {},
+    sendMessage: async (jid, content, options) => {
+      const key = { remoteJid: jid, id: options.messageId, fromMe: true };
+      if (content.text) {
+        sent.push({ jid, content });
+        if (sent.length === 1) {
+          await callbacks.onMessage({ key, message: { conversation: content.text } }, { socket });
+        }
+      }
+      return { key, status: 1 };
+    },
+  };
+  const runtime = new WhatsappRuntime({
+    config: linkedConfig({ accessMode: WHATSAPP_ACCESS_MODES.selfOnly }),
+    authDir: '/tmp/test-whatsapp-lid-self',
+    state: artifactState('session-lid-self'),
+    harness: {
+      ensureRunning: async () => {}, sessionExists: async () => true,
+      ask: async () => { asks += 1; return '完整答案'; },
+    },
+    createSession: async (options) => {
+      callbacks = options;
+      return { socket, ready: Promise.resolve({ accountJid: ACCOUNT_JID }), close: async () => {} };
+    },
+  });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  await callbacks.onMessage({
+    key: { remoteJid: ACCOUNT_LID, id: 'owner-lid', fromMe: true },
+    message: { conversation: 'hello from my phone' },
+  }, { socket });
+  assert.equal(asks, 1);
+  assert.equal(runtime.status.messagesReceived, 1);
+  assert.deepEqual(sent, [{ jid: ACCOUNT_LID, content: { text: '完整答案' } }]);
 });
 
 test('WhatsApp runtime answers self-chat without processing its own reply echo', async () => {

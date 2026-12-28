@@ -2,6 +2,7 @@ import { ExclusiveInboundConsumers, normalizeExternalText } from './external-con
 import { atConnectionStage, createConnectionDiagnostics } from '../shared/connection-error.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { connectionTestMessage } from '../shared/connection-test.mjs';
+import { appendFailureLog } from '../shared/failure-log-file.mjs';
 import { publicMessageFailure } from '../shared/message-failure.mjs';
 import { RegistrationManager } from './registration-manager.mjs';
 import {
@@ -41,6 +42,10 @@ const TARGETED_APP_UPDATE_OPERATIONS = new Set([
 const ALL_VISIBLE_SENDERS = '*';
 const DEFAULT_CALLBACK_PROBE_TIMEOUT_MS = 120_000;
 const MAX_CALLBACK_PROBE_TIMEOUT_MS = 600_000;
+const CONNECTION_GRACE_MS = 120_000;
+const STABLE_CONNECTION_MS = 300_000;
+const RESTART_BACKOFF_INITIAL_MS = 60_000;
+const RESTART_BACKOFF_MAX_MS = 600_000;
 
 function idleConnection() {
   return {
@@ -146,6 +151,9 @@ export class MultiBotDshFeishuController {
   #createBotId;
   #createRegistrationId;
   #runtimes = new Map();
+  #connectingSince = new WeakMap();
+  #restartBackoff = new Map();
+  #now;
   #inboundConsumers = new ExclusiveInboundConsumers();
   #botErrors = new Map();
   #registrations = new Map();
@@ -162,6 +170,7 @@ export class MultiBotDshFeishuController {
     registerApp,
     verifyApp,
     logger = console,
+    now = Date.now,
     credentials,
     configStore,
     createRuntime,
@@ -184,6 +193,7 @@ export class MultiBotDshFeishuController {
       throw new TypeError('callbackProbeTimeoutMs must be between 1 and 600000ms');
     }
     this.#diagnostics = createConnectionDiagnostics({ channel: 'feishu', logger });
+    this.#now = now;
     this.#registerApp = registerApp;
     this.#verifyApp = verifyApp;
     this.#credentials = credentials;
@@ -195,17 +205,41 @@ export class MultiBotDshFeishuController {
     this.#callbackProbeTimeoutMs = callbackProbeTimeoutMs;
   }
 
+  // Give the SDK time to recover. A silent retry loop must not keep a bot
+  // offline forever, and a replacement runtime gets its own grace period.
+  #shouldStart(botId) {
+    const runtime = this.#runtimes.get(botId);
+    const current = connectionStatus(runtime);
+    const retry = this.#restartBackoff.get(botId);
+    const now = this.#now();
+    if (isConnected(current)) {
+      this.#connectingSince.delete(runtime);
+      if (retry) {
+        retry.healthySince ??= now;
+        if (now - retry.healthySince >= STABLE_CONNECTION_MS) this.#restartBackoff.delete(botId);
+      }
+      return false;
+    }
+    if (retry) retry.healthySince = null;
+    if (current.feishuLongConnectionState === 'connecting'
+      || current.feishuLongConnectionState === 'reconnecting') {
+      const since = this.#connectingSince.get(runtime) ?? now;
+      this.#connectingSince.set(runtime, since);
+      if (now - since < CONNECTION_GRACE_MS) return false;
+    } else if (runtime) {
+      this.#connectingSince.delete(runtime);
+    }
+    return !retry || now >= retry.until;
+  }
+
   async initialize() {
     if (this.#closed) return this.status();
     const bots = this.#configStore.list();
     let attempted = false;
-    await Promise.allSettled(bots.map((config) => this.#withBotTransition(config.id, async () => {
-      const current = connectionStatus(this.#runtimes.get(config.id));
-      if (isConnected(current)
-        || current.feishuLongConnectionState === 'connecting'
-        || current.feishuLongConnectionState === 'reconnecting') {
-        return;
-      }
+    await Promise.allSettled(bots.map((bot) => this.#withBotTransition(bot.id, async () => {
+      const { id } = bot;
+      const config = this.#configStore.getBot ? this.#configStore.getBot(id) : bot;
+      if (!config || this.#closed || !this.#shouldStart(id)) return;
       attempted = true;
       if (config.deletionPending) {
         this.#botErrors.set(config.id, {
@@ -230,6 +264,27 @@ export class MultiBotDshFeishuController {
           message: '机器人凭据缺失，请删除后重新扫码接入。',
         });
         return;
+      }
+      // SDK callbacks may have restored the connection while credentials
+      // were being read. Never tear down a now healthy runtime.
+      if (this.#closed || !this.#shouldStart(id)) return;
+      const runtime = this.#runtimes.get(id);
+      const since = this.#connectingSince.get(runtime);
+      const previous = this.#restartBackoff.get(id);
+      if (since !== undefined || previous) {
+        const delay = previous
+          ? Math.min(previous.delay * 2, RESTART_BACKOFF_MAX_MS) : RESTART_BACKOFF_INITIAL_MS;
+        this.#restartBackoff.set(id, { delay, until: this.#now() + delay, healthySince: null });
+        if (since !== undefined) {
+          const { code, details } = this.#diagnostics.report(new Error('Feishu connection stalled'), {
+            operation: 'connection.monitor', code: 'feishu-connection-stalled', botId: id,
+            automatic: true, warning: true,
+          }).publicError;
+          appendFailureLog({ referenceId: details.referenceId, code, reason: 'restart' }, {
+            channel: 'feishu',
+            details: { state: runtime.status.feishuLongConnectionState, elapsedMs: this.#now() - since },
+          });
+        }
       }
       try {
         await this.#startRuntime(config, resolved.value);
@@ -521,6 +576,7 @@ export class MultiBotDshFeishuController {
     this.#assertOpen();
     return this.#withBotTransition(botId, async () => {
       const config = this.#requireBot(botId);
+      this.#restartBackoff.delete(botId);
       if (config.deletionPending) {
         this.#botErrors.set(botId, {
           code: 'deletion_pending',
@@ -579,13 +635,17 @@ export class MultiBotDshFeishuController {
     });
   }
 
-  async #deliveryAccount(config) {
+  async #deliveryAccount(config, signal) {
     let verified;
     try {
+      signal?.throwIfAborted();
       const resolved = await this.#credentials.resolve(config.secretRef);
+      signal?.throwIfAborted();
       if (!resolved?.value) throw new Error('Account credentials unavailable');
-      verified = await this.#verifyApp({ appId: config.appId, appSecret: resolved.value, domain: config.domain });
+      verified = await this.#verifyApp({ appId: config.appId, appSecret: resolved.value, domain: config.domain,
+        ...(signal ? { signal } : {}) });
     } catch (cause) {
+      signal?.throwIfAborted();
       const error = new Error('Account credentials could not be verified', { cause });
       error.code = 'account-unverified';
       throw error;
@@ -601,16 +661,16 @@ export class MultiBotDshFeishuController {
     return { fingerprint, ...(verified.name ? { name: verified.name } : {}) };
   }
 
-  async describeDeliveryAccount(botId) {
+  async describeDeliveryAccount(botId, { signal } = {}) {
     this.#assertOpen('capability-unavailable');
     return this.#withBotTransition(botId, async () => {
       this.#assertOpen('capability-unavailable');
       const config = this.#requireBot(botId);
-      const account = await this.#deliveryAccount(config);
+      const account = await this.#deliveryAccount(config, signal);
       this.#assertOpen('capability-unavailable');
       return { version: 1, botId, channel: 'feishu', account,
         connected: isConnected(connectionStatus(this.#runtimes.get(botId))),
-        capabilities: ['proactive-text-checked', 'proactive-receipt-checked', 'exclusive-text-consumer', 'reply-text-checked', 'history-text-checked', 'thread-history-text-checked'] };
+        capabilities: ['proactive-text-checked', 'proactive-receipt-checked', 'proactive-card-checked', 'exclusive-text-consumer', 'reply-text-checked', 'history-text-checked', 'thread-history-text-checked'] };
     });
   }
 
@@ -686,6 +746,32 @@ export class MultiBotDshFeishuController {
         || typeof runtime.replyChecked !== 'function')
         throw Object.assign(new Error('capability-unavailable'), { code: 'capability-unavailable' });
       return runtime.replyChecked(route, text, { signal });
+    });
+  }
+
+  async deliverProactiveCard(botId, text, { signal, resolveTarget, messageId, onDispatch, secret }) {
+    return this.#withBotTransition(botId, async () => {
+      this.#assertOpen('capability-unavailable');
+      signal.throwIfAborted();
+      const config = this.#requireBot(botId);
+      const account = await this.#deliveryAccount(config, signal);
+      this.#assertOpen('capability-unavailable');
+      signal.throwIfAborted();
+      const runtime = this.#runtimes.get(botId);
+      if (!isConnected(connectionStatus(runtime)) || typeof runtime.deliverProactiveCard !== 'function') {
+        throw Object.assign(new Error('bot-not-connected'), { code: 'bot-not-connected' });
+      }
+      return runtime.deliverProactiveCard(text, {
+        secret, signal, messageId, onDispatch,
+        account: { appId: config.appId, domain: config.domain, botOpenId: config.botOpenId },
+        resolveTarget: () => {
+          this.#assertOpen('capability-unavailable');
+          if (externalAccountOwnership(this.#requireBot(botId)) !== externalAccountOwnership(config)) {
+            throw Object.assign(new Error('account-changed'), { code: 'account-changed' });
+          }
+          return resolveTarget(account.fingerprint);
+        },
+      });
     });
   }
 
@@ -921,6 +1007,7 @@ export class MultiBotDshFeishuController {
     await this.#configTransition;
     await Promise.allSettled([...this.#botTransitions.values()]);
     await Promise.allSettled([...this.#runtimes.keys()].map((id) => this.#stopRuntime(id)));
+    this.#restartBackoff.clear();
     await Promise.allSettled(appUpdateProcessing);
     // A committed repair can be between SDK completion and its serialized
     // credential/runtime transition when close begins. Waiting for the repair
@@ -1584,6 +1671,7 @@ export class MultiBotDshFeishuController {
   async #deleteBot(botId) {
     let config = this.#configStore.getBot(botId);
     if (!config) return;
+    this.#restartBackoff.delete(botId);
     this.#inboundConsumers.remove(botId);
     if (!config.deletionPending) {
       config = await this.#configStore.saveBot({ ...config, deletionPending: true });

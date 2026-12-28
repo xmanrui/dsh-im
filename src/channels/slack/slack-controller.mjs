@@ -3,6 +3,10 @@ import { connectionTestMessage } from '../shared/connection-test.mjs';
 import { publicMessageFailure } from '../shared/message-failure.mjs';
 import { t } from '../shared/i18n.mjs';
 import { deriveSlackBotIdentity, maskSlackBotId } from './config-store.mjs';
+import {
+  EMPTY_SLACK_BOT_MESSAGE_ACCESS,
+  normalizeSlackBotMessageAccess,
+} from './bot-message-access.mjs';
 import { inspectSlackCredentials } from './slack-api.mjs';
 import { SLACK_DESCRIPTOR } from './slack-bridge.mjs';
 
@@ -123,6 +127,7 @@ export class SlackController {
         teamName: cleanString(inspected.teamName),
         createdAt: previousConfig?.createdAt ?? new Date().toISOString(),
         connectedAt: new Date().toISOString(),
+        botMessageAccess: previousConfig?.botMessageAccess ?? EMPTY_SLACK_BOT_MESSAGE_ACCESS,
       };
       try {
         await atConnectionStage('credential.save', () => this.#credentials.set(identity.botTokenRef, normalizedBotToken), 'credential-store');
@@ -221,6 +226,21 @@ export class SlackController {
     });
   }
 
+  async updateBotMessageAccess(botId, value) {
+    const access = normalizeSlackBotMessageAccess(value);
+    await this.#withBotTransition(botId, async () => {
+      if (this.#closed) throw new Error('Slack controller is closed');
+      const config = this.#configStore.get(botId);
+      if (!config) throw new Error('Unknown Slack bot');
+      await atConnectionStage('account.save', () => this.#configStore.save({
+        ...config,
+        botMessageAccess: access,
+      }), 'account-config');
+      this.#touch();
+    });
+    return this.status();
+  }
+
   async deleteBot(botId) {
     const warnings = [];
     const config = this.#configStore.get(botId);
@@ -291,6 +311,7 @@ export class SlackController {
           messagesReceived: runtimeStatus?.messagesReceived ?? 0,
           messagesReplied: runtimeStatus?.messagesReplied ?? 0,
         },
+        botMessageAccess: config.botMessageAccess ?? EMPTY_SLACK_BOT_MESSAGE_ACCESS,
         lastMessageError: publicMessageFailure(runtimeStatus?.lastMessageError),
         error: structuredClone(runtimeStatus?.error ?? this.#errors.get(config.botId) ?? null),
       };

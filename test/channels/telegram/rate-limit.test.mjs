@@ -144,6 +144,29 @@ test('a rate-limited message send is retried after retry_after and then succeeds
   assert.match(logger.entries[0], /2000 ms/);
 });
 
+test('a synced question retired during a 429 wait is never posted again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let attempts = 0;
+  let retired = false;
+  const api = new TelegramApi({
+    token: TOKEN,
+    fetchImpl: async () => { attempts += 1; return rateLimited(2); },
+  });
+  const sending = api.sendMessage({
+    chatId: 88, text: 'choice',
+    beforeDispatch() {
+      if (retired) throw new Error('question retired');
+    },
+  });
+  const rejected = assert.rejects(sending, /question retired/);
+  await flush();
+  assert.equal(attempts, 1);
+  retired = true;
+  await advance(t, 2_000);
+  await rejected;
+  assert.equal(attempts, 1);
+});
+
 test('a send that keeps getting 429 gives up after four attempts with channel-rate-limit', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   let attempts = 0;

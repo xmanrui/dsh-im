@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { HarnessClient, HarnessHealthError } from '../../../src/channels/shared/harness-client.mjs';
+import { HarnessClient, HarnessHealthError, HarnessRpcError } from '../../../src/channels/shared/harness-client.mjs';
 import { extractConnectionEvidence } from '../../../src/channels/shared/connection-error.mjs';
 import { normalizeDiagnosticDetails } from '../../../src/channels/shared/diagnostic-details.mjs';
 import { classifyMessageFailure, messageFailureDiagnostic, publicMessageFailure } from '../../../src/channels/shared/message-failure.mjs';
@@ -82,4 +82,23 @@ test('RPC method and transport diagnostics admit only owned values, including se
   assert.deepEqual(extractConnectionEvidence(error).details, { reason: 'unknown', ...details });
   assert.equal(classifyMessageFailure(error).code, 'HARNESS_TIMEOUT');
   assert.equal(publicMessageFailure(classifyMessageFailure(error)).details.method, 'workspace.list');
+});
+
+test('prompt diagnostics show only recognized inner causes in the card and copied details', () => {
+  const failure = (message, cause) => normalizeLastMessageError(publicMessageFailure(classifyMessageFailure(
+    new HarnessRpcError('session.prompt', { code: 'gateway/internal', message, details: { cause } }),
+  )));
+  const resume = failure('resume failed for session "private-id": RemoteError: tool-subagent: toolFilter is no longer supported; private-config');
+  const copied = formatConnectionDiagnostic(resume);
+  const markup = renderToStaticMarkup(React.createElement(LastMessageErrorSummary, { error: resume }));
+  for (const text of [copied, markup]) {
+    assert.match(text, /session-resume-failed/u);
+    assert.match(text, /tool-subagent: toolFilter is no longer supported/u);
+    assert.doesNotMatch(text, /private|RemoteError/u);
+  }
+  const network = failure('private message', { code: 'ECONNRESET', message: 'private cause' });
+  assert.equal(network.details.reason, 'ECONNRESET');
+  const unknown = failure('private message', { code: 'private-code', message: 'private cause' });
+  assert.equal(unknown.details.reason, 'unknown');
+  assert.doesNotMatch(JSON.stringify([network, unknown]), /private/u);
 });

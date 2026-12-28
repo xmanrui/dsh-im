@@ -9,7 +9,10 @@ import {
   OutboundArtifactRegistry,
   createOutboundArtifactTool,
 } from '../../../src/channels/shared/semantic/artifact.mjs';
+import { sendMaterializedArtifact } from '../../../src/channels/shared/semantic/artifact-delivery.mjs';
 import { setImHostLanguage } from '../../../src/channels/shared/i18n.mjs';
+import { connectionTestTarget } from '../../../src/channels/shared/connection-test.mjs';
+import { newBotAccessPolicyFor } from '../../../plugin-src/host/channels/shared/access-policy-production.mjs';
 import {
   TELEGRAM_ACCESS_MODES,
   TelegramConfigStore,
@@ -36,6 +39,7 @@ import {
   telegramCommandMenuScopes,
   telegramInboundAllowed,
 } from '../../../src/channels/telegram/telegram-runtime.mjs';
+import { normalizeGroupTriggers } from '../../../src/channels/telegram/group-triggers.mjs';
 import { TelegramStateStore } from '../../../src/channels/telegram/state-store.mjs';
 import {
   TELEGRAM_ENDPOINTS,
@@ -486,6 +490,36 @@ test('Telegram API uploads a result image as a native photo in the same topic an
   assert.equal(photo.name, 'result.png');
   assert.equal(photo.type, 'image/png');
   assert.equal(Buffer.from(await photo.arrayBuffer()).toString(), 'telegram-image');
+});
+
+test('Telegram voice notes retain the topic and reply chain and MP3 stays a document', async () => {
+  const calls = [];
+  const api = new TelegramApi({
+    token: TOKEN,
+    fetchImpl: async (url, { body }) => {
+      calls.push({ method: url.pathname.split('/').at(-1), body });
+      return jsonResponse({ ok: true, result: { message_id: 904 } });
+    },
+  });
+  const client = new TelegramBotClient({ api, signal: new AbortController().signal });
+  const target = { chatId: -100123, replyToMessageId: 44, messageThreadId: 55 };
+  const send = (file) => sendMaterializedArtifact(file, {
+    sendVoice: (value) => client.sendVoice(target, value),
+    sendFile: (value) => client.sendFile(target, value),
+  });
+  const bytes = Buffer.from('telegram-audio');
+  const note = await send({ fileName: 'note.oga', mediaType: 'audio/ogg', bytes });
+  assert.equal(note.presentation, 'voice');
+  assert.equal(calls[0].method, 'sendVoice');
+  const { body } = calls[0];
+  assert.equal(body.get('chat_id'), '-100123');
+  assert.equal(body.get('message_thread_id'), '55');
+  assert.equal(JSON.parse(body.get('reply_parameters')).message_id, 44);
+  assert.equal(body.get('voice').type, 'audio/ogg');
+  assert.deepEqual(Buffer.from(await body.get('voice').arrayBuffer()), bytes);
+  const audio = await send({ fileName: 'audio.mp3', mediaType: 'audio/mpeg', bytes });
+  assert.equal(audio.presentation, 'file');
+  assert.deepEqual(calls.map((call) => call.method), ['sendVoice', 'sendDocument']);
 });
 
 test('Telegram bot client routes images through sendPhoto with the existing reply context', async () => {
@@ -1162,6 +1196,165 @@ for (const field of ['text', 'caption']) {
   });
 }
 
+test('Telegram reports service messages as text instead of an empty turn', () => {
+  const pinned = normalizeTelegramUpdate({
+    update_id: 20,
+    message: {
+      message_id: 500,
+      message_thread_id: 200,
+      chat: { id: -1001, type: 'supergroup' },
+      from: { id: 43, is_bot: false, username: 'unera' },
+      pinned_message: {
+        message_id: 480,
+        message_thread_id: 200,
+        from: { id: 99, is_bot: true, first_name: 'Kesha' },
+        rich_message: { blocks: [{ type: 'paragraph', text: 'archived answer' }] },
+      },
+    },
+  }, { botId: '123456789', username: 'HarnessBot' });
+  // Without an explicit opt-in the event cannot start a turn.
+  assert.equal(pinned.addressed, false);
+  assert.equal(pinned.plainText, true);
+  assert.match(pinned.content, /message_pinned/u);
+  assert.match(pinned.content, /archived answer/u);
+  assert.match(pinned.content, /480/u);
+  assert.doesNotMatch(pinned.content, /"chat"/u);
+
+  const topic = normalizeTelegramUpdate({
+    update_id: 21,
+    message: {
+      message_id: 501,
+      message_thread_id: 501,
+      chat: { id: -1001, type: 'supergroup' },
+      from: { id: 43, is_bot: false, username: 'unera' },
+      forum_topic_created: { name: 'release notes', icon_color: 1 },
+    },
+  }, {
+    botId: '123456789',
+    username: 'HarnessBot',
+    groupTriggers: normalizeGroupTriggers({ defaults: { serviceMessages: true } }),
+  });
+  assert.equal(topic.addressed, true);
+  assert.match(topic.content, /forum_topic_created/u);
+  assert.match(topic.content, /release notes/u);
+  assert.equal(topic.replyTarget.messageThreadId, 501);
+
+  // A service event still obeys the group trigger rules: "off" means silence,
+  // and the sender lists keep deciding who may wake the bot.
+  const offGroups = normalizeGroupTriggers({ groups: { '-1001': { mode: 'off', serviceMessages: true } } });
+  const offPin = normalizeTelegramUpdate({
+    update_id: 23,
+    message: {
+      message_id: 503,
+      chat: { id: -1001, type: 'supergroup' },
+      from: { id: 43, is_bot: false },
+      pinned_message: { message_id: 480 },
+    },
+  }, { botId: '123456789', username: 'HarnessBot', groupTriggers: offGroups });
+  assert.equal(offPin.addressed, false);
+
+  const listedGroups = normalizeGroupTriggers({
+    groups: { '-1001': { mode: 'mention-list', senders: ['43'], serviceMessages: true } },
+  });
+  const unlistedPin = normalizeTelegramUpdate({
+    update_id: 24,
+    message: {
+      message_id: 504,
+      chat: { id: -1001, type: 'supergroup' },
+      from: { id: 44, is_bot: false },
+      pinned_message: { message_id: 480 },
+    },
+  }, { botId: '123456789', username: 'HarnessBot', groupTriggers: listedGroups });
+  assert.equal(unlistedPin.addressed, false);
+  const listedPin = normalizeTelegramUpdate({
+    update_id: 25,
+    message: {
+      message_id: 505,
+      chat: { id: -1001, type: 'supergroup' },
+      from: { id: 43, is_bot: false },
+      pinned_message: { message_id: 480 },
+    },
+  }, { botId: '123456789', username: 'HarnessBot', groupTriggers: listedGroups });
+  assert.equal(listedPin.addressed, true);
+
+  // Content kinds Telegram already handled keep going down the ordinary path.
+  for (const content of [
+    { sticker: { file_id: 'sticker-1' } },
+    { location: { latitude: 1, longitude: 2 } },
+    { poll: { id: 'poll-1', question: 'q' } },
+    { video_note: { file_id: 'note-1' } },
+  ]) {
+    const ordinary = normalizeTelegramUpdate({
+      update_id: 26,
+      message: {
+        message_id: 506,
+        chat: { id: -1001, type: 'supergroup' },
+        from: { id: 43, is_bot: false },
+        ...content,
+      },
+    }, { botId: '123456789', username: 'HarnessBot' });
+    assert.equal(ordinary.content, '', `${Object.keys(content)[0]} stays ordinary`);
+  }
+
+  // An unknown service field is still reported, with its values, not just names.
+  const joined = normalizeTelegramUpdate({
+    update_id: 27,
+    message: {
+      message_id: 507,
+      chat: { id: -1001, type: 'supergroup' },
+      from: { id: 43, is_bot: false },
+      new_chat_members: [{ id: 77, is_bot: false, first_name: 'Newbie', username: 'newbie' }],
+    },
+  }, { botId: '123456789', username: 'HarnessBot' });
+  assert.match(joined.content, /members_joined/u);
+  assert.match(joined.content, /Newbie/u);
+
+  const unknown = normalizeTelegramUpdate({
+    update_id: 28,
+    message: {
+      message_id: 508,
+      chat: { id: -1001, type: 'supergroup' },
+      from: { id: 43, is_bot: false },
+      some_new_service_field: { value: 1 },
+    },
+  }, { botId: '123456789', username: 'HarnessBot' });
+  assert.equal(unknown.addressed, false);
+  assert.match(unknown.content, /unknown_service_message/u);
+  assert.match(unknown.content, /some_new_service_field/u);
+
+  // Block-based text is a person's message, not a service event: dropping it would mean the
+  // words never arrive at all.
+  const blocks = normalizeTelegramUpdate({
+    update_id: 29,
+    message: {
+      message_id: 509,
+      chat: { id: -1001, type: 'supergroup' },
+      from: { id: 43, is_bot: false },
+      rich_message: { blocks: [
+        { type: 'paragraph', text: 'первый блок' },
+        { type: 'paragraph', text: 'второй блок' },
+      ] },
+    },
+  }, { botId: '123456789', username: 'HarnessBot' });
+  assert.match(blocks.content, /первый блок/u);
+  assert.match(blocks.content, /второй блок/u);
+  assert.doesNotMatch(blocks.content, /unknown_service_message/u);
+  assert.equal(blocks.plainText, true);
+
+  // Ordinary text keeps its shape: the service path must not leak into it.
+  const text = normalizeTelegramUpdate({
+    update_id: 22,
+    message: {
+      message_id: 502,
+      chat: { id: -1001, type: 'supergroup' },
+      from: { id: 43, is_bot: false },
+      text: 'plain words',
+    },
+  }, { botId: '123456789', username: 'HarnessBot' });
+  assert.equal(text.content, 'plain words');
+  assert.equal(text.addressed, false);
+});
+
 test('Telegram maps one reply_to_message snapshot without expanding nested replies', () => {
   const replied = normalizeTelegramUpdate({
     update_id: 14,
@@ -1743,6 +1936,102 @@ test('Telegram runtime still starts when the command menu setup fails', async ()
     await runtime.stop();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('empty Telegram DM allowlist gives setup instructions before any command, download or session', async () => {
+  const state = memoryState();
+  const sent = [];
+  const calls = [];
+  let policy = newBotAccessPolicyFor('telegram');
+  let reads = 0;
+  const bridge = new TelegramHarnessBridge({
+    state,
+    accessPolicy: { getSettings() { reads += 1; return policy; } },
+    bot: new TelegramBotClient({ api: {
+      async sendMessage(request) { sent.push(request); return { message_id: 900 }; },
+      async setMessageReaction() { calls.push('reaction'); },
+    } }),
+    harness: {
+      async ensureRunning() { calls.push('health'); },
+      async createSession() { calls.push('create'); return 'unexpected'; },
+      async ask() { calls.push('ask'); },
+    },
+  });
+  const dm = (id, fields) => normalizeTelegramUpdate({
+    update_id: id,
+    message: {
+      message_id: id + 100, message_thread_id: 8,
+      chat: { id: 42, type: 'private' },
+      from: { id: 6087707998, is_bot: false },
+      ...fields,
+    },
+  }, { loadFile: async () => { calls.push('download'); } });
+
+  const first = dm(1, { text: 'hello from a new user' });
+  await Promise.all([bridge.accept(first), bridge.accept(first)]);
+  await bridge.accept(dm(2, { text: '/status' }));
+  await bridge.accept(dm(3, { photo: [{ file_id: 'not-downloaded' }] }));
+  assert.equal(sent.length, 3);
+  assert.equal(reads, 3, 'use the policy that denied each update, without a second read');
+  assert.deepEqual(sent.map((item) => item.replyToMessageId), [101, 102, 103]);
+  for (const { chatId, messageThreadId, text } of sent) {
+    assert.equal(chatId, 42);
+    assert.equal(messageThreadId, 8);
+    assert.match(text, /Telegram User ID\n6087707998\n/);
+    assert.match(text, /IM机器人 → Telegram → 更多设置 → 访问设置 → 私聊/);
+    assert.match(text, /白名单/);
+    assert.doesNotMatch(text, /hello from|not-downloaded/);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal(bridge.status.messagesRejected, 3);
+  assert.equal(bridge.status.messagesReceived, 0);
+  assert.equal(connectionTestTarget(state), null);
+  assert.equal(state.sessionFor('direct:42:8'), null);
+
+  // A saved policy takes effect on the next update, with no runtime restart.
+  policy = newBotAccessPolicyFor('telegram', { allowedUsers: ['6087707998'] });
+  await bridge.accept(first);
+  await bridge.accept(dm(4, { from: { id: 55 }, text: 'unknown sender' }));
+  assert.equal(sent.length, 3);
+  await bridge.accept(dm(5, { text: '/help' }));
+  assert.equal(sent.length, 4);
+  assert.match(sent.at(-1).text, /\/help/);
+  assert.doesNotMatch(sent.at(-1).text, /6087707998/);
+});
+
+test('Telegram setup replies stay private and require a valid empty DM allowlist', async (t) => {
+  const sent = [];
+  let policy = newBotAccessPolicyFor('telegram');
+  const bridge = new TelegramHarnessBridge({
+    state: memoryState(), harness: {},
+    bot: { sendText: async (_target, text) => sent.push(text) },
+    accessPolicy: { getSettings: () => policy },
+  });
+  let id = 0;
+  const receive = (overrides = {}) => bridge.accept({
+    messageId: String(++id), senderId: '12345', kind: 'direct',
+    conversationId: '12345', replyTarget: { chatId: 12345 }, content: 'hi',
+    ...overrides,
+  });
+  await receive({ kind: 'group', addressed: true });
+  await receive({ kind: 'group', addressed: false });
+  await receive({ senderIsBot: true });
+  await receive({ senderId: '@not-a-user-id' });
+  policy = null;
+  await receive();
+  policy = { direct: { mode: 'allowlist', allowlist: { users: [] } } };
+  await receive();
+  assert.deepEqual(sent, []);
+
+  policy = newBotAccessPolicyFor('telegram');
+  t.after(() => setImHostLanguage('zh'));
+  setImHostLanguage('en');
+  await receive({ content: '/start' });
+  assert.match(sent[0], /12345[\s\S]*More settings → Access settings → Direct message/);
+  setImHostLanguage('ru');
+  await receive({ senderId: '67890', content: '/help' });
+  assert.match(sent[1], /67890[\s\S]*Другие настройки → Доступ → Личное сообщение/);
+  assert.doesNotMatch(sent[1], /12345/);
 });
 
 test('Telegram runtime enforces the unified direct and group access policy', async () => {

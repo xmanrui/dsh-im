@@ -88,6 +88,11 @@ export class BusyMessageDispatcher {
     return task;
   }
 
+  // A steer attempt may still fall back to enqueueing the original input.
+  isRouting(key) {
+    return this.#tails.has(key);
+  }
+
   async whenIdle() {
     await Promise.allSettled([...this.#tasks]);
   }

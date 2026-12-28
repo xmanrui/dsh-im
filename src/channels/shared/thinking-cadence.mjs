@@ -34,3 +34,8 @@ export function normalizeThinkingIntervalSeconds(value) {
 export function normalizeThinkingNumbering(value) {
   return value === true;
 }
+
+/** The "Check" button on trace frames is off unless the config says otherwise. */
+export function normalizeThinkingCheckButton(value) {
+  return value === true;
+}

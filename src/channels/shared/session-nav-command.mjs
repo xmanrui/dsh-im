@@ -1,4 +1,5 @@
 import { t } from './i18n.mjs';
+import { guardAssistantText } from './assistant-text-guard.mjs';
 import { conversationSessionWorkspace, splitWorkspaceCommandMessage } from './workspace-command.mjs';
 import { isSessionNotFound } from './session-error.mjs';
 import { WORKSPACE_SESSION_STALE } from './workspace-session.mjs';
@@ -140,7 +141,7 @@ export function tailMessages(events) {
       assistants.delete(data?.turn);
       if ((data?.reason?.kind ?? data?.reason) !== 'completed'
         || !assistant || assistant.data.interrupted === true) continue;
-      ordered.push({ role: 'assistant', text: messageText(assistant.data.message?.content) });
+      ordered.push({ role: 'assistant', text: guardAssistantText(messageText(assistant.data.message?.content)) });
     }
   }
   const merged = [];

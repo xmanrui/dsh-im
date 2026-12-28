@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PluginConfigStore } from '../../../src/channels/feishu/plugin-config-store.mjs';
 import { MultiBotDshFeishuController } from '../../../src/channels/feishu/multi-bot-controller.mjs';
 import { normalizeFeishuVoiceConfig } from '../../../src/channels/feishu/voice-config.mjs';
+import { failureLogPath } from '../../../src/channels/shared/failure-log-file.mjs';
 import { createFeishuRpcHandler, FEISHU_ENDPOINTS } from '../../../plugin-src/host/channels/feishu/rpc.mjs';
 import { normalizeBotsSnapshot } from '../../../plugin-src/client/channels/feishu/api.js';
 
@@ -90,10 +91,12 @@ function bot(id, suffix = id) {
 
 function fixture({
   bots = [],
+  now,
   configStore: suppliedStore,
   secrets = {},
   createBotIds = [],
   failResolveRefs = new Set(),
+  beforeResolve,
   failUnsetRefs = new Set(),
   runtimeStart,
   callbackProbe,
@@ -109,6 +112,7 @@ function fixture({
   let registrationSequence = 0;
   let botSequence = 0;
   const controller = new MultiBotDshFeishuController({
+    now,
     registerApp(options) {
       let resolve;
       let reject;
@@ -123,6 +127,7 @@ function fixture({
     })),
     credentials: {
       async resolve(ref) {
+        if (beforeResolve) await beforeResolve(ref);
         if (failResolveRefs.has(ref)) throw new Error('credential provider unavailable');
         return values.has(ref) ? { value: values.get(ref), source: 'file' } : undefined;
       },
@@ -158,6 +163,10 @@ function fixture({
         repair,
         acceptExternal: (event, { signal } = {}) => acceptExternal(event, { signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal }),
         get status() { return structuredClone(status); },
+        setConnection(state) {
+          status.feishuLongConnectionState = state;
+          status.ready = state === 'connected';
+        },
         async start() {
           runtime.starts += 1;
           if (runtimeStart) await runtimeStart({ botId, runtime });
@@ -1149,6 +1158,99 @@ test('repeated initialization never restarts an already healthy bot', async () =
   assert.equal(fx.runtimes.get(healthy.id).length, 1);
   assert.equal(fx.runtimes.get(healthy.id)[0].starts, 1);
   assert.equal(fx.runtimes.get(healthy.id)[0].stops, 0);
+});
+
+async function isolateFailureLog(t) {
+  const previousHome = process.env.DSH_HOME;
+  const home = await mkdtemp(join(tmpdir(), 'dsh-feishu-reconnect-'));
+  process.env.DSH_HOME = home;
+  t.after(async () => {
+    if (previousHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousHome;
+    await rm(home, { recursive: true, force: true });
+  });
+}
+
+for (const phase of ['connecting', 'reconnecting']) {
+  test(`Feishu restarts only the bot stuck in ${phase}, once per transition`, async (t) => {
+    await isolateFailureLog(t);
+    let now = 0;
+    const a = bot('bot_a'), b = bot('bot_b');
+    const fx = fixture({ bots: [a, b], now: () => now,
+      secrets: { [a.secretRef]: 'one', [b.secretRef]: 'two' } });
+    t.after(() => fx.controller.close());
+    await fx.controller.initialize();
+    const history = fx.runtimes.get(a.id);
+    const first = history[0];
+    first.setConnection(phase);
+    await fx.controller.initialize();
+    now += 119_999;
+    await fx.controller.initialize();
+    assert.equal(first.stops, 0);
+    first.setConnection('connected');
+    await fx.controller.initialize();
+    now += 10_000;
+    first.setConnection(phase);
+    await fx.controller.initialize();
+    assert.equal(first.stops, 0, 'a brief disconnect must not consume the next grace period');
+    now += 120_000;
+    await Promise.all([fx.controller.initialize(), fx.controller.initialize()]);
+    assert.equal(first.stops, 1);
+    assert.equal(history.length, 2);
+    assert.equal(fx.runtimes.get(b.id).length, 1);
+    assert.equal(fx.controller.status().totals.connected, 2);
+    const record = JSON.parse(await readFile(failureLogPath(), 'utf8'));
+    assert.equal(record.code, 'feishu-connection-stalled');
+    assert.deepEqual(record.details, { state: phase, elapsedMs: 120_000 });
+  });
+}
+
+test('Feishu leaves a connection that recovered during credential lookup alone', async (t) => {
+  await isolateFailureLog(t);
+  let now = 0;
+  let first;
+  const a = bot('bot_a');
+  const fx = fixture({ bots: [a], now: () => now, secrets: { [a.secretRef]: 'one' },
+    beforeResolve: () => first?.setConnection('connected') });
+  t.after(() => fx.controller.close());
+  await fx.controller.initialize();
+  first = fx.runtimes.get(a.id)[0];
+  first.setConnection('reconnecting');
+  await fx.controller.initialize();
+  now += 120_000;
+  await fx.controller.initialize();
+  assert.equal(first.stops, 0);
+  assert.equal(fx.controller.status().totals.connected, 1);
+});
+
+test('Feishu paces failed stalled recoveries and manual reconnect bypasses the delay', async (t) => {
+  await isolateFailureLog(t);
+  let now = 0, fail = false;
+  const a = bot('bot_a');
+  const fx = fixture({ bots: [a], now: () => now, secrets: { [a.secretRef]: 'one' },
+    runtimeStart: async () => { if (fail) throw new Error('offline'); } });
+  t.after(() => fx.controller.close());
+  await fx.controller.initialize();
+  const history = fx.runtimes.get(a.id);
+  history[0].setConnection('reconnecting');
+  await fx.controller.initialize();
+  fail = true;
+  now += 120_000;
+  await fx.controller.initialize();
+  assert.equal(history.length, 2);
+  now += 59_999;
+  await fx.controller.initialize();
+  assert.equal(history.length, 2);
+  now += 1;
+  await fx.controller.initialize();
+  assert.equal(history.length, 3);
+  now += 60_000;
+  await fx.controller.initialize();
+  assert.equal(history.length, 3);
+  fail = false;
+  await fx.controller.reconnectBot(a.id);
+  assert.equal(history.length, 4);
+  assert.equal(fx.controller.status().totals.connected, 1);
 });
 
 test('connection test uses the selected bot runtime and shared message copy', async () => {

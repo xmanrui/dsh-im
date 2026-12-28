@@ -161,3 +161,20 @@ test('a numeric reference resolves without any transport', async (t) => {
   assert.equal(resolved.chatId, '-1001234567890');
   assert.equal(created, 0);
 });
+
+test('the service message opt-in persists separately for defaults and individual groups', async (t) => {
+  const { controller, configStore, botId } = await controllerWithBot(t);
+  await controller.updateGroupTriggers(botId, {
+    config: {
+      defaults: { mode: 'mention', serviceMessages: true },
+      groups: { '-1001': { mode: 'all' }, '-1002': { mode: 'mention', serviceMessages: true } },
+    },
+  });
+  const stored = configStore.get(botId).groupTriggers;
+  assert.equal(stored.defaults.serviceMessages, true);
+  assert.equal(stored.groups['-1001'].serviceMessages, undefined);
+  assert.equal(stored.groups['-1002'].serviceMessages, true);
+  const panel = await controller.groupTriggersPanel(botId);
+  assert.deepEqual(panel.defaults, stored.defaults);
+  assert.deepEqual(panel.groups, stored.groups);
+});

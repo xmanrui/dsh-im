@@ -11,6 +11,10 @@ import { createQqBridgeStatus, QqHarnessBridge } from './qq-bridge.mjs';
 import { isQqMessageAddressed, normalizeQqMentions } from './qq-mention.mjs';
 import { sendMarkdownReply } from './markdown-reply.mjs';
 
+// The fifth refused IDENTIFY requires an explicit reconnect. A socket opening
+// is not a success. Only READY / RESUMED restores this bot's retry budget.
+const SESSION_RETRY_MS = [60_000, 120_000, 300_000, 300_000];
+
 function timeoutError() {
   const error = new Error('QQ WebSocket did not become ready in time');
   error.code = 'connect-timeout';
@@ -38,6 +42,7 @@ export class QqRuntime {
   #contextEnhancement;
   #groupHistory;
   #accessPolicy;
+  #voice;
   #logger;
   #diagnostics;
   #replyTimeoutMs;
@@ -47,9 +52,14 @@ export class QqRuntime {
   #status = createQqRuntimeStatus();
   #bot = null;
   #bridge = null;
+  #consumerMode;
+  #acceptExternal;
   #abortController = null;
   #runTask = null;
   #starting = null;
+  #handshake = null;
+  #sessionFailures = 0;
+  #sessionBlock = null;
 
   constructor({
     config,
@@ -59,6 +69,9 @@ export class QqRuntime {
     contextEnhancement,
     groupHistory,
     accessPolicy,
+    consumerMode,
+    acceptExternal,
+    voice = config?.voice,
     logger = console,
     replyTimeoutMs = 600_000,
     connectTimeoutMs = 20_000,
@@ -69,12 +82,16 @@ export class QqRuntime {
       throw new TypeError('QqRuntime requires config, app secret, Harness, and state');
     }
     this.#config = config;
+    this.#consumerMode = (consumerMode ?? config.consumerMode) === 'external-consumer'
+      ? 'external-consumer' : 'standalone';
+    this.#acceptExternal = acceptExternal;
     this.#appSecret = appSecret;
     this.#harness = harness;
     this.#state = state;
     this.#contextEnhancement = contextEnhancement;
     this.#groupHistory = groupHistory;
     this.#accessPolicy = accessPolicy;
+    this.#voice = voice;
     this.#logger = logger; this.#diagnostics = createConnectionDiagnostics({ channel: 'qq', logger });
     this.#replyTimeoutMs = replyTimeoutMs;
     this.#connectTimeoutMs = connectTimeoutMs;
@@ -106,6 +123,16 @@ export class QqRuntime {
     if (!target) throw connectionTestTargetUnavailable(t('QQ机器人'));
     await this.#bot.sendText(target, text);
     return { sent: true };
+  }
+
+  async presentSessionSyncQuestion(target, interaction, options = {}) {
+    if (!this.#status.ready || !this.#bridge || options.signal?.aborted) return false;
+    const actor = target?.route?.userOpenId;
+    if (target?.kind !== 'user' || typeof actor !== 'string' || !actor.trim()
+      || actor !== actor.trim() || options.key !== `c2c:${actor}`) return false;
+    return this.#bridge.presentSessionSyncQuestion(interaction, {
+      key: options.key, actor, target: { scope: 'c2c', targetId: actor },
+    }, options);
   }
 
   async presentSessionSyncApproval(target, interaction, options = {}) {
@@ -148,13 +175,74 @@ export class QqRuntime {
     return this.#bot.sendText(replyTarget, text);
   }
 
-  async start() {
+  async replyChecked(route, text, { signal } = {}) {
+    if (!route || typeof route !== 'object'
+      || typeof route.messageId !== 'string' || !route.messageId || route.messageId.length > 512
+      || typeof route.conversationId !== 'string' || !route.conversationId || route.conversationId.length > 512
+      || typeof route.actorId !== 'string' || !route.actorId || route.actorId.length > 512
+      || (route.scope !== 'group' && route.scope !== 'c2c')
+      || (route.scope === 'c2c' && route.actorId !== route.conversationId)
+      || typeof text !== 'string' || !text.trim() || text.length > 4000) {
+      throw Object.assign(new Error('bad-request'), { code: 'bad-request' });
+    }
+    const bot = this.#bot;
+    if (!bot || !this.#status.ready || this.#status.qqConnectionState !== 'connected'
+      || this.#consumerMode !== 'external-consumer') {
+      throw Object.assign(new Error('bot-not-connected'), { code: 'bot-not-connected' });
+    }
+    signal?.throwIfAborted();
+    const replyTarget = { scope: route.scope, targetId: route.conversationId, msgId: route.messageId };
+    let response;
+    try {
+      response = await bot.sendText(replyTarget, text);
+    } catch (cause) {
+      throw Object.assign(new Error('reply-result-unknown', { cause }), { code: 'reply-result-unknown' });
+    }
+    const messageId = response?.id;
+    if (typeof messageId !== 'string' || !messageId || messageId.length > 512) {
+      throw Object.assign(new Error('reply-result-unknown'), { code: 'reply-result-unknown' });
+    }
+    return { sent: true, messageId };
+  }
+
+  get sessionRetryAt() {
+    return this.#sessionBlock?.until ?? null;
+  }
+
+  async start({ manual = false } = {}) {
     if (this.#status.ready && this.#bot) return this.status;
     if (this.#starting) return this.#starting;
-    this.#starting = this.#start().finally(() => {
+    if (this.#sessionBlock && Date.now() < this.sessionRetryAt && !(manual && this.sessionRetryAt === Infinity)) {
+      throw this.#sessionBlock.error;
+    }
+    this.#starting = (this.#sessionBlock ? this.#connect() : this.#start()).finally(() => {
       this.#starting = null;
     });
     return this.#starting;
+  }
+
+  #blockSession(providerCode) {
+    const delay = SESSION_RETRY_MS[this.#sessionFailures++];
+    const message = delay === undefined
+      ? t('QQ 连续拒绝创建会话（{code}），已暂停自动重连。', { code: providerCode })
+      : t('QQ 拒绝创建会话（{code}），将在 {minutes} 分钟后重试。', { code: providerCode, minutes: delay / 60_000 });
+    const error = this.#diagnostics.report(new Error('QQ session rejected'), {
+      operation: 'connection.monitor', botId: this.#config.botId, providerCode,
+      publicError: {
+        code: 'qq-session-rejected', message,
+        hint: t('请检查是否有其他实例在使用该机器人。若已暂停自动重连，请等待约 10 分钟后手动重连。'),
+      },
+    });
+    this.#sessionBlock = { until: delay === undefined ? Infinity : Date.now() + delay, error };
+    this.#status.ready = false;
+    this.#status.qqConnectionState = 'failed';
+    this.#status.lastCheckedAt = Date.now();
+    this.#status.error = error.publicError;
+    this.#status.lastError = message;
+    // The SDK already scheduled a retry that would evict the token. Cancel it
+    // synchronously, retaining the client and its normal token expiry checks.
+    this.#bot.stop();
+    this.#handshake?.reject(error);
   }
 
   async #start() {
@@ -188,7 +276,7 @@ export class QqRuntime {
     const controller = new AbortController();
     this.#abortController = controller;
     this.#bot = bot;
-    this.#bridge = new QqHarnessBridge({
+    this.#bridge = this.#consumerMode === 'external-consumer' ? null : new QqHarnessBridge({
       bot,
       ownerUserOpenid: this.#config.ownerUserOpenid,
       harness: this.#harness,
@@ -196,6 +284,7 @@ export class QqRuntime {
       contextEnhancement: this.#contextEnhancement,
       groupHistory: this.#groupHistory,
       accessPolicy: this.#accessPolicy,
+      voice: this.#voice,
       status: this.#status,
       logger: this.#logger,
       replyTimeoutMs: this.#replyTimeoutMs,
@@ -210,31 +299,31 @@ export class QqRuntime {
     // tags. Parse them into readable text so the Harness sees what the sender
     // actually meant instead of an unusable markup fragment.
     bot.use(contentSanitizer({ parseFaceTags: true }));
-    bot.use?.(this.#typingMiddleware({
-      keepAlive: true,
-      predicate: (ctx) => {
-        const message = ctx?.message;
-        if (!isQqMessageAddressed(message)) return false;
-        if (!this.#accessPolicy) {
-          return message.kind === 'group'
-            || this.#config.ownerUserOpenid === '*'
-            || message.senderId === this.#config.ownerUserOpenid;
-        }
-        return evaluateInboundAccess(this.#accessPolicy, {
-          conversationType: message.kind === 'c2c' ? 'direct' : 'group',
-          senderIds: message.senderId,
-          text: typeof message.content === 'string' ? message.content.trim() : '',
-        }).allowed;
-      },
-    }));
+    if (this.#consumerMode !== 'external-consumer') {
+      bot.use?.(this.#typingMiddleware({
+        keepAlive: true,
+        predicate: (ctx) => {
+          const message = ctx?.message;
+          if (!isQqMessageAddressed(message)) return false;
+          if (!this.#accessPolicy) {
+            return message.kind === 'group'
+              || this.#config.ownerUserOpenid === '*'
+              || message.senderId === this.#config.ownerUserOpenid;
+          }
+          return evaluateInboundAccess(this.#accessPolicy, {
+            conversationType: message.kind === 'c2c' ? 'direct' : 'group',
+            senderIds: message.senderId,
+            text: typeof message.content === 'string' ? message.content.trim() : '',
+          }).allowed;
+        },
+      }));
+    }
 
-    let readyResolve;
-    let readyReject;
-    const ready = new Promise((resolve, reject) => {
-      readyResolve = resolve;
-      readyReject = reject;
-    });
+    let resuming = false;
     const onReady = (data) => {
+      if (controller.signal.aborted || this.#sessionBlock) return;
+      resuming = false;
+      this.#sessionFailures = 0;
       if (typeof data?.user?.id === 'string' && data.user.id.trim()) {
         botMentionIds.add(data.user.id.trim());
       }
@@ -244,10 +333,11 @@ export class QqRuntime {
       this.#status.lastCheckedAt = now;
       this.#status.lastConnectedAt = now;
       this.#status.lastError = null; this.#status.error = null; this.#diagnostics.clear();
-      readyResolve();
+      this.#handshake?.resolve();
     };
     const onError = (error) => {
-      if (!this.#status.ready) readyReject(error);
+      if (controller.signal.aborted || this.#sessionBlock) return;
+      if (this.#handshake && !this.#status.ready) this.#handshake.reject(error);
       else {
         this.#status.error = this.#diagnostics.report(error, { operation: 'connection.monitor', botId: this.#config?.botId, automatic: true }).publicError;
         this.#status.lastError = this.#status.error.message;
@@ -255,6 +345,20 @@ export class QqRuntime {
       }
     };
     const onMessage = (_ctx, message) => {
+      if (this.#consumerMode === 'external-consumer') {
+        if (controller.signal.aborted) return;
+        if (typeof this.#acceptExternal !== 'function') {
+          throw Object.assign(new Error('consumer-unavailable'), { code: 'consumer-unavailable' });
+        }
+        const task = Promise.resolve().then(() => this.#acceptExternal(message, { signal: controller.signal }));
+        return task.catch((error) => {
+          if (controller.signal.aborted) return;
+          this.#logger.error?.(
+            `[dsh-im:qq] bot ${this.#config.botId} external consumer failed:`,
+            extractConnectionEvidence(error).details,
+          );
+        });
+      }
       const task = this.#bridge?.accept(message);
       if (!task) return;
       void task.catch((error) => {
@@ -265,16 +369,43 @@ export class QqRuntime {
         );
       });
     };
+    bot.on('connection', (state) => {
+      if (state === 'resuming') resuming = true;
+    });
+    bot.on('disconnected', ({ code, reason, willReconnect }) => {
+      if (controller.signal.aborted || this.#sessionBlock) return;
+      // SDK 1.1.0 retires the socket on opcode 9, hiding any trailing
+      // close code. Do not mislabel it 4903 or block a normal RESUME fallback.
+      const refusedIdentify = code === 1000 && reason === 'Invalid gateway session'
+        && !resuming && !this.#status.ready;
+      resuming = false;
+      if (code === 4903 || refusedIdentify) {
+        this.#blockSession(code === 4903 ? 4903 : 'OP_9');
+      } else if (willReconnect) {
+        this.#status.ready = false;
+        this.#status.qqConnectionState = 'connecting';
+      }
+    });
     bot.on('ready', onReady);
     bot.on('resumed', onReady);
     bot.on('error', onError);
     bot.on('message', onMessage);
 
+    return this.#connect();
+  }
+
+  async #connect() {
+    const bot = this.#bot;
+    const controller = this.#abortController;
+    this.#sessionBlock = null;
+    this.#status.qqConnectionState = 'connecting';
+    const handshake = Promise.withResolvers();
+    this.#handshake = handshake;
     const runTask = Promise.resolve().then(() => bot.start(controller.signal));
     this.#runTask = runTask;
     runTask.catch((error) => {
-      if (controller.signal.aborted) return;
-      readyReject(error);
+      if (controller.signal.aborted || this.#sessionBlock || this.#runTask !== runTask) return;
+      handshake.reject(error);
       this.#status.ready = false;
       this.#status.qqConnectionState = 'failed';
       this.#status.error = this.#diagnostics.report(error, { operation: 'connection.monitor', botId: this.#config?.botId, automatic: true }).publicError;
@@ -285,17 +416,14 @@ export class QqRuntime {
     let timer;
     try {
       await Promise.race([
-        ready,
+        handshake.promise,
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(timeoutError()), this.#connectTimeoutMs);
         }),
       ]);
-      this.#status.ready = true;
-      this.#status.qqConnectionState = 'connected';
-      this.#status.lastCheckedAt = Date.now();
-      this.#status.lastConnectedAt = Date.now();
       return this.status;
     } catch (error) {
+      if (this.#sessionBlock) throw this.#sessionBlock.error;
       this.#status.ready = false;
       this.#status.qqConnectionState = 'failed';
       this.#status.error = this.#diagnostics.report(error, { operation: 'connection.monitor', botId: this.#config?.botId, automatic: true }).publicError;
@@ -304,6 +432,7 @@ export class QqRuntime {
       throw error;
     } finally {
       clearTimeout(timer);
+      this.#handshake = null;
     }
   }
 
@@ -312,6 +441,8 @@ export class QqRuntime {
     const bridge = this.#bridge;
     const runTask = this.#runTask;
     this.#abortController?.abort();
+    this.#sessionBlock = null;
+    this.#sessionFailures = 0;
     this.#abortController = null;
     this.#bot = null;
     this.#bridge = null;

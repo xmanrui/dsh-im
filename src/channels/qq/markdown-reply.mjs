@@ -11,7 +11,7 @@ const MARKDOWN_REJECTION_CODES = new Set([40_034_090]);
 const PASSIVE_REPLY_LIMIT = Object.freeze({ c2c: 4, group: 5 });
 const PARTIAL_REPLY_NOTICE = () => t('回答较长，后续内容未能通过 QQ 完整发送，请回复“继续”。');
 
-function nextMsgSeq() {
+export function nextMsgSeq() {
   // 与 SDK getNextMsgSeq 相同的 16-bit 随机 seed；同批分片在 seed 上递增，
   // 保证同一个被动回复 msg_id 内不发生随机碰撞。
   const timePart = Date.now() % 100_000_000;
@@ -26,7 +26,7 @@ function isMarkdownRejection(error) {
     && MARKDOWN_REJECTION_CODES.has(Number(error.bizCode));
 }
 
-function sendPlainText(bot, target, content, msgSeq) {
+export function sendPlainText(bot, target, content, msgSeq) {
   if (typeof bot?.send === 'function') {
     return bot.send({
       target,

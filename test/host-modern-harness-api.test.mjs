@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Context } from '@deepseek-ai/cordis';
 
 import { harnessConnection } from '../plugin-src/host/harness-connection.mjs';
 import { modernHarnessApi } from '../plugin-src/host/modern-harness-api.mjs';
@@ -98,6 +99,59 @@ function catalogFixture() {
     set read(value) { read = value; },
   };
 }
+
+test('catalog reads follow the active DSH model controller without retrying failed calls', async () => {
+  const calls = [];
+  const root = new Context();
+  const peer = {};
+  const catalog = {
+    groups: [{ id: 'provider', models: [{ id: 'chat' }] }],
+    routableProviders: ['provider'],
+    default: { provider: 'provider', model: 'chat' },
+    failures: [],
+  };
+  let signal = new AbortController().signal;
+  let failure;
+  const { ctx } = fakeContext({
+    stream() { assert.fail('model lists do not need streams'); },
+    async invoke(request) {
+      const endpoint = `${request.namespace}/${request.method}`;
+      assert.equal(request.peer, peer);
+      assert.equal(request.signal, signal);
+      if (endpoint === 'session/list') return { items: [{ sessionId: 'session' }] };
+      calls.push(endpoint);
+      assert.deepEqual(request.args, {});
+      request.signal.throwIfAborted();
+      if (failure) throw failure;
+      return catalog;
+    },
+  });
+  ctx[Symbol.for('cordis.root')] = root;
+  ctx.connection = { createPeer: () => peer };
+  const api = modernHarnessApi(ctx);
+  const request = { rpcId: 'models', payload: { sessionId: 'session' } };
+  assert.equal((await api.llm.models(request, signal)).result.ok, true);
+  const unregister = root.provide('modelController', {
+    catalog() { assert.fail('the Gateway must dispatch catalog reads'); },
+  });
+  assert.deepEqual((await api.llm.models(request, signal)).result.value.groups, catalog.groups);
+  assert.deepEqual((await api.sessions.models(request, signal)).result.value.current, catalog.default);
+  assert.deepEqual(calls.splice(0), ['session/modelCatalog', 'models/catalog', 'models/catalog']);
+
+  failure = new Error('catalog failed');
+  assert.equal((await api.llm.models(request, signal)).result.error.message, 'catalog failed');
+  failure = Object.assign(new Error('catalog denied'), { isDSHRemoteError: true, code: 'forbidden' });
+  assert.equal((await api.llm.models(request, signal)).result.error.code, 'forbidden');
+  failure = undefined;
+  signal = AbortSignal.abort();
+  assert.equal((await api.llm.models(request, signal)).result.error.code, 'cancelled');
+  assert.deepEqual(calls.splice(0), ['models/catalog', 'models/catalog', 'models/catalog']);
+
+  await unregister();
+  signal = new AbortController().signal;
+  assert.equal((await api.llm.models(request, signal)).result.ok, true);
+  assert.deepEqual(calls, ['session/modelCatalog']);
+});
 
 test('model catalogs share one successful read per Host and expire lazily after 30 seconds', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000 });
@@ -268,6 +322,19 @@ test('modern workspace baseline detects an archived binding without loading its 
 
 function sessionFixture(api, id = 'session') {
   const events = [];
+  if (api === 'ranged') {
+    return {
+      events,
+      session: {
+        id,
+        get seq() { return 46_000 + events.length; },
+        snapshotEvents(from, to) {
+          assert.ok(from >= 46_000 - 256 && to <= this.seq && to > from && to - from <= 256);
+          return Object.freeze(events.slice(Math.max(0, from - 46_000), to - 46_000));
+        },
+      },
+    };
+  }
   if (api === 'snapshotEvents') {
     return {
       events,
@@ -292,7 +359,7 @@ function sessionFixture(api, id = 'session') {
 }
 
 function forEachSessionApi(interaction, run) {
-  for (const sessionApi of ['snapshotEvents', 'events', 'both']) {
+  for (const sessionApi of ['snapshotEvents', 'events', 'both', 'ranged']) {
     test(
       `modern adapter routes ${interaction} through ${sessionApi} only to the active dsh-im turn`,
       () => run(sessionApi),
@@ -333,7 +400,7 @@ test('modern adapter maps the narrow legacy API without changing HarnessClient',
         };
       }
       if (endpoint === 'session/modelCatalog') return catalog;
-      if (endpoint === 'session/page') {
+      if (endpoint === 'session/events') {
         pageCalls += 1;
         return {
           records: [{
@@ -461,7 +528,7 @@ test('queue and steer omit an unresolved time zone at the in-process gateway bou
   const { ctx } = fakeContext({
     async invoke({ namespace, method, args }) {
       assert.equal(namespace, 'session');
-      if (method === 'page') {
+      if (method === 'events') {
         return { records: events.map(event => ({ type: 'event', event })), hasMore: false };
       }
       assert.equal(method, 'prompt');
@@ -631,7 +698,7 @@ test('modern adapter exposes DSH v2 live assistant chunks through legacy history
   ];
   const gateway = {
     async invoke(request) {
-      if (`${request.namespace}/${request.method}` !== 'session/page') {
+      if (`${request.namespace}/${request.method}` !== 'session/events') {
         throw new Error('unexpected invoke');
       }
       return { records, hasMore: false };
@@ -727,7 +794,7 @@ forEachSessionApi('an approval', async (sessionApi) => {
   const gateway = {
     async invoke(request) {
       const endpoint = `${request.namespace}/${request.method}`;
-      if (endpoint === 'session/page') {
+      if (endpoint === 'session/events') {
         return { records: events.map(eventRecord), hasMore: false };
       }
       if (endpoint === 'session/prompt') {
@@ -832,7 +899,7 @@ forEachSessionApi('structured questions', async (sessionApi) => {
   const gateway = {
     async invoke(request) {
       const endpoint = `${request.namespace}/${request.method}`;
-      if (endpoint === 'session/page') {
+      if (endpoint === 'session/events') {
         return { records: events.map(eventRecord), hasMore: false };
       }
       if (endpoint === 'session/prompt') {
@@ -957,7 +1024,7 @@ forEachSessionApi('concurrent questions', async (sessionApi) => {
   const gateway = {
     async invoke(request) {
       const endpoint = `${request.namespace}/${request.method}`;
-      if (endpoint === 'session/page') {
+      if (endpoint === 'session/events') {
         return { records: events.map(eventRecord), hasMore: false };
       }
       if (endpoint === 'session/prompt') {
@@ -1043,7 +1110,7 @@ forEachSessionApi('questions answered on IM', async (sessionApi) => {
   const gateway = {
     async invoke(request) {
       const endpoint = `${request.namespace}/${request.method}`;
-      if (endpoint === 'session/page') {
+      if (endpoint === 'session/events') {
         return { records: events.map(eventRecord), hasMore: false };
       }
       if (endpoint === 'session/prompt') {
@@ -1164,7 +1231,7 @@ forEachSessionApi('questions answered by the host', async (sessionApi) => {
   const gateway = {
     async invoke(request) {
       const endpoint = `${request.namespace}/${request.method}`;
-      if (endpoint === 'session/page') {
+      if (endpoint === 'session/events') {
         return { records: events.map(eventRecord), hasMore: false };
       }
       if (endpoint === 'session/prompt') {
@@ -1259,7 +1326,7 @@ forEachSessionApi('a question cancelled with its turn', async (sessionApi) => {
   const gateway = {
     async invoke(request) {
       const endpoint = `${request.namespace}/${request.method}`;
-      if (endpoint === 'session/page') {
+      if (endpoint === 'session/events') {
         return { records: events.map(eventRecord), hasMore: false };
       }
       if (endpoint === 'session/prompt') {
@@ -1351,7 +1418,7 @@ function competitiveApprovalFixture({ native = new Promise(() => {}), deliver } 
   const { events, session } = sessionFixture('snapshotEvents');
   events.push(
     { type: 'turn/start', data: { turn: 1 } },
-    { type: 'tool/code-dispatch-start', data: { subCallId: 'call', name: 'bash', arguments: { command: 'printf safe' } } },
+    { type: 'tool/ptc-dispatch-start', data: { subCallId: 'call', name: 'bash', arguments: { command: 'printf safe' } } },
     { type: 'approval/asked', data: { id: 'approval', callId: 'call', toolName: 'bash' } },
   );
   const request = { agent: { session }, toolName: 'bash', callId: 'call', signal: turn.signal };
@@ -1456,7 +1523,7 @@ forEachSessionApi('a competitive approval', async (sessionApi) => {
   const gateway = {
     async invoke(request) {
       const endpoint = `${request.namespace}/${request.method}`;
-      if (endpoint === 'session/page') {
+      if (endpoint === 'session/events') {
         return { records: events.map(eventRecord), hasMore: false };
       }
       if (endpoint === 'session/prompt') {

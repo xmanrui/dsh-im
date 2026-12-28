@@ -16,6 +16,29 @@ async function mount(t, rpcCall, props = {}) {
   return view;
 }
 
+test('DingTalk general settings default to streaming cards and save text-only replies for this bot', async (t) => {
+  const calls = [];
+  let streamingCard;
+  const rpc = async (endpoint, payload) => {
+    calls.push({ endpoint, payload });
+    if (payload.streamingCard === true) return { ok: false, error: { message: 'disk full' } };
+    if (endpoint !== 'connection.status') streamingCard = payload.streamingCard;
+    return { ok: true, value: { bots: [{ botId: 'one', streamingCard }] } };
+  };
+  const view = await mount(t, rpc, { channel: 'dingtalk' });
+  const format = () => view.root.findByProps({ 'aria-label': '回复格式' });
+  assert.equal(format().props.value, 'card');
+  await act(async () => format().props.onChange({ target: { value: 'text' } }));
+  assert.deepEqual(calls.at(-1), { endpoint: 'bot.streaming-card.set', payload: { botId: 'one', streamingCard: false } });
+  assert.equal(format().props.value, 'text');
+  assert.match(text(view.root), /提问或审批后的回答始终以纯文本单独发送/);
+  await act(async () => format().props.onChange({ target: { value: 'card' } }));
+  assert.equal(format().props.value, 'text');
+  assert.match(text(view.root.findByProps({ role: 'alert' })), /disk full/);
+  const other = await mount(t, rpc, { channel: 'qq' });
+  assert.equal(other.root.findAllByProps({ 'aria-label': '回复格式' }).length, 0);
+});
+
 test('general settings auto-saves changes, rolls back failures, and blocks edits while saving', async (t) => {
   const calls = [];
   let fail = true;
@@ -179,3 +202,36 @@ test('reply content switches save the whole set and survive a reload', async (t)
   assert.equal(view.root.findAllByProps({ role: 'alert' }).length, 0);
 });
 
+
+test('QQ voice is opt-in, persists the duration and rolls back a failed toggle', async (t) => {
+  const calls = [];
+  let voice;
+  let fail = false;
+  const rpc = async (endpoint, payload) => {
+    if (endpoint !== 'connection.status') {
+      calls.push({ endpoint, payload });
+      if (fail) return { ok: false, error: { message: 'disk full' } };
+      voice = payload.voice;
+    }
+    return { ok: true, value: { bots: [{ botId: 'one', voice }] } };
+  };
+  const view = await mount(t, rpc, { channel: 'qq' });
+  const toggle = () => view.root.findByProps({ 'aria-label': 'QQ 语音气泡' });
+  const limits = () => view.root.findAllByProps({ 'aria-label': '语音时长上限（秒）' });
+  assert.equal(toggle().props.checked, false);
+  assert.equal(limits().length, 0);
+  assert.equal(calls.length, 0);
+  await act(async () => toggle().props.onChange({ target: { checked: true } }));
+  assert.deepEqual(calls[0], {
+    endpoint: 'bot.voice.set', payload: { botId: 'one', voice: { enabled: true, maxSeconds: 60 } },
+  });
+  await act(async () => limits()[0].props.onChange({ target: { value: '15' } }));
+  assert.deepEqual(calls[1].payload.voice, { enabled: true, maxSeconds: 15 });
+  fail = true;
+  await act(async () => toggle().props.onChange({ target: { checked: false } }));
+  assert.equal(toggle().props.checked, true);
+  assert.equal(limits()[0].props.value, 15);
+  assert.match(text(view.root.findByProps({ role: 'alert' })), /disk full/);
+  const other = await mount(t, rpc, { channel: 'telegram' });
+  assert.equal(other.root.findAllByProps({ 'aria-label': 'QQ 语音气泡' }).length, 0);
+});

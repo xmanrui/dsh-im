@@ -1,4 +1,4 @@
-import { parseSessionChannelTitle } from '../../src/channels/shared/session-channel-labels.mjs';
+import { parseSessionChannelTitle, SESSION_CHANNEL_PROJECTION } from '../../src/channels/shared/session-channel-labels.mjs';
 import {
   WeixinLogoGlyph, FeishuLogoGlyph, DingtalkLogoGlyph, WecomLogoGlyph, QqLogoGlyph,
   SlackLogoGlyph, TelegramLogoGlyph, DiscordLogoGlyph, WhatsappLogoGlyph, OfficeLogoGlyph,
@@ -35,13 +35,21 @@ function titleOf(row) {
   let title;
   if (row.tagName === 'DIV' && hasClassPart(row, 'sessionRow')) {
     title = [...row.children].find((child) => child.tagName === 'SPAN' && hasClassPart(child, 'title'));
-  } else if (row.tagName === 'BUTTON' && hasClassPart(row, 'searchResultRow')) {
+    // DSH 0.2.3 MarqueeText translates only the inner span. Decorate it so
+    // the logo and replacement title follow the Host's own animation.
+    const travel = title?.firstElementChild;
+    if (travel?.tagName === 'SPAN' && title.childNodes.length === 1
+      && hasClassPart(title, 'text') && hasClassPart(travel, 'travel') && !title.isContentEditable) {
+      title = travel;
+    }
+  } else if (['BUTTON', 'DIV'].includes(row.tagName) && hasClassPart(row, 'searchResultRow')) {
     const heading = [...row.children].find((child) => hasClassPart(child, 'searchResultHeading'));
     title = heading && [...heading.children].find((child) => child.tagName === 'SPAN' && hasClassPart(child, 'searchResultTitle'));
   }
   // Never cover inline rename inputs, highlighted search markup, or a future
   // row structure that this adapter does not understand.
-  return title?.childNodes.length === 1 && title.firstChild.nodeType === 3 ? title : null;
+  return title?.childNodes.length === 1 && title.firstChild.nodeType === 3
+    && !title.isContentEditable ? title : null;
 }
 
 /** Serialize the existing, static SVG glyphs without mounting React nodes. */
@@ -66,7 +74,34 @@ function logoUri(document, channel) {
   return `data:image/svg+xml,${encodeURIComponent(svg.outerHTML)}`;
 }
 
-function createInstallation(document) {
+// Normal rows expose the Session id even during a turn or after a rename.
+// Search rows have no id in DSH 0.2/0.3. Resolve only unambiguous matches
+// against the host catalog, including Web rows in the ambiguity check.
+function channelLookup(sessions) {
+  let previous;
+  let byTitle;
+  return (row, title) => {
+    const catalog = sessions?.getSnapshot?.();
+    if (!catalog?.byId) return undefined;
+    const key = row.getAttribute('data-row-key');
+    if (key?.startsWith('session:')) {
+      return catalog.byId[key.slice(8)]?.projectionValues?.[SESSION_CHANNEL_PROJECTION];
+    }
+    if (!hasClassPart(row, 'searchResultRow')) return undefined;
+    if (previous !== catalog) {
+      previous = catalog;
+      byTitle = new Map();
+      for (const session of Object.values(catalog.byId)) {
+        const name = session.title ?? session.displayTitle;
+        if (name) byTitle.set(name, byTitle.has(name) ? null : session.projectionValues?.[SESSION_CHANNEL_PROJECTION]);
+      }
+    }
+    return byTitle.get(title);
+  };
+}
+
+function createInstallation(document, sessions) {
+  const lookup = channelLookup(sessions);
   const view = document.defaultView;
   const ready = new Set();
   const owned = new Map();
@@ -78,23 +113,31 @@ function createInstallation(document) {
   style.dataset.pluginCss = 'dsh-im-session-channel-logos';
   const uris = Object.fromEntries(Object.keys(GLYPHS).map((channel) => [channel, logoUri(document, channel)]));
   style.textContent = `
+/* Plain titles keep the Host's real text, clipping and marquee metrics. */
+${MARKED}::before {
+  content: "";
+  display: inline-block;
+  vertical-align: -3px;
+  width: 16px;
+  height: 16px;
+  margin-inline-end: 6px;
+  background: var(--dsh-im-session-logo) center / contain no-repeat;
+  pointer-events: none;
+}
+/* Older builds stored a channel prefix. Cover that text only for display. */
 ${MARKED}[${TITLE_ATTR}] {
+  /* Keep the Host's clipping on the outer cell. At rest the inner span
+     needs a box for the overlay, with visible overflow for scrollWidth. */
+  display: block;
   position: relative;
   -webkit-text-fill-color: transparent;
   text-overflow: clip !important;
-  overflow: hidden;
 }
 ${MARKED}[${TITLE_ATTR}]::before {
-  content: "";
   position: absolute;
   inset-inline-start: 0;
   top: 50%;
   transform: translateY(-50%);
-  width: 16px;
-  height: 16px;
-  background: var(--dsh-im-session-logo) center / contain no-repeat;
-  text-indent: 0;
-  pointer-events: none;
 }
 ${MARKED}[${TITLE_ATTR}]::after {
   content: attr(${TITLE_ATTR}) / "";
@@ -108,9 +151,10 @@ ${MARKED}[${TITLE_ATTR}]::after {
   text-overflow: ellipsis;
   pointer-events: none;
 }
-/* The Host scrolls the original span and publishes these marquee fade hooks.
-   Let the replacement travel as complete text, not a pre-clipped viewport. */
-${MARKED}[${TITLE_ATTR}]:is([data-scrolled], [data-clipped])::after {
+/* Both the older scrollLeft implementation and MarqueeText's translated
+   child must carry the complete title, without a pre-clipped ellipsis. */
+${MARKED}[${TITLE_ATTR}]:is([data-scrolled], [data-clipped])::after,
+[data-marquee] > ${MARKED}[${TITLE_ATTR}]::after {
   inset-inline-end: auto;
   width: max-content;
   overflow: visible;
@@ -135,8 +179,13 @@ ${Object.entries(uris).map(([channel, uri]) => `[${CHANNEL_ATTR}="${channel}"] {
       if (marked !== title) restore(marked);
     }
     if (!title) return;
-    const parsed = parseSessionChannelTitle(title.textContent);
-    if (!parsed || !ready.has(parsed.channel)) {
+    const content = title.textContent;
+    const projected = lookup(row, content);
+    // A known null is a Web session, even if the user typed a channel label.
+    // A missing key can be an old Host or a cold pre-upgrade checkpoint.
+    const legacy = parseSessionChannelTitle(content);
+    const channel = projected === undefined ? legacy?.channel : projected;
+    if (!ready.has(channel)) {
       restore(title);
       return;
     }
@@ -145,8 +194,10 @@ ${Object.entries(uris).map(([channel, uri]) => `[${CHANNEL_ATTR}="${channel}"] {
     }
     // React retains its original text node, content, row, and handlers. Only
     // plugin-owned attributes drive the visual replacement via pseudo-elements.
-    title.setAttribute(TITLE_ATTR, parsed.title);
-    title.setAttribute(CHANNEL_ATTR, parsed.channel);
+    if (legacy?.channel === channel) {
+      if (title.getAttribute(TITLE_ATTR) !== legacy.title) title.setAttribute(TITLE_ATTR, legacy.title);
+    } else if (title.hasAttribute(TITLE_ATTR)) title.removeAttribute(TITLE_ATTR);
+    if (title.getAttribute(CHANNEL_ATTR) !== channel) title.setAttribute(CHANNEL_ATTR, channel);
   };
   const schedule = () => {
     if (closed || scheduled || !queued.size) return;
@@ -198,11 +249,16 @@ ${Object.entries(uris).map(([channel, uri]) => `[${CHANNEL_ATTR}="${channel}"] {
   });
   observer.observe(document.body, {
     subtree: true, childList: true, characterData: true,
-    attributes: true, attributeFilter: ['class', 'role', 'aria-selected', 'contenteditable'],
+    attributes: true, attributeFilter: ['class', 'role', 'aria-selected', 'contenteditable', 'data-row-key'],
   });
 
-  // A CSP or an image-loading failure leaves that channel's readable text
-  // prefix in place. No title is hidden until its actual SVG has loaded.
+  // The channel may arrive after the title, without any DOM mutation.
+  const unsubscribe = sessions?.subscribe?.(() => {
+    for (const row of document.querySelectorAll(ROW)) queued.add(row);
+    schedule();
+  });
+
+  // Keep the original text visible until the actual SVG has loaded.
   for (const [channel, uri] of Object.entries(uris)) {
     const image = new view.Image();
     images.push(image);
@@ -215,6 +271,7 @@ ${Object.entries(uris).map(([channel, uri]) => `[${CHANNEL_ATTR}="${channel}"] {
   }
   return () => {
     closed = true;
+    unsubscribe?.();
     observer.disconnect();
     queued.clear();
     for (const image of images) image.onload = null;
@@ -224,7 +281,7 @@ ${Object.entries(uris).map(([channel, uri]) => `[${CHANNEL_ATTR}="${channel}"] {
 }
 
 /** Browser-only enhancement; unknown/unsupported surfaces keep text prefixes. */
-export function installSessionChannelLogos(document = globalThis.document) {
+export function installSessionChannelLogos(document = globalThis.document, sessions) {
   const view = document?.defaultView;
   if (!document?.body || !document?.head || !view?.MutationObserver || !view?.Image
     || !view.CSS?.supports?.('content', `attr(${TITLE_ATTR}) / ""`)
@@ -232,7 +289,7 @@ export function installSessionChannelLogos(document = globalThis.document) {
   let entry = installations.get(document);
   if (!entry) {
     try {
-      entry = { references: 0, close: createInstallation(document) };
+      entry = { references: 0, close: createInstallation(document, sessions) };
     } catch {
       return () => {};
     }

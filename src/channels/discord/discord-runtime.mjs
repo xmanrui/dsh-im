@@ -303,8 +303,10 @@ export function normalizeDiscordMessage(message, botId, {
   fetchImpl = fetch,
   loadReply,
 } = {}) {
+  // Default (0), reply (19), slash-command (20) and context-menu (23) messages
+  // carry user content. Other types are system notices, e.g. a thread rename.
   if (!message?.id || !message?.channel_id || !message?.author?.id
-    || Number(message.type) === 21) return null;
+    || ![0, 19, 20, 23].includes(Number(message.type ?? 0))) return null;
   const direct = !message.guild_id;
   const addressed = direct
     || message.mentions?.some((mention) => String(mention?.id) === String(botId));
@@ -340,6 +342,41 @@ export function normalizeDiscordMessage(message, botId, {
       messageId: String(message.id),
     },
     connectionTestTarget: { channelId: String(message.channel_id) },
+  };
+}
+
+/**
+ * Normalize one component press (`INTERACTION_CREATE`, type 3) into the shape
+ * the shared bridge's `acceptCallback` already understands. Returns null for
+ * interaction kinds this channel does not answer (modals, autocomplete), so an
+ * unrelated interaction can never reach the question/approval bookkeeping.
+ */
+export function normalizeDiscordComponentInteraction(interaction) {
+  if (Number(interaction?.type) !== 3) return null;
+  const channelId = String(interaction?.channel_id ?? '');
+  const messageId = String(interaction?.message?.id ?? '');
+  const data = typeof interaction?.data?.custom_id === 'string'
+    ? interaction.data.custom_id : '';
+  // Guild presses carry the user on `member`; a DM press carries it directly.
+  const sender = interaction?.member?.user ?? interaction?.user;
+  const senderId = String(sender?.id ?? '');
+  const interactionId = String(interaction?.id ?? '');
+  const interactionToken = String(interaction?.token ?? '');
+  if (!channelId || !messageId || !data || !senderId || !interactionId || !interactionToken) {
+    return null;
+  }
+  return {
+    // The callback endpoint authenticates with the interaction token, so both
+    // halves travel together to the acknowledgement call.
+    callbackQueryId: `${interactionId}|${interactionToken}`,
+    data,
+    senderId,
+    senderIsBot: sender?.bot === true,
+    messageId,
+    conversationId: channelId,
+    kind: interaction.guild_id ? 'group' : 'direct',
+    replyTarget: { channelId, messageId },
+    providerMessageId: messageId,
   };
 }
 
@@ -497,7 +534,8 @@ export class DiscordBotClient {
   async openStream(target) {
     const notice = !this.#deliveredNotices.has(target) && target?.notice
       ? String(target.notice) : null;
-    const decorate = (content) => notice ? `${notice}\n\n${content}` : content;
+    let rotated = false;
+    const decorate = (content) => notice && !rotated ? `${notice}\n\n${content}` : content;
     const stream = createEditableMessageStream({
       // Discord markdown needs structure-aware cuts: chunkMarkdownText closes a
       // fenced code block on every chunk, so a rendered table cannot leak an
@@ -533,10 +571,94 @@ export class DiscordBotClient {
     return {
       get messageId() { return stream.messageId; },
       get providerMessageIds() { return stream.providerMessageIds; },
+      beforeInteraction: async (interactionTarget) => {
+        // The bridge stamps a copy of the target for the stream, but posts
+        // questions on the original route. Its notice is already visible.
+        if (notice && interactionTarget) this.#deliveredNotices.add(interactionTarget);
+        await stream.rotate(t('⤵️ 最终结果见下方'));
+        rotated = true;
+      },
       update: (text) => stream.update(renderPipeTablesAsCode(text)),
-      finish: (text) => stream.finish(renderPipeTablesAsCode(text)),
+      finish: async (text) => {
+        try {
+          await stream.finish(renderPipeTablesAsCode(text));
+        } catch (error) {
+          // After rotation the first chunk can itself be a POST. Replaying
+          // the whole answer on a lost ACK or failed tail duplicates it.
+          // An explicitly deleted preview (Unknown Message) can be replaced.
+          if (!rotated || Number(error?.providerCode) === 10008 || this.#signal?.aborted) throw error;
+          return {
+            deliveryOutcome: error?.status >= 400 && error.status < 500 ? 'failed' : 'unknown',
+            reason: typeof error?.code === 'string' && error.code.trim() ? error.code : 'discord-send-failed',
+          };
+        }
+      },
       cancel: () => stream.cancel(),
     };
+  }
+
+  /**
+   * Deliver a card whose components carry the interaction payloads. Kept
+   * separate from sendText so a component failure can be caught and degraded to
+   * the plain-text approval by the caller without losing the text itself.
+   */
+  async sendInteractionCard(target, { text, components, replyToMessageId } = {}) {
+    const result = await this.#api.createMessage({
+      channelId: target.channelId,
+      content: text,
+      components,
+      replyToMessageId: replyToMessageId ?? target.replyToMessageId,
+      signal: this.#signal,
+    });
+    return {
+      providerMessageIds: typeof result?.id === 'string' && result.id ? [result.id] : [],
+    };
+  }
+
+  /** Rewrite a card's text and components in one message edit. */
+  async editInteractionCard(target, providerMessageId, { text, components } = {}) {
+    return this.#api.editMessage({
+      channelId: target.channelId,
+      messageId: providerMessageId,
+      content: text,
+      components,
+      signal: this.#signal,
+    });
+  }
+
+  /**
+   * Update only what the caller names; anything else stays as delivered. The
+   * shared bridge also calls this with a Telegram-shaped `markup` to retire a
+   * keyboard, which Discord represents by clearing its components.
+   */
+  async updateInteractionCard(target, providerMessageId, { text, components } = {}) {
+    const body = {
+      channelId: target.channelId,
+      messageId: providerMessageId,
+      components: Array.isArray(components) ? components : [],
+      signal: this.#signal,
+    };
+    if (typeof text === 'string') body.content = text;
+    await this.#api.editMessage(body);
+  }
+
+  /**
+   * Stop the interaction a press created. Discord requires the acknowledgement
+   * within three seconds: a deferral (type 6) keeps the message open for the
+   * follow-up edit, while a notice becomes an ephemeral message the channel
+   * never has to clean up.
+   */
+  async answerInteractionCallback(callbackQueryId, notice) {
+    const [interactionId, interactionToken] = String(callbackQueryId ?? '').split('|');
+    if (!interactionId || !interactionToken) return;
+    const text = typeof notice === 'string' ? notice.trim() : '';
+    await this.#api.createInteractionResponse({
+      interactionId,
+      interactionToken,
+      type: text ? 4 : 6,
+      ...(text ? { data: { content: text, flags: 64 } } : {}),
+      signal: this.#signal,
+    });
   }
 
   #operationSignal(signal) {
@@ -839,6 +961,18 @@ export class DiscordRuntime {
               if (generation !== this.#generation || this.#stopped) return;
               this.#logger.error?.(
                 `[dsh-im:discord] bot ${this.#config.botId} message handling failed:`,
+                extractConnectionEvidence(error).details,
+              );
+            });
+          }
+        } else if (packet.t === 'INTERACTION_CREATE') {
+          const callback = normalizeDiscordComponentInteraction(packet.d);
+          const bridge = this.#bridge;
+          if (callback && bridge && typeof bridge.acceptCallback === 'function') {
+            void bridge.acceptCallback(callback).catch((error) => {
+              if (generation !== this.#generation || this.#stopped) return;
+              this.#logger.error?.(
+                `[dsh-im:discord] bot ${this.#config.botId} interaction handling failed:`,
                 extractConnectionEvidence(error).details,
               );
             });

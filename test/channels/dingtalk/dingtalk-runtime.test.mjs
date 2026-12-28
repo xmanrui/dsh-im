@@ -240,6 +240,43 @@ test('runtime owns one DWClient, waits for socket OPEN, acknowledges first, and 
   assert.equal(runtime.status.dingtalkStreamState, 'idle');
 });
 
+test('text-only mode skips AI Cards and switching formats affects the next turn without reconnecting', async (t) => {
+  const listeners = new Map();
+  const sent = [];
+  const client = {
+    connected: true, registerCallbackListener: (name, cb) => listeners.set(name, cb),
+    async connect() {}, disconnect() {}, socketCallBackResponse() {},
+  };
+  const runtime = new DingtalkRuntime({
+    config: { clientId: 'ding-client', streamingCard: false },
+    clientSecret: 'secret', state: stateFixture(),
+    harness: {
+      ensureRunning: async () => true, sessionExists: async () => true,
+      createSession: async () => 'session', ask: async (_id, prompt) => 'reply ' + prompt,
+    },
+    api: {
+      sendText: async ({ text }) => sent.push(['text', text]),
+      createAiCard: async () => ({ cardInstanceId: 'local' }),
+      updateAiCard: async () => {},
+      finishAiCard: async ({ text }) => { sent.push(['card', text]); return { delivered: true, completed: true }; },
+    },
+    streamFactory: async () => ({ client, topic: 'robot' }),
+  });
+  t.after(() => runtime.stop());
+  await runtime.start();
+  const send = (id) => listeners.get('robot')({
+    headers: { messageId: id },
+    data: { msgId: id, msgtype: 'text', text: { content: id }, conversationType: '1',
+      senderStaffId: 'one', sessionWebhook: 'https://oapi.dingtalk.com/robot/reply?ticket=opaque' },
+  });
+  send('one');
+  await eventually(() => runtime.status.messagesReplied === 1);
+  runtime.setStreamingCard(true);
+  send('two');
+  await eventually(() => runtime.status.messagesReplied === 2);
+  assert.deepEqual(sent, [['text', 'reply one'], ['card', 'reply two']]);
+});
+
 test('runtime acknowledges a card callback before applying it and ignores callbacks after stop', async () => {
   const state = stateFixture();
   await state.setSession('p2p:staff-approved', 'session-before');

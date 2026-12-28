@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 import { t } from '../shared/i18n.mjs';
 
 const EMPTY_DOCUMENT = Object.freeze({ version: 1, bots: Object.freeze([]) });
-const STORED_BOT_KEYS = new Set(['clientId', 'secretRef', 'approvedSenders']);
+const STORED_BOT_KEYS = new Set(['clientId', 'secretRef', 'approvedSenders', 'streamingCard']);
 
 function cleanString(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -121,6 +121,7 @@ function normalizeBot(value, { stored = false } = {}) {
     clientId,
     secretRef,
     approvedSenders,
+    ...(value.streamingCard === false ? { streamingCard: false } : {}),
   });
 }
 
@@ -148,6 +149,7 @@ function storedDocument(document) {
     bots: document.bots.map((bot) => ({
       clientId: bot.clientId,
       secretRef: bot.secretRef,
+      ...(bot.streamingCard === false ? { streamingCard: false } : {}),
       approvedSenders: bot.approvedSenders.map((sender) => ({
         senderKey: sender.senderKey,
         staffId: sender.staffId,

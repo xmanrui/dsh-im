@@ -1,4 +1,5 @@
 import { normalizeBusyMessageMode } from '../../../../src/channels/shared/message-mode.mjs';
+import { normalizeQqVoiceSettings, SET_QQ_VOICE_ENDPOINT } from '../../../../src/channels/qq/voice-settings.mjs';
 import { normalizeConnectionError as normalizeTestError } from '../../connection-error.js';
 import { diagnosticFields } from '../../../../src/channels/shared/diagnostic-details.mjs';
 import { normalizeBotAlias } from '../../../../src/channels/shared/bot-alias.mjs';
@@ -23,6 +24,7 @@ export const QQ_ENDPOINTS = Object.freeze({
   setAgentPreset: SET_AGENT_PRESET_ENDPOINT,
   setContextEnhancement: 'bot.context-enhancement.set',
   setBusyMessageMode: 'bot.message-mode.set',
+  setVoice: SET_QQ_VOICE_ENDPOINT,
   setAccessPolicy: 'bot.access-policy.set',
   setAlias: 'bot.alias.set',
 });
@@ -102,7 +104,9 @@ function normalizeBot(value) {
     workspace: text(value.workspace, '', 4_096),
     model: normalizeModelSelection(value.model),
     agentPreset: normalizeAgentPresetId(value.agentPreset),
-    busyMessageMode: normalizeBusyMessageMode(value.busyMessageMode),    contextEnhancement: normalizeContextEnhancementConfig(value.contextEnhancement),
+    busyMessageMode: normalizeBusyMessageMode(value.busyMessageMode),
+    voice: normalizeQqVoiceSettings(value.voice),
+    contextEnhancement: normalizeContextEnhancementConfig(value.contextEnhancement),
     ...(Object.hasOwn(value, 'accessPolicy')
       ? { accessPolicy: normalizeAccessPolicy(value.accessPolicy) }
       : {}),

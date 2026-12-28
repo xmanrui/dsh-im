@@ -3,11 +3,16 @@ import { t } from '../shared/i18n.mjs';
 import { TextHarnessBridge, createTextBridgeStatus } from '../shared/text-harness-bridge.mjs';
 import { workspaceLabels } from '../shared/workspace-labels.mjs';
 import { TelegramApprovalCard } from './approval-card.mjs';
+import { TELEGRAM_USER_ID } from './config-store.mjs';
 
 export const TELEGRAM_DESCRIPTOR = Object.freeze({
   key: 'telegram',
   label: 'Telegram',
   connectionLabel: ' Bot API 长轮询',
+  emptyDirectAllowlistReply(senderId) {
+    if (!TELEGRAM_USER_ID.test(senderId)) return null;
+    return t('👋 机器人已连接，私聊白名单为空。\n\n你的 Telegram User ID\n{senderId}\n\n请复制上面的数字，打开 DSH 设置 → IM机器人 → Telegram → 更多设置 → 访问设置 → 私聊。\n点击「+」添加到白名单，按需选择「可以执行命令」，然后保存。', { senderId });
+  },
   // A finished turn leaves no reaction behind: Telegram keeps offering reaction
   // controls on a message that carries one, which repeats for the reader even
   // with reaction notifications off. A failure still keeps its mark.

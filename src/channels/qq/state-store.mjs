@@ -91,6 +91,8 @@ function normalizeState(value) {
     sessions,
     ...(value.authors ? { authors: normalizeAuthors(value.authors) } : {}),
     includeArchivedSessions: value.includeArchivedSessions === true,
+    // Existing bots stay quiet until someone enables progress with /progress on.
+    toolProgressNotices: value.toolProgressNotices === true,
     ...(pendingMessages.length ? { pendingMessages } : {}),
     ...(value.deferred ? { deferred: normalizeDeferredState(value.deferred) } : {}),
     seenMessageIds: Array.isArray(value.seenMessageIds)
@@ -224,6 +226,13 @@ export class QqStateStore {
 
   async setIncludeArchivedSessions(include) {
     this.#state.includeArchivedSessions = include === true;
+    await this.#persist();
+  }
+
+  includesToolProgressNotices() { return this.#state.toolProgressNotices === true; }
+
+  async setToolProgressNotices(include) {
+    this.#state.toolProgressNotices = include === true;
     await this.#persist();
   }
 

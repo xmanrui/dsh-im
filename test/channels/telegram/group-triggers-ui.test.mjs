@@ -305,3 +305,24 @@ test('an archived chat that already has a rule is still a duplicate', async (t) 
   });
   assert.match(textOf(renderer.root), /already in the list/u);
 });
+
+test('the service message switch is off by default and can be saved and cleared per group', async (t) => {
+  setImTranslator((key) => en[key] ?? key);
+  t.after(() => setImTranslator(null));
+  const { rpcCall, calls } = rpcStub(t);
+  const { root } = await mount(t, { account: { botId: 'telegram_abc' }, rpcCall });
+  const toggle = (legend) => fieldsetOf(root, legend).findByProps({ type: 'checkbox' });
+  assert.equal(toggle('Default for new groups').props.disabled, true);
+  assert.equal(toggle('One').props.checked, false);
+  for (const checked of [true, false]) {
+    await act(async () => { toggle('One').props.onChange({ target: { checked } }); });
+    await act(async () => {
+      root.findByType('form').props.onSubmit({ preventDefault() {} });
+      await flush();
+    });
+    const config = calls.at(-1).payload.config;
+    assert.equal(config.groups['-1001111111111'].serviceMessages, checked || undefined);
+    assert.equal(config.defaults.serviceMessages, undefined);
+    assert.equal(toggle('One').props.checked, checked);
+  }
+});

@@ -68,7 +68,11 @@ function normalizeSenders(value) {
 export function normalizeGroupTriggerScope(value) {
   const source = isRecord(value) ? value : {};
   const mode = GROUP_TRIGGER_MODES.includes(source.mode) ? source.mode : GROUP_TRIGGER_DEFAULT_SCOPE.mode;
-  return Object.freeze({ mode, senders: normalizeSenders(source.senders) });
+  return Object.freeze({
+    mode,
+    senders: normalizeSenders(source.senders),
+    ...(source.serviceMessages === true ? { serviceMessages: true } : {}),
+  });
 }
 
 export function normalizeGroupTriggers(value) {
@@ -113,14 +117,19 @@ export function groupTriggerModeFor(config, chatId) {
  * Whether a group message should wake the model.
  *
  * `tagged` is the legacy signal: an @username mention or a reply to the bot.
+ * Chat-level events require an explicit opt-in even in "all" mode.
+ * Once enabled, they bypass only the mention requirement.
  * Direct chats never reach this function — they are always addressed.
  */
-export function groupTriggerAddressed(config, { chatId, senderId, tagged = false } = {}) {
+export function groupTriggerAddressed(config, {
+  chatId, senderId, tagged = false, service = false,
+} = {}) {
   const scope = groupTriggerScopeFor(config, chatId);
+  if (service && scope.serviceMessages !== true) return false;
   const member = scope.senders.includes(typeof senderId === 'string' ? senderId : String(senderId ?? ''));
-  if (scope.mode === 'mention') return tagged === true;
+  if (scope.mode === 'mention') return service === true || tagged === true;
   if (scope.mode === 'all') return true;
-  if (scope.mode === 'mention-list') return tagged === true && member;
+  if (scope.mode === 'mention-list') return (service === true || tagged === true) && member;
   if (scope.mode === 'all-list') return member;
   return false;
 }
@@ -211,7 +220,7 @@ export function groupTriggersSettings(config, seenGroups = []) {
   const groups = {};
   for (const [chatId, scope] of Object.entries(normalized.groups)) {
     if (hidden.has(chatId)) continue;
-    groups[chatId] = { mode: scope.mode, senders: [...scope.senders] };
+    groups[chatId] = { ...scope, senders: [...scope.senders] };
   }
   const seen = [];
   for (const entry of Array.isArray(seenGroups) ? seenGroups : []) {
@@ -225,5 +234,5 @@ export function groupTriggersSettings(config, seenGroups = []) {
       lastSenderName: typeof entry.lastSenderName === 'string' ? entry.lastSenderName : null,
     });
   }
-  return { defaults: { mode: normalized.defaults.mode, senders: [...normalized.defaults.senders] }, groups, seen };
+  return { defaults: { ...normalized.defaults, senders: [...normalized.defaults.senders] }, groups, seen };
 }

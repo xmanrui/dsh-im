@@ -211,6 +211,11 @@ export class DingtalkRuntime {
     return this.#pendingSenders();
   }
 
+  setStreamingCard(enabled) {
+    this.#config = { ...this.#config, streamingCard: enabled };
+    this.#bridge?.setStreamingCard(enabled);
+  }
+
   async start() {
     if (this.#client && this.#status.ready) return this.status;
     if (this.#starting) return this.#starting;
@@ -244,6 +249,7 @@ export class DingtalkRuntime {
         api: this.#api,
         clientId: this.#config.clientId,
         clientSecret: this.#clientSecret,
+        streamingCard: this.#config.streamingCard,
         approvedSenders: this.#config.approvedSenders,
         harness: this.#harness,
         state: this.#state,

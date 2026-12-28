@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { t } from '../shared/i18n.mjs';
+import { safeNormalizeSlackBotMessageAccess } from './bot-message-access.mjs';
 
 const EMPTY_DOCUMENT = Object.freeze({ version: 1, bots: Object.freeze([]) });
 const BOT_ID_PATTERN = /^slack_[a-f0-9]{24}$/;
@@ -133,6 +134,9 @@ export class SlackConfigStore {
       teamName: cleanString(value.teamName),
       createdAt: cleanString(value.createdAt) ?? new Date().toISOString(),
       connectedAt: cleanString(value.connectedAt),
+      // Missing on configs written before the setting existed; damaged values
+      // fail closed to the default (filter every bot/app message).
+      botMessageAccess: safeNormalizeSlackBotMessageAccess(value.botMessageAccess),
     });
   }
 

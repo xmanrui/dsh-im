@@ -238,6 +238,9 @@ export function createTokenBotRpcHandler(controller, { channel }) {
         value = await controller.setThinkingCadence(payload.botId, {
           thinkingNumbering: payload.thinkingNumbering,
           thinkingIntervalSeconds: payload.thinkingIntervalSeconds,
+          ...(Object.hasOwn(payload, 'thinkingCheckButton')
+            ? { thinkingCheckButton: payload.thinkingCheckButton }
+            : {}),
         });
       } else if (endpoint === TOKEN_BOT_ENDPOINTS.setSendLimit) {
         if (typeof controller.setSendLimitPerMinute !== 'function') throw new Error('Send limit update is unavailable');

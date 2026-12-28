@@ -72,6 +72,20 @@ test('config persists only clientId, derived secretRef, and approvedSenders with
   });
 });
 
+test('streaming cards are opt-out per bot and the default leaves no extra stored field', async (t) => {
+  const path = await temporaryConfig(t);
+  const store = await new DingtalkConfigStore(path).load();
+  const first = deriveDingtalkBotIdentity('one');
+  const second = deriveDingtalkBotIdentity('two');
+  await store.save({ ...first, clientId: 'one', streamingCard: false });
+  await store.save({ ...second, clientId: 'two' });
+  const reloaded = await new DingtalkConfigStore(path).load();
+  assert.equal(reloaded.get(first.botId).streamingCard, false);
+  assert.equal(reloaded.get(second.botId).streamingCard, undefined);
+  await reloaded.save({ ...reloaded.get(first.botId), streamingCard: true });
+  assert.doesNotMatch(await readFile(path, 'utf8'), /streamingCard/);
+});
+
 test('config rejects a persisted secret or a non-derived secret reference', async (t) => {
   const path = await temporaryConfig(t);
   const identity = deriveDingtalkBotIdentity('ding-client-one');

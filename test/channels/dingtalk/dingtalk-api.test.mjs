@@ -302,7 +302,7 @@ test('cold reactions share their token request without delaying the normal reply
       if (tokenRequests === 1) return firstToken.promise;
       return jsonResponse({ accessToken: 'normal-access-token', expireIn: 7_200 });
     }
-    return jsonResponse({});
+    return jsonResponse({ errcode: 0 });
   };
   const api = createDingtalkApi({ fetchImpl });
   const reactions = Array.from({ length: 10 }, (_unused, index) => (
@@ -823,7 +823,10 @@ test('AI Card replies create-and-deliver, stream full snapshots, and finalize on
     if (url.toString() === `${DINGTALK_API_BASE_URL}v1.0/oauth2/accessToken`) {
       return jsonResponse({ accessToken: 'access-token', expireIn: 7_200 });
     }
-    return jsonResponse({});
+    if (url.pathname.endsWith('/createAndDeliver')) {
+      return jsonResponse({ success: true, result: { deliverResults: [{ success: true, carrierId: 'ding-message' }] } });
+    }
+    return jsonResponse({ success: true, result: true });
   };
   const api = createDingtalkApi({ fetchImpl, cardMinIntervalMs: 0, cardBackoffMs: 0 });
   const credentials = { clientId: 'ding-client', clientSecret: 'host-only-secret' };
@@ -832,6 +835,8 @@ test('AI Card replies create-and-deliver, stream full snapshots, and finalize on
     target: { type: 'user', userId: 'staff-one' },
     initialText: '正在处理…',
   });
+  assert.deepEqual(card.providerMessageIds, ['ding-message']);
+  assert.notEqual(card.cardInstanceId, 'ding-message');
   await api.updateAiCard({ ...credentials, ...card, text: '第一行\n第二行' });
   await api.finishAiCard({ ...credentials, ...card, text: '最终回答' });
 
@@ -878,6 +883,63 @@ test('AI Card replies create-and-deliver, stream full snapshots, and finalize on
     },
     cardUpdateOptions: { updateCardDataByKey: true },
   });
+});
+
+test('HTTP 200 alone cannot confirm AI Card creation or either finalization request', async () => {
+  const credentials = { clientId: 'robot', clientSecret: 'secret' };
+  for (const [endpoint, response, code] of [
+    ['/createAndDeliver', { success: true, result: { deliverResults: [{ success: false, errorMsg: 'private' }] } }, 'card-rejected'],
+    ['/createAndDeliver', { success: true, result: { deliverResults: [] } }, 'card-rejected'],
+    ['/streaming', { result: false, success: true }, 'card-rejected'],
+    ['/streaming', { code: 'Forbidden.Card' }, 'card-rejected'],
+    ['/streaming', {}, 'invalid-response'],
+    ['/instances', { success: false, result: true }, 'card-rejected'],
+    ['/instances', { errcode: 123, errmsg: 'private' }, 'card-rejected'],
+    ['/instances', null, 'invalid-response'],
+  ]) {
+    const paths = [];
+    const api = createDingtalkApi({ cardMinIntervalMs: 0, fetchImpl: async (url) => {
+      if (url.pathname.endsWith('/accessToken')) return jsonResponse({ accessToken: 'token' });
+      paths.push(url.pathname);
+      return jsonResponse(url.pathname.endsWith(endpoint) ? response : { success: true, result: true });
+    } });
+    const call = endpoint === '/createAndDeliver'
+      ? api.createAiCard({ ...credentials, target: { type: 'user', userId: 'one' }, initialText: '开始' })
+      : api.finishAiCard({ ...credentials, cardInstanceId: 'local', text: '结果' });
+    await assert.rejects(call, (error) => {
+      assert.equal(error.code, code);
+      assert.doesNotMatch(error.message, /private/);
+      return true;
+    });
+    assert.ok(paths.at(-1).endsWith(endpoint));
+  }
+});
+
+test('DingTalk text replies return platform ids and reject negative business results', async () => {
+  const responses = [
+    { errcode: '0', msgId: 'returned-id' },
+    { success: false },
+    { errcode: 310000, errmsg: 'private' },
+    { invalidStaffIdList: ['user'] },
+    { filteredStaffIdList: ['user'], processQueryKey: 'not-accepted' },
+    { flowControlledStaffIdList: ['user'] },
+    {},
+    null,
+  ];
+  const api = createDingtalkApi({ fetchImpl: async (url) => jsonResponse(
+    new URL(url).pathname.endsWith('/accessToken') ? { accessToken: 'token' } : responses.shift(),
+  ) });
+  const request = { clientId: 'robot', clientSecret: 'secret', text: '结果',
+    sessionWebhook: 'https://oapi.dingtalk.com/robot/sendBySession?session=opaque',
+    target: { type: 'user', userId: 'user', robotCode: 'robot' } };
+  assert.equal((await api.sendText(request)).msgId, 'returned-id');
+  await assert.rejects(api.sendText(request), { code: 'send-rejected' });
+  await assert.rejects(api.sendText(request), { code: 'send-rejected', providerCode: '310000' });
+  for (const key of ['invalidStaffIdList', 'filteredStaffIdList', 'flowControlledStaffIdList']) {
+    await assert.rejects(api.sendRobotText(request), { code: 'send-rejected', providerCode: key });
+  }
+  await assert.rejects(api.sendText(request), { code: 'invalid-response' });
+  await assert.rejects(api.sendRobotText(request), { code: 'invalid-response' });
 });
 
 test('AI Cards keep native group mentions through every frame and leave private replies unchanged', async (t) => {
@@ -947,7 +1009,7 @@ test('AI Cards keep native group mentions through every frame and leave private 
             return jsonResponse({ accessToken: 'access-token', expireIn: 7_200 });
           }
           calls.push({ path: url.pathname, method: options.method, body: JSON.parse(options.body) });
-          return jsonResponse({});
+          return jsonResponse({ success: true, result: true });
         },
         cardMinIntervalMs: 0,
         cardBackoffMs: 0,
@@ -1029,7 +1091,7 @@ test('AI Card start slots preserve 20 QPS without blocking cleanup behind slow H
     if (new URL(url).pathname === '/v1.0/card/streaming' && body.isError === false) {
       await firstUpdate.promise;
     }
-    return jsonResponse({});
+    return jsonResponse({ success: true, result: true });
   };
   const api = createDingtalkApi({
     fetchImpl,
@@ -1068,7 +1130,7 @@ test('AI Card retries one QPS rejection after the configured backoff', async () 
       return jsonResponse({ accessToken: 'access-token', expireIn: 7_200 });
     }
     attempts += 1;
-    return attempts === 1 ? jsonResponse({}, { status: 403 }) : jsonResponse({});
+    return attempts === 1 ? jsonResponse({}, { status: 403 }) : jsonResponse({ success: true, result: true });
   };
   const api = createDingtalkApi({
     fetchImpl,
@@ -1098,7 +1160,7 @@ test('AI Card final-frame failure propagates before publishing a finished instan
     if (new URL(url).pathname === '/v1.0/card/streaming') {
       return jsonResponse({}, { status: 500 });
     }
-    return jsonResponse({});
+    return jsonResponse({ success: true, result: true });
   };
   const api = createDingtalkApi({ fetchImpl, cardMinIntervalMs: 0, cardBackoffMs: 0 });
   const request = {
@@ -1135,7 +1197,7 @@ test('AI Card rejects an unpersisted finished state so the bridge can deliver te
       }
       const body = JSON.parse(options.body);
       calls.push({ path, body });
-      return jsonResponse({}, { status: path === '/v1.0/card/instances' ? 500 : 200 });
+      return jsonResponse({ success: true, result: true }, { status: path === '/v1.0/card/instances' ? 500 : 200 });
     },
   });
 
@@ -1168,7 +1230,7 @@ test('AI Card creation cleanup preserves group mentions with an independent sign
       controller.abort(new DOMException('stopped', 'AbortError'));
       throw controller.signal.reason;
     }
-    return jsonResponse({});
+    return jsonResponse({ success: true, result: true });
   };
   const api = createDingtalkApi({ fetchImpl, cardMinIntervalMs: 0, cardBackoffMs: 0 });
 
@@ -1200,4 +1262,12 @@ test('text splitting prefers line boundaries and never produces oversized chunks
   const chunks = splitDingtalkText('第一段\n第二段很长\n第三段', 8);
   assert.equal(chunks.join('').replaceAll('\n', ''), '第一段第二段很长第三段');
   assert.ok(chunks.every((chunk) => chunk.length <= 8));
+});
+
+test('long text replies preserve emoji across hard splits and skip blank chunks', () => {
+  const text = '文'.repeat(3_999) + '😊结束';
+  const chunks = splitDingtalkText(text);
+  assert.deepEqual(chunks, ['文'.repeat(3_999), '😊结束']);
+  assert.deepEqual(splitDingtalkText('甲乙丙丁        结束', 4), ['甲乙丙丁', '结束']);
+  assert.deepEqual(splitDingtalkText('😊好', 1), ['😊', '好']);
 });

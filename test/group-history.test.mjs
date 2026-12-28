@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { Context } from '@deepseek-ai/cordis';
 import { GroupHistoryStore } from '../src/channels/shared/group-history-store.mjs';
-import { GroupHistoryAccessRegistry, createGroupHistoryTools } from '../src/channels/shared/group-history-access.mjs';
+import { GroupHistoryAccessRegistry, createGroupHistoryTools, installGroupHistoryTools } from '../src/channels/shared/group-history-access.mjs';
 import { captureGroupHistory, groupHistoryEntry } from '../src/channels/shared/group-history.mjs';
 import { createGroupHistoryRpcHandler, GROUP_HISTORY_ENDPOINTS } from '../plugin-src/host/group-history-rpc.mjs';
 
@@ -235,6 +236,112 @@ test('Host skill catalogs preserve group access without granting access to other
   close();
 });
 
+test('queued and inline workspace instructions leave group access unchanged', async () => {
+  const registry = new GroupHistoryAccessRegistry();
+  const start = { type: 'turn/start', data: { turn: 1 } };
+  const session = { id: 's', events: [start] };
+  const context = { store: { query: async (groupId) => ({ groupId }) }, groupId: 'g' };
+  const close = registry.open(session.id, 'im', context);
+  const instructions = { source: { kind: 'agent-instructions', form: 'instructions' } };
+  const input = { source: { kind: 'user', rpcId: 'im' } };
+  const observe = (data) => registry.observe(session, { type: 'user/message', data });
+  registry.observe(session, start);
+  registry.claim(session, instructions, 1);
+  assert.equal(registry.resolve(session), null);
+  observe(input);
+  observe(instructions);
+  const [history] = createGroupHistoryTools(registry);
+  assert.deepEqual(await history.execute({}, { agent: { session } }), { groupId: 'g' });
+  observe({ source: { kind: 'user' } });
+  observe(instructions);
+  observe(input);
+  assert.equal(registry.resolve(session), null);
+  close();
+});
+
+test('unsolicited host and plugin injections do not revoke group access', async () => {
+  const registry = new GroupHistoryAccessRegistry();
+  const store = { query: async (groupId) => ({ groupId }) };
+  const session = { id: 'injection-session', events: [] };
+  const observeEvent = (event) => { session.events.push(event); registry.observe(session, event); };
+  const observe = (data) => observeEvent({ type: 'user/message', data });
+  const [history] = createGroupHistoryTools(registry);
+  const exec = { agent: { session } };
+  const close = registry.open(session.id, 'im-rpc', { store, groupId: 'g' });
+  observeEvent({ type: 'turn/start', data: { turn: 1 } });
+  observe({ source: { kind: 'ptc-mode' } });
+  assert.throws(() => history.execute({}, exec), /authorized request/);
+  observe({ source: { kind: 'user', rpcId: 'im-rpc' } });
+  const injections = [
+    { kind: 'ptc-mode' },
+    { kind: 'compact-checkpoint' },
+    { kind: 'plugin:memos-cloud', form: 'recall' },
+    { kind: 'skill-catalog', form: 'catalog' },
+  ];
+  for (const source of injections) {
+    observe({ source });
+    assert.deepEqual(await history.execute({}, exec), { groupId: 'g' }, source.kind);
+  }
+  observe({ source: { kind: 'user' } });
+  assert.throws(() => history.execute({}, exec), /authorized request/);
+  close();
+  observe({ source: { kind: 'ptc-mode' } });
+  assert.equal(registry.resolve(session), null);
+});
+
+test('unknown or mismatched context cannot inherit a group request through either input path', () => {
+  const registry = new GroupHistoryAccessRegistry();
+  const session = { id: 'mixed-input', events: [] };
+  const context = { store: { query() {} }, groupId: 'group' };
+  const close = registry.open(session.id, 'im', context);
+  const sources = [
+    undefined, {}, { kind: 'user' }, { kind: 'unknown' },
+    { kind: 'plugin:future-plugin', form: 'capability-plan' },
+    { kind: 'plugin:memos-cloud', form: 'relay' },
+    { kind: 'skill-catalog', form: 'message' },
+    { kind: 'ptc-mode', form: 'relay' },
+    { kind: 'runtime-context', form: 'snapshot', rpcId: 'web' },
+    { kind: 'skill-catalog', form: 'catalog', rpcId: 'web' },
+    { kind: 'plugin:dsh-im', form: 'notice', rpcId: 'web' },
+  ];
+  let turn = 0;
+  for (const source of sources) {
+    for (const inbox of [true, false]) {
+      const start = { type: 'turn/start', data: { turn: ++turn } };
+      session.events.push(start);
+      registry.observe(session, start);
+      const input = { source: { kind: 'user', rpcId: 'im' } };
+      registry.claim(session, input, turn);
+      assert.equal(registry.resolve(session), context);
+      if (inbox) registry.claim(session, { source }, turn);
+      else registry.observe(session, { type: 'user/message', data: { source } });
+      registry.claim(session, input, turn);
+      assert.equal(registry.resolve(session), null, JSON.stringify({ source, inbox }));
+    }
+  }
+  close();
+});
+
+test('non-user messages with an RPC ID still deny group access', async () => {
+  const registry = new GroupHistoryAccessRegistry();
+  const store = { query: async (groupId) => ({ groupId }) };
+  const session = { id: 'rpc-injection-session', events: [] };
+  const observeEvent = (event) => { session.events.push(event); registry.observe(session, event); };
+  const observe = (data) => observeEvent({ type: 'user/message', data });
+  const [history] = createGroupHistoryTools(registry);
+  const exec = { agent: { session } };
+  const close = registry.open(session.id, 'im-rpc', { store, groupId: 'g' });
+  observeEvent({ type: 'turn/start', data: { turn: 1 } });
+  observe({ source: { kind: 'plugin:future-plugin', form: 'notice', rpcId: 'other-rpc' } });
+  observe({ source: { kind: 'user', rpcId: 'im-rpc' } });
+  assert.throws(() => history.execute({}, exec), /authorized request/);
+  observeEvent({ type: 'turn/end', data: { turn: 1 } });
+  observeEvent({ type: 'turn/start', data: { turn: 2 } });
+  observe({ source: { kind: 'user', rpcId: 'im-rpc' } });
+  assert.deepEqual(await history.execute({}, exec), { groupId: 'g' });
+  close();
+});
+
 test('settings RPC rejects unknown parameters and persists valid retention', async (t) => {
   const { store, groupId } = await fixture(t);
   const rpc = createGroupHistoryRpcHandler(store);
@@ -242,4 +349,55 @@ test('settings RPC rejects unknown parameters and persists valid retention', asy
   assert.equal((await rpc('settings.group-history.enable', { groupId, enabled: false })).ok, false);
   assert.equal((await rpc(GROUP_HISTORY_ENDPOINTS.set, { groupHistoryRetentionDays: 0 })).ok, false);
   assert.equal((await rpc(GROUP_HISTORY_ENDPOINTS.get, { groupId })).ok, false);
+});
+
+test('the installed group-history listener hears Session events dispatched from another scope', async () => {
+  const registry = new GroupHistoryAccessRegistry();
+  const store = { query: async (groupId) => ({ groupId }) };
+  const scope = Symbol('dsh-scope');
+  const sessionScope = Symbol('session-scope');
+  const root = new Context();
+  // dsh-im's own context is tagged with its scope, while the Session belongs to
+  // another one — dsh-session publishes through the carrier built by
+  // scopeTarget(), whose filter admits an untagged listener or the Session's own
+  // scope chain, and drops a tagged sibling unless it registered globally.
+  const pluginCtx = root.extend({ [scope]: Symbol('dsh-im-scope') });
+  const carrier = {
+    [Context.filter](ctx) {
+      const tag = ctx[scope];
+      return tag === undefined || tag === sessionScope;
+    },
+  };
+  assert.equal(installGroupHistoryTools({
+    on: (...listener) => pluginCtx.on(...listener),
+    tools: { register() {} },
+    systemPrompt: { context() {} },
+  }, { registry }), true);
+
+  // The premise of this test, spelled out: the same carrier drops a plain
+  // listener on the tagged context, so a Session event only arrives globally.
+  const plain = [];
+  pluginCtx.on('session/event', () => plain.push('session/event'));
+  pluginCtx.on('session/disposed', () => plain.push('session/disposed'));
+
+  const session = { id: 'group-session', events: [] };
+  const close = registry.open(session.id, 'group-rpc', { store, groupId: 'g1' });
+  const dispatch = (name, event) => {
+    const args = event ? [session, event] : [session];
+    if (event) session.events.push(event);
+    for (const callback of [...root.events.dispatch('emit', [carrier, name, ...args])]) callback(...args);
+  };
+  dispatch('session/event', { type: 'turn/start', data: { turn: 1 } });
+  dispatch('session/event', { type: 'user/message', data: { source: { kind: 'user', rpcId: 'group-rpc' } } });
+  assert.deepEqual(plain, []);
+  // The archive becomes reachable only if the event was observed: the tool
+  // refuses every Session whose access was never granted.
+  assert.deepEqual(await createGroupHistoryTools(registry)[0].execute({}, { agent: { session } }), { groupId: 'g1' });
+
+  // A disposed Session must lose the access too, so `session/disposed` is
+  // global for the same reason as the event above.
+  dispatch('session/disposed');
+  assert.equal(registry.resolve(session), null);
+  assert.deepEqual(plain, []);
+  close();
 });

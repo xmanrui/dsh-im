@@ -680,6 +680,22 @@ function targetService(sends, targets) {
   };
 }
 
+test('session sync guards model answers and preserves the user’s own text', async () => {
+  const sends = [];
+  const coordinator = createSessionSyncCoordinator({
+    deliveryService: deliveryService(sends),
+    loadSettings: settings({ mirrorUserInput: true }),
+  });
+  const raw = '<antml:function_calls><antml:invoke name="internal_tool">';
+  for (const event of [turnStart(), userMessage(raw), assistantMessage(0, raw), turnEnd()]) {
+    await coordinator.enqueue('session-1', event);
+  }
+  assert.equal(sends.length, 2);
+  assert.equal(sends[0].text, raw);
+  assert.match(sends[1].text, /已隐藏/);
+  assert.doesNotMatch(sends[1].text, /internal_tool/);
+});
+
 /** Drive one completed scheduled turn: no echo, only the final answer. */
 async function scheduledTurn(coordinator, text, sessionId = 'session-1', turn = 1) {
   void coordinator.enqueue(sessionId, { type: 'turn/start', data: { turn } });

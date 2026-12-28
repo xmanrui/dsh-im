@@ -19,6 +19,7 @@ export const DINGTALK_RECENT_OUTBOUND_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 export const DINGTALK_RECENT_OUTBOUND_TEXT_LIMIT = 8_000;
 export const DINGTALK_RECENT_OUTBOUND_MATCH_TOLERANCE_MS = 15_000;
 const AUTHOR_LIMIT = 500;
+const OUTBOUND_PRESENTATIONS = new Set(['dingtalk-card', 'dingtalk-text', 'robot-text']);
 
 function nonEmptyString(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -53,11 +54,15 @@ function normalizeRecentOutboundMessage(value) {
   const sentAt = timestampMs(value.sentAt);
   const completedAt = timestampMs(value.completedAt) ?? sentAt;
   if (!conversationKey || !text || sentAt === null || completedAt === null) return null;
+  const presentation = OUTBOUND_PRESENTATIONS.has(value.presentation) ? value.presentation : null;
+  const cardInstanceId = presentation === 'dingtalk-card' && nonEmptyString(value.cardInstanceId);
   return {
     conversationKey,
     text,
     sentAt,
     completedAt: Math.max(sentAt, completedAt),
+    ...(presentation ? { presentation } : {}),
+    ...(cardInstanceId ? { cardInstanceId } : {}),
     providerMessageIds: providerMessageIds(value.providerMessageIds),
   };
 }
@@ -257,6 +262,8 @@ export class DingtalkStateStore {
   async rememberOutboundMessage({
     conversationKey,
     text,
+    presentation,
+    cardInstanceId,
     sentAt = Date.now(),
     completedAt = Date.now(),
     providerMessageIds: messageIds = [],
@@ -264,6 +271,8 @@ export class DingtalkStateStore {
     const entry = normalizeRecentOutboundMessage({
       conversationKey,
       text,
+      presentation,
+      cardInstanceId,
       sentAt,
       completedAt,
       providerMessageIds: messageIds,
@@ -289,7 +298,9 @@ export class DingtalkStateStore {
       .filter((entry) => entry.conversationKey === key);
     const quotedIds = providerMessageIds([processQueryKey, messageId]);
     for (const quotedId of quotedIds) {
-      const exact = active.filter((entry) => entry.providerMessageIds.includes(quotedId));
+      // Older snapshots kept the local card tracking id in providerMessageIds.
+      const exact = active.filter((entry) => entry.cardInstanceId === quotedId
+        || entry.providerMessageIds.includes(quotedId));
       if (exact.length === 1) return exact[0].text;
       if (exact.length > 1) return null;
     }

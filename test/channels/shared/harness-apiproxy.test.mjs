@@ -432,6 +432,39 @@ test('ask uses an initially empty in-process mux and correlates replies with its
   assert.equal(host.streams.size, 0, 'ask completion must dispose its mux subscription');
 });
 
+test('reasoning alone is empty even with tools on another turn, but this turn’s tools still count', async () => {
+  for (const activity of [
+    null,
+    { type: 'tool/call', data: { name: 'read' } },
+    { type: 'tool/result', data: { callId: 'call' } },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', name: 'read' }] } } },
+    { type: 'tool/ptc-dispatch-start', data: { subCallId: 'subcall', name: 'read' } },
+    { type: 'tool/code-dispatch-start', data: { subCallId: 'code', name: 'read' } },
+  ]) {
+    const host = hostFixture();
+    host.onPrompt = (rpcId) => {
+      const events = [
+        { type: 'turn/start', data: { turn: 2 } },
+        { type: 'user/message', data: { turn: 2, source: { rpcId } } },
+        { type: 'tool/call', data: { turn: 1, name: 'other' } },
+        { type: 'assistant/message', data: { turn: 2, step: 1, message: {
+          content: [{ type: 'reasoning', text: 'private reasoning' }],
+        } } },
+        ...(activity ? [{ type: activity.type, data: { turn: 2, ...activity.data } }] : []),
+        { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+      ];
+      events.forEach((event, seq) => host.append({ ...event, seq }));
+    };
+    const answer = localClient(host.apiProxy).ask('session', 'hello', {
+      onInteraction: () => {}, finalAnswerOnly: true, timeoutMs: 1_000,
+    });
+    if (activity) assert.equal(await answer, '本轮处理已结束，没有文本回复。');
+    else await assert.rejects(answer, { code: 'model-empty-response' });
+    assert.equal(host.prompts.length, 1);
+    assert.equal(host.streams.size, 0);
+  }
+});
+
 for (const finalAnswerOnly of [false, true]) {
 for (const finalText of ['Answer', '']) {
   test(`ask selects final text without losing progress (finalOnly=${finalAnswerOnly}, empty=${!finalText})`, async () => {

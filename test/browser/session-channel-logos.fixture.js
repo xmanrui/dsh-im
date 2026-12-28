@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { installSessionChannelLogos } from '../../plugin-src/client/session-channel-logos.js';
-import { SESSION_CHANNEL_LABELS } from '../../src/channels/shared/session-channel-labels.mjs';
+import { SESSION_CHANNEL_LABELS, SESSION_CHANNEL_PROJECTION } from '../../src/channels/shared/session-channel-labels.mjs';
 
 const h = React.createElement;
 const checks = [];
@@ -27,11 +27,24 @@ const initial = Object.entries(SESSION_CHANNEL_LABELS).map(([channel, labels], i
 }));
 initial.push({ id: 'web', title: '普通 Web 会话' });
 let rows = initial;
+let catalog = { byId: {} };
+const listeners = new Set();
+const sessions = {
+  getSnapshot: () => catalog,
+  subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+};
+function publish(byId) {
+  catalog = { byId };
+  for (const listener of listeners) listener();
+}
+const summary = (title, channel) => ({ title, projectionValues: { [SESSION_CHANNEL_PROJECTION]: channel } });
+let searchTitle = '飞书 · 分析客户反馈';
 let selected = 'weixin';
 let expanded = true;
 let editing = false;
 let unsupported = false;
 let productionNames = false;
+let marquee = false;
 let opens = 0;
 let menus = 0;
 const root = createRoot(document.getElementById('app'));
@@ -41,14 +54,17 @@ function render() {
       h('header', null, h('strong', null, 'DeepSeek Harness'), h('small', null, '会话列表 · Logo 展示验证')),
       h('div', { className: 'workspace' }, '⌄  dsh-im'),
       h('div', { role: 'tree' }, expanded ? rows.map((row) => h('div', {
-        key: row.id, id: `row-${row.id}`,
+        key: row.id, id: `row-${row.id}`, 'data-row-key': `session:${row.sessionId ?? row.id}`,
         className: `${unsupported ? 'future-unknown-row' : productionNames ? '_dsh_sessionRow' : '_sessionRow_dsh_104'} ${selected === row.id ? 'selected' : ''}`,
         role: 'treeitem', 'aria-selected': selected === row.id, draggable: true,
         onClick: () => { opens += 1; selected = row.id; render(); },
       },
       h('span', { className: 'status', 'aria-label': '已完成' }, '·'),
-      h('span', { className: productionNames ? '_dsh_title' : '_title_dsh_170', id: `title-${row.id}` },
-        editing && row.id === 'weixin' ? h('input', { defaultValue: row.title, 'aria-label': '重命名' }) : row.title),
+      h('span', {
+        className: (productionNames ? '_dsh_title' : '_title_dsh_170') + (marquee ? ' _dsh_text' : ''),
+        id: `title-${row.id}`,
+      }, editing && row.id === 'weixin' ? h('input', { defaultValue: row.title, 'aria-label': '重命名' })
+        : marquee ? h('span', { className: '_dsh_travel' }, row.title) : row.title),
       h('span', { className: 'time' }, '刚刚'),
       h('button', { 'aria-label': `会话操作 ${row.title}`, onClick: (event) => { event.stopPropagation(); menus += 1; } }, '⋯')))
         : null)),
@@ -59,9 +75,9 @@ function render() {
       h('div', { className: 'message' }, h('strong', null, '聊天正文保持原样'),
         h('p', { id: 'chat-prefix' }, '微信 · 这是一条普通聊天消息'), h('div', { id: 'stream' })),
       h('section', { className: 'search' }, h('h2', null, '搜索结果'),
-        h('button', { id: 'search-row', className: '_searchResultRow_dsh_25', role: 'treeitem', 'aria-selected': false },
+        h(marquee ? 'div' : 'button', { id: 'search-row', className: '_searchResultRow_dsh_25', role: 'treeitem', 'aria-selected': false },
           h('span', { className: '_searchResultHeading_dsh_305' },
-            h('span', { id: 'search-title', className: '_searchResultTitle_dsh_313' }, '飞书 · 分析客户反馈')),
+            h('span', { id: 'search-title', className: '_searchResultTitle_dsh_313' }, searchTitle)),
           h('small', null, 'dsh-im · 找到一条相关会话'))),
       h('p', { className: 'note' }, '测试页面，非运行中的 DSH 会话。'))));
 }
@@ -75,7 +91,7 @@ async function run() {
   await until(() => title('weixin'), 'React fixture did not mount');
   const originalNode = title('weixin').firstChild;
   const originalText = title('weixin').textContent;
-  let dispose = installSessionChannelLogos();
+  let dispose = installSessionChannelLogos(document, sessions);
   await until(decorated, 'channel logos did not load');
   assert(title('weixin').firstChild === originalNode && title('weixin').textContent === originalText, 'React text was changed');
   assert(!title('web').hasAttribute(mark) && !document.getElementById('chat-prefix').hasAttribute(mark), 'unrelated text was decorated');
@@ -180,6 +196,85 @@ async function run() {
   await until(decorated, 'production CSS-module names did not resume');
   checks.push('collapse/expand, detached-node cleanup, production/dev CSS modules, unsupported-structure fallback');
 
+  // DSH 0.2.3 measures the outer cell, then translates only its travel span.
+  marquee = true;
+  rows = initial.map((row) => row.id === 'weixin' ? { ...row, title: `微信 · ${longTitle}` } : row);
+  render();
+  await until(() => initial.slice(0, -1).every((row) =>
+    title(row.id)?.firstElementChild?.getAttribute(mark) === row.channel), 'MarqueeText logos missing');
+  const cell = title('weixin');
+  const travel = cell.firstElementChild;
+  const distance = cell.scrollWidth - cell.clientWidth;
+  assert(!cell.hasAttribute(mark) && distance > 8, 'marquee viewport was covered or lost its overflow');
+  assert(getComputedStyle(travel, '::after').textOverflow === 'ellipsis', 'missing resting ellipsis');
+  assert(document.getElementById('search-title').getAttribute(mark) === 'feishu', 'DIV search result lost its logo');
+  cell.setAttribute('data-marquee', '');
+  travel.style.transform = `translateX(-${distance}px)`;
+  const visual = getComputedStyle(travel, '::after');
+  const end = travel.getBoundingClientRect().left + parseFloat(visual.left) + parseFloat(visual.width);
+  assert(visual.textOverflow !== 'ellipsis' && parseFloat(visual.width) >= visibleWidth - 1,
+    'MarqueeText clips the replacement');
+  assert(end > cell.getBoundingClientRect().left && end <= cell.getBoundingClientRect().right + 1,
+    'MarqueeText tail is outside the viewport');
+  travel.style.removeProperty('transform');
+  cell.removeAttribute('data-marquee');
+  assert(getComputedStyle(travel, '::after').textOverflow === 'ellipsis', 'ellipsis did not return');
+
+  travel.className = '_dsh_unknown';
+  await tick();
+  assert(!cell.hasAttribute(mark) && !travel.hasAttribute(mark), 'unknown nested span was covered');
+  travel.className = '_dsh_travel';
+  await until(() => travel.hasAttribute(mark), 'travel span was not restored');
+  travel.contentEditable = 'true';
+  await tick();
+  assert(!cell.hasAttribute(mark) && !travel.hasAttribute(mark), 'editable travel span was covered');
+  travel.removeAttribute('contenteditable');
+  await until(() => travel.hasAttribute(mark), 'logo did not return after editing');
+  marquee = false;
+  rows = initial;
+  render();
+  await until(decorated, 'plain titles did not recover from MarqueeText');
+  assert(!travel.hasAttribute(mark), 'detached travel span retained its logo');
+  checks.push('MarqueeText overflow, moving tail, editing, unknown markup, cleanup, DIV search results');
+
+  // The Host's channel projection is independent of the persisted title.
+  rows = initial.map((row) => row.id === 'feishu' ? { ...row, title: '红薯' }
+    : row.id === 'web' ? { ...row, title: '微信 · 普通网页会话' } : row);
+  searchTitle = '红薯';
+  publish({ web: summary('微信 · 普通网页会话', null) });
+  render();
+  await until(() => title('feishu').textContent === '红薯' && !title('feishu').hasAttribute(mark),
+    'missing projection covered manual title');
+  const renamed = title('feishu').firstChild;
+  publish({ ...catalog.byId, feishu: summary('红薯', 'feishu') });
+  await until(() => title('feishu').getAttribute(mark) === 'feishu'
+    && document.getElementById('search-title').getAttribute(mark) === 'feishu', 'late projection was missed');
+  assert(!title('web').hasAttribute(mark), 'prefixed Web title overrode its real origin');
+  assert(title('feishu').firstChild === renamed && !title('feishu').hasAttribute(text)
+    && getComputedStyle(title('feishu'), '::before').display === 'inline-block',
+    'clean title text was covered or replaced');
+  publish({ ...catalog.byId, other: summary('红薯', null) });
+  await until(() => !document.getElementById('search-title').hasAttribute(mark), 'ambiguous search borrowed a logo');
+  const feishuRow = document.getElementById('row-feishu');
+  feishuRow.setAttribute('data-row-key', 'session:other');
+  await until(() => !title('feishu').hasAttribute(mark), 'recycled Web row retained a logo');
+  feishuRow.setAttribute('data-row-key', 'session:feishu');
+  await until(() => title('feishu').hasAttribute(mark), 'returning session lost its logo');
+  marquee = true;
+  rows = rows.map((row) => row.id === 'feishu' ? { ...row, title: 'Slack · ' + longTitle } : row);
+  render();
+  await until(() => title('feishu').firstElementChild?.getAttribute(mark) === 'feishu',
+    'user label overrode real IM channel');
+  assert(!title('feishu').firstElementChild.hasAttribute(text)
+    && title('feishu').scrollWidth > title('feishu').clientWidth, 'clean marquee lost title or overflow');
+  marquee = false;
+  rows = initial;
+  searchTitle = '飞书 · 分析客户反馈';
+  publish({});
+  render();
+  await until(decorated, 'legacy titles did not recover');
+  checks.push('manual rename, late projection, Web labels, duplicate search, row recycling, clean marquee');
+
   let titleMutations = 0;
   const observer = new MutationObserver((records) => { titleMutations += records.length; });
   observer.observe(title('weixin'), { attributes: true, childList: true, characterData: true, subtree: true });
@@ -190,11 +285,12 @@ async function run() {
   document.getElementById('stream').textContent = '';
   checks.push('chat streaming does not rewrite title rows');
 
-  const secondDispose = installSessionChannelLogos();
+  const secondDispose = installSessionChannelLogos(document, sessions);
   assert(document.querySelectorAll('[data-plugin-css="dsh-im-session-channel-logos"]').length === 1, 'duplicate styles installed');
   dispose();
   assert(decorated(), 'one consumer disposed another consumer');
   secondDispose();
+  assert(listeners.size === 0, 'session subscription leaked');
   assert(!document.querySelector(`[${mark}]`), 'unload did not restore text');
   assert(!document.querySelector('[data-plugin-css="dsh-im-session-channel-logos"]'), 'unload left a stylesheet');
   render();
@@ -204,7 +300,7 @@ async function run() {
 
   const RealImage = window.Image;
   window.Image = class BlockedImage { set src(value) { this.value = value; } };
-  dispose = installSessionChannelLogos();
+  dispose = installSessionChannelLogos(document, sessions);
   await tick();
   assert(!title('weixin').hasAttribute(mark), 'a blocked logo hid its text fallback');
   dispose();
@@ -213,7 +309,7 @@ async function run() {
 
   selected = 'weixin';
   render();
-  dispose = installSessionChannelLogos();
+  dispose = installSessionChannelLogos(document, sessions);
   await until(decorated, 'reload did not restore all logos');
   assert(errors.length === 0, `browser/React errors: ${errors.join('; ')}`);
   document.body.dataset.result = 'passed';

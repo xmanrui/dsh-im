@@ -93,3 +93,42 @@ export function harnessAnswerForQuestion(question, text) {
     ...(custom.length > 0 ? { custom: custom.join('、') } : {}),
   };
 }
+
+/** A synced question belongs to the Host. Withdrawing the IM route must
+ * leave the Web answerer and the enclosing turn alive. */
+export function trackSyncedQuestion(interaction, { signal, completion, validate, watchRoute }, {
+  runtimeSignal, current, clear, canReceive, logger, channel,
+}) {
+  const finish = () => current() && clear();
+  const withdraw = () => {
+    if (!finish()) return;
+    void Promise.resolve().then(() => interaction.withdraw?.()).catch(() => {
+      logger.warn?.(`[dsh-im:${channel}] synced question withdrawal failed`);
+    });
+  };
+  const valid = async () => {
+    if (!current()) return false;
+    try {
+      await validate();
+      if (current() && !signal?.aborted && !runtimeSignal?.aborted
+        && canReceive()) return true;
+    } catch { /* A changed or unreadable route cannot receive another question. */ }
+    withdraw();
+    return false;
+  };
+  signal?.addEventListener('abort', finish, { once: true });
+  runtimeSignal?.addEventListener('abort', withdraw, { once: true });
+  if (completion) Promise.resolve(completion).then(finish, finish);
+  const unwatch = watchRoute?.(withdraw, valid);
+  return {
+    valid, withdraw,
+    async beforeDispatch() {
+      if (!await valid()) throw Object.assign(new Error('Question expired'), { code: 'interaction-not-pending' });
+    },
+    dispose: () => {
+      signal?.removeEventListener('abort', finish);
+      runtimeSignal?.removeEventListener('abort', withdraw);
+      unwatch?.();
+    },
+  };
+}

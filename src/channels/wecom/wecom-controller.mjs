@@ -297,10 +297,10 @@ export class WecomController {
       try {
         await this.#startRuntime(config, normalizedSecret);
         this.#errors.delete(identity.botId);
-      } catch {
+      } catch (error) {
         this.#errors.set(
           identity.botId,
-          safeError('connection-failed', t('企业微信机器人已绑定，消息连接暂未就绪。')),
+          this.#failure(error, 'connection-failed', t('企业微信机器人已绑定，消息连接暂未就绪。')),
         );
         this.#logger.warn?.(`[dsh-im:wecom] bot ${identity.botId} credential connection failed`);
       }

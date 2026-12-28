@@ -21,6 +21,8 @@ import { installDeliveryHttp } from './delivery-http.mjs';
 import { createDeliveryService } from './delivery-service.mjs';
 import { createDsBotClient } from './ds-bot-client.mjs';
 import { installDsBotQuestionSync } from './ds-bot-question-sync.mjs';
+import { installDsBotNoticeSync } from './ds-bot-notice-sync.mjs';
+import { secretRequestFormCard } from '../../src/channels/feishu/feishu-cards.mjs';
 import { installInboundTtlRpc } from './inbound-ttl-rpc.mjs';
 import { installDeliverySyncRpc } from './delivery-sync-rpc.mjs';
 import { installSidebarSettingsRpc } from './sidebar-settings.mjs';
@@ -28,7 +30,7 @@ import { installInjectedContext } from './injected-context.mjs';
 import { installSessionSyncCoordinator } from './session-sync-coordinator.mjs';
 import { deliverySwitchesOff } from '../../src/channels/shared/delivery-sync-settings.mjs';
 import { getDeliverySyncSettingsStore } from '../../src/channels/shared/delivery-sync-settings-store.mjs';
-import { installSessionTitlePrefix } from './session-title-prefix.mjs';
+import { sessionChannelProjection } from './session-channel-projection.mjs';
 import { installUpdateRpc } from './update-rpc.mjs';
 import { installChannelListRpc } from './channel-list-rpc.mjs';
 import { rootScope } from './root-scope.mjs';
@@ -115,21 +117,20 @@ export function createImHostPlugin(internals = {}) {
       const deliveryService = makeDeliveryService({
         unavailableSessionSyncChannels: unavailableSessionSyncChannels.map((channel) => channel === 'wecomApp' ? 'wecom-app' : channel),
         dsBot: createDsBotClient(ctx),
-      });
-      // The delivery switches are the master for everything that follows a Session
-      // through its targets: with both off, `listSessionSyncTargets` answers empty,
-      // so neither the coordinator nor a channel's own mirror (Feishu card) sends.
-      // A settings read failure must not disable delivery, so it falls through.
-      if (typeof deliveryService.listSessionSyncTargets === 'function') {
-        const rawListSessionSyncTargets = deliveryService.listSessionSyncTargets.bind(deliveryService);
-        deliveryService.listSessionSyncTargets = async (sessionId) => {
+        logger: typeof ctx?.logger === 'function' ? ctx.logger(name) : ctx?.logger,
+        sessionSyncDisabled: async () => {
           try {
-            if (deliverySwitchesOff(await getDeliverySyncSettingsStore(config).get())) return [];
+            return deliverySwitchesOff(await getDeliverySyncSettingsStore(config).get());
           } catch {
-            // keep the unwrapped behaviour
+            // As before, a settings read failure must not disable delivery.
+            return false;
           }
-          return rawListSessionSyncTargets(sessionId);
-        };
+        },
+      });
+      if (typeof deliveryService.withdrawSessionQuestions === 'function') {
+        ctx.on?.('dsh-im/session-unbind', (binding) => {
+          deliveryService.withdrawSessionQuestions(binding);
+        }, { global: true });
       }
       /** Sessions already reported, so the log stays one line per session. */
       const describedSessions = new Set();
@@ -151,6 +152,7 @@ export function createImHostPlugin(internals = {}) {
           contractVersion: 1,
           receiptVersion: 1,
           inboundVersion: 1,
+          cardVersion: 1,
           consumeInbound: (botId, options) => deliveryService.consumeInbound(botId, options),
           historyChecked: (botId, route, query, options) => deliveryService.historyChecked(botId, route, query, options),
           replyChecked: (botId, route, text, options) => deliveryService.replyChecked(botId, route, text, options),
@@ -161,6 +163,8 @@ export function createImHostPlugin(internals = {}) {
           describeConversationSync: (sessionId) => deliveryService.describeConversationSync(sessionId),
           describeBot: (botId) => deliveryService.describeBot(botId),
           sendChecked: (botId, targetId, text, options) => deliveryService.sendChecked(botId, targetId, text, options),
+          describeCardTarget: (botId, targetId, options) => deliveryService.describeCardTarget(botId, targetId, options),
+          deliverCard: (botId, targetId, text, options) => deliveryService.deliverCard(botId, targetId, text, options),
           send: (botId, targetId, text, options) => (
             deliveryService.send(botId, targetId, text, options)
           ),
@@ -194,18 +198,15 @@ export function createImHostPlugin(internals = {}) {
     // command menu a platform stores is already in the interface language.
     const hostLanguage = startHostLanguage(ctx, config);
     await hostLanguage?.ready;
-    const startTitlePrefix = (titleCtx) => {
-      // The installer owns its cleanup through ctx.effect(). Cordis startup
-      // callbacks must not return its controller object as an effect.
-      installSessionTitlePrefix(titleCtx, {
-        logger: typeof titleCtx?.logger === 'function'
-          ? titleCtx.logger('dsh-im:session-title') : (titleCtx?.logger ?? console),
-      });
+    // The registry owns the registration's lifetime. A projection reads
+    // committed events without appending anything to the Session.
+    const registerChannel = async (projectionCtx) => {
+      await projectionCtx.sessionProjections.register(sessionChannelProjection);
     };
     if (typeof ctx?.inject === 'function') {
-      ctx.inject(['sessions'], startTitlePrefix);
-    } else if (ctx?.sessions && typeof ctx.on === 'function') {
-      startTitlePrefix(ctx);
+      ctx.inject(['sessionProjections'], registerChannel);
+    } else if (ctx?.sessionProjections) {
+      await registerChannel(ctx);
     }
     if (typeof ctx?.inject === 'function') {
       ctx.inject(['tools', 'systemPrompt'], (artifactCtx) => {
@@ -281,6 +282,11 @@ export function createImHostPlugin(internals = {}) {
           config,
         });
         installDsBotQuestionSync(ctx, deliveryService, { logger });
+        installDsBotNoticeSync(ctx, deliveryService, {
+          logger,
+          // Feishu renders a real input; every other channel keeps the text.
+          channelCards: { feishu: secretRequestFormCard },
+        });
       } catch (error) {
         logger.error?.('[dsh-im] failed to activate Session sync; continuing with channels', error);
       }

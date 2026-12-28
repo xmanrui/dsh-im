@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { t } from '../shared/i18n.mjs';
+import { normalizeQqVoiceSettings } from './voice-settings.mjs';
 
 const EMPTY_DOCUMENT = Object.freeze({ version: 1, bots: Object.freeze([]) });
 
@@ -38,6 +39,8 @@ export function maskQqAppId(appId) {
 
 function normalizeBot(value) {
   if (!value || typeof value !== 'object') return null;
+  if (value.consumerMode !== undefined && value.consumerMode !== 'standalone'
+    && value.consumerMode !== 'external-consumer') return null;
   const appId = cleanString(value.appId);
   const ownerUserOpenid = cleanString(value.ownerUserOpenid);
   const botId = safeBotId(value.botId);
@@ -47,16 +50,27 @@ function normalizeBot(value) {
   if (derived.botId !== botId || derived.secretRef !== secretRef) return null;
   return Object.freeze({
     botId,
+    consumerMode: value.consumerMode ?? 'standalone',
     appId,
     secretRef,
     ownerUserOpenid,
     createdAt: cleanString(value.createdAt) ?? new Date().toISOString(),
     connectedAt: cleanString(value.connectedAt),
+    ...(value.voice ? { voice: Object.freeze(normalizeQqVoiceSettings(value.voice)) } : {}),
   });
 }
 
+// A v1 reader drops consumerMode and starts a standalone bridge for every
+// account. Keep standalone files backward compatible, but make older readers
+// reject the entire document whenever any account has opted into exclusivity.
+function botDocument(bots) {
+  const version = bots.some((bot) => bot.consumerMode === 'external-consumer') ? 2 : 1;
+  return Object.freeze({ version, bots: Object.freeze(bots) });
+}
+
 function normalizeDocument(value) {
-  if (!value || value.version !== 1 || !Array.isArray(value.bots)) return null;
+  if (!value || ![1, 2].includes(value.version) || !Array.isArray(value.bots)) return null;
+  if (value.version === 2 && value.bots.some((bot) => bot?.consumerMode === undefined)) return null;
   const bots = value.bots.map(normalizeBot);
   if (bots.some((bot) => bot === null)) return null;
   const ids = new Set();
@@ -68,7 +82,7 @@ function normalizeDocument(value) {
     appIds.add(bot.appId);
     refs.add(bot.secretRef);
   }
-  return Object.freeze({ version: 1, bots: Object.freeze(bots) });
+  return botDocument(bots);
 }
 
 export class QqConfigStore {
@@ -109,6 +123,7 @@ export class QqConfigStore {
   async save(value) {
     const normalized = normalizeBot(value);
     if (!normalized) throw new Error('Refusing to persist incomplete QQ bot data');
+    const preserveMode = value.consumerMode === undefined;
     return this.#mutate((bots) => {
       const appCollision = bots.find(
         (bot) => bot.appId === normalized.appId && bot.botId !== normalized.botId,
@@ -118,9 +133,16 @@ export class QqConfigStore {
       );
       if (appCollision || refCollision) throw new Error('Duplicate QQ bot identity');
       const index = bots.findIndex((bot) => bot.botId === normalized.botId);
-      if (index === -1) bots.push(normalized);
-      else bots[index] = normalized;
-      return structuredClone(normalized);
+      // Credential and QR rebinds replace the connection details only.
+      const previous = bots[index];
+      const saved = Object.freeze({
+        ...normalized,
+        ...(preserveMode && previous ? { consumerMode: previous.consumerMode } : {}),
+        ...(previous?.voice && !normalized.voice ? { voice: previous.voice } : {}),
+      });
+      if (index === -1) bots.push(saved);
+      else bots[index] = saved;
+      return structuredClone(saved);
     });
   }
 
@@ -152,7 +174,7 @@ export class QqConfigStore {
     const operation = this.#writeQueue.then(async () => {
       const bots = [...this.#value.bots];
       result = mutator(bots);
-      const document = Object.freeze({ version: 1, bots: Object.freeze(bots) });
+      const document = botDocument(bots);
       await this.#write(document);
       this.#value = document;
     });

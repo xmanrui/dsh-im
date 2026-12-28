@@ -2,11 +2,13 @@ import * as React from 'react';
 import { h } from './i18n.js';
 import { SET_MESSAGE_MODE_ENDPOINT, normalizeBusyMessageMode } from '../../src/channels/shared/message-mode.mjs';
 import { normalizeFeishuStepCardPanels } from '../../src/channels/feishu/step-push-mode.mjs';
+import { normalizeQqVoiceSettings, QQ_VOICE_MAX_SECONDS, SET_QQ_VOICE_ENDPOINT } from '../../src/channels/qq/voice-settings.mjs';
 import {
   normalizeReplyContent,
   SET_REPLY_CONTENT_ENDPOINT,
 } from '../../src/channels/shared/reply-content.mjs';
 import { FEISHU_ENDPOINTS } from './channels/feishu/api.js';
+import { DINGTALK_ENDPOINTS } from './channels/dingtalk/api.js';
 
 /** The three switches every channel shares, in the order they are shown. */
 const REPLY_CONTENT_ROWS = Object.freeze([
@@ -21,23 +23,54 @@ function settingsFromResult(result, botId) {
   if (!bot) throw new Error('找不到要修改的机器人。');
   return {
     busyMessageMode: normalizeBusyMessageMode(bot.busyMessageMode),
+    streamingCard: bot.streamingCard !== false,
     stepCardPanels: normalizeFeishuStepCardPanels(bot.stepCardPanels),
     replyContent: normalizeReplyContent(bot.replyContent),
+    voice: normalizeQqVoiceSettings(bot.voice),
   };
 }
 
 const SAVE_ENDPOINTS = Object.freeze({
   busyMessageMode: SET_MESSAGE_MODE_ENDPOINT,
   stepCardPanels: FEISHU_ENDPOINTS.setStepCardPanels,
+  streamingCard: DINGTALK_ENDPOINTS.setStreamingCard,
   replyContent: SET_REPLY_CONTENT_ENDPOINT,
+  voice: SET_QQ_VOICE_ENDPOINT,
 });
+
+function QqVoiceSettings({ id, voice, disabled, save }) {
+  const durations = new Set([5, 15, 30, QQ_VOICE_MAX_SECONDS, voice.maxSeconds]);
+  return h(React.Fragment, null,
+    h('div', { className: 'dim-botGeneralRow dim-botGeneralPanelRow' },
+      h('div', { className: 'dim-botGeneralText' },
+        h('label', { className: 'dim-botGeneralTitle', htmlFor: id }, 'QQ 语音气泡'),
+        h('p', { className: 'dim-botGeneralHelp', id: `${id}-description` },
+          '将短音频作为语音发送。超时长或无法转换时发送原文件。')),
+      h('div', { className: 'dim-botGeneralControl' },
+        h('input', {
+          id, type: 'checkbox', role: 'switch', className: 'dim-contextSwitch',
+          checked: voice.enabled, disabled, 'aria-label': 'QQ 语音气泡', 'aria-describedby': `${id}-description`,
+          onChange: (event) => void save('voice', { ...voice, enabled: event.target.checked }),
+        }))),
+    voice.enabled ? h('div', { className: 'dim-botGeneralRow dim-botGeneralPanelRow' },
+      h('label', { className: 'dim-botGeneralTitle', htmlFor: `${id}-limit` }, '语音时长上限（秒）'),
+      h('div', { className: 'dim-botGeneralControl' },
+        h('select', {
+          id: `${id}-limit`, value: voice.maxSeconds, disabled, 'aria-label': '语音时长上限（秒）',
+          onChange: (event) => void save('voice', { ...voice, maxSeconds: Number(event.target.value) }),
+        }, ...[...durations].sort((a, b) => a - b).map((value) => h('option', { key: value, value }, String(value)))),
+        h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+          h('path', { d: 'm4 6 4 4 4-4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' })))) : null);
+}
 
 export function BotGeneralSettingsPage({ channel, account, rpcCall }) {
   const modeId = React.useId();
   const [settings, setSettings] = React.useState(() => ({
     busyMessageMode: 'queue',
+    streamingCard: true,
     stepCardPanels: normalizeFeishuStepCardPanels(),
     replyContent: normalizeReplyContent(),
+    voice: normalizeQqVoiceSettings(),
   }));
   const [savedSettings, setSavedSettings] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
@@ -94,25 +127,31 @@ export function BotGeneralSettingsPage({ channel, account, rpcCall }) {
     }
   };
 
+  const selectRow = (id, label, help, value, onChange, ...options) => h('div', { className: 'dim-botGeneralRow' },
+    h('div', { className: 'dim-botGeneralText' },
+      h('label', { className: 'dim-botGeneralTitle', htmlFor: id }, label),
+      h('p', { className: 'dim-botGeneralHelp', id: `${id}-description` }, help)),
+    h('div', { className: 'dim-botGeneralControl' },
+      h('select', {
+        id, value, disabled: busy || savedSettings === null,
+        'aria-label': label, 'aria-describedby': `${id}-description`,
+        onChange: (event) => void onChange(event.target.value),
+      }, ...options),
+      h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'm4 6 4 4 4-4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }))));
+
   return h('section', { className: 'dim-botGeneralSettings', 'aria-label': '机器人通用设置', 'aria-busy': busy },
     h('div', { className: 'dim-botGeneralList' },
-      h('div', { className: 'dim-botGeneralRow' },
-        h('div', { className: 'dim-botGeneralText' },
-          h('label', { className: 'dim-botGeneralTitle', htmlFor: modeId }, '消息处理方式'),
-          h('p', { className: 'dim-botGeneralHelp', id: `${modeId}-description` }, mode === 'queue'
-            ? '当前任务结束后处理新消息'
-            : '将新消息补充到当前任务')),
-        h('div', { className: 'dim-botGeneralControl' },
-          h('select', {
-            id: modeId, value: mode, disabled: busy || savedSettings === null,
-            'aria-label': '消息处理方式',
-            'aria-describedby': `${modeId}-description`,
-            onChange: (event) => void save('busyMessageMode', event.target.value),
-          },
-          h('option', { value: 'queue' }, '排队'),
-          h('option', { value: 'steer' }, '插话')),
-          h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
-            h('path', { d: 'm4 6 4 4 4-4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' })))),
+      selectRow(modeId, '消息处理方式',
+        mode === 'queue' ? '当前任务结束后处理新消息' : '将新消息补充到当前任务',
+        mode, (value) => save('busyMessageMode', value),
+        h('option', { value: 'queue' }, '排队'),
+        h('option', { value: 'steer' }, '插话')),
+      channel === 'dingtalk' ? selectRow(`${modeId}-card`, '回复格式',
+        '提问或审批后的回答始终以纯文本单独发送。',
+        settings.streamingCard ? 'card' : 'text', (value) => save('streamingCard', value === 'card'),
+        h('option', { value: 'card' }, '流式卡片'),
+        h('option', { value: 'text' }, '纯文本')) : null,
       h('div', { className: 'dim-botGeneralRow dim-botGeneralPanelRow' },
         h('div', { className: 'dim-botGeneralText' },
           h('label', { className: 'dim-botGeneralTitle', htmlFor: `${modeId}-reply-content` }, '投递内容'),
@@ -135,6 +174,9 @@ export function BotGeneralSettingsPage({ channel, account, rpcCall }) {
             ...settings.replyContent, [field]: event.target.checked,
           }),
         })))),
+      channel === 'qq' ? h(QqVoiceSettings, {
+        id: `${modeId}-voice`, voice: settings.voice, disabled: busy || savedSettings === null, save,
+      }) : null,
       channel === 'feishu' ? [
         ['thinkingExpanded', '展开思考过程'],
         ['toolsExpanded', '展开工具摘要'],

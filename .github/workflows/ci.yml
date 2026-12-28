@@ -77,3 +77,6 @@ jobs:
           test/conversation-workspace-bind-recovery.test.mjs
           test/preset-workspaces.test.mjs
           test/channels/shared/qr-encoding.test.mjs
+
+      - name: Check WeCom WebSocket and subscription recovery
+        run: node --test test/channels/wecom/connection.test.mjs

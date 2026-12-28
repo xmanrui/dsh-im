@@ -205,3 +205,28 @@ for (const [channel, fixture] of Object.entries(channels)) {
     assert.deepEqual(persisted.pendingMessages ?? [], []);
   });
 }
+
+test('qq: a restart reports stale commands instead of applying them to the current Session', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-pending-qq-command-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const state = await new QqStateStore(join(directory, 'state.json')).load();
+  const key = 'c2c:owner';
+  await state.setSession(key, 'unchanged');
+  const commands = ['/new', '/new old title', '/compact', '/status'];
+  for (const [index, text] of commands.entries()) {
+    const message = channels.qq.message('old-' + index, text);
+    await state.putPendingMessage({
+      id: key + ':' + message.messageId, key, messageId: message.messageId, text,
+      kind: message.kind, senderId: message.senderId, target: message.replyTarget,
+      submitted: false, createdAt: new Date().toISOString(),
+    });
+  }
+  const sent = [];
+  const bridge = channels.qq.create({ harness: {}, state, send: (_, text) => sent.push(text) });
+  await bridge.waitForIdle();
+  assert.equal(sent.length, commands.length);
+  for (const text of sent) assert.match(text, /未自动重放/);
+  for (const [index] of commands.entries()) assert.equal(state.hasSeen('old-' + index), true);
+  assert.equal(state.sessionFor(key), 'unchanged');
+  assert.deepEqual(state.pendingMessages(), []);
+});

@@ -39,6 +39,7 @@ import {
 } from '../shared/harness-question.mjs';
 import { HarnessApprovalQueue } from '../shared/harness-approval.mjs';
 import { accumulateFinalAssistantText, AssistantTextAccumulator, textFromHarnessContent } from '../shared/harness-client.mjs';
+import { guardAssistantText } from '../shared/assistant-text-guard.mjs';
 import { registerSessionSyncMirror } from '../shared/session-sync-registry.mjs';
 import { extractCompletedTurnAnswer } from '../shared/deferred-delivery.mjs';
 import {
@@ -114,6 +115,7 @@ import {
   modelCard,
   presetCard,
   answeredQuestionCard,
+  answeredSecretCard,
   questionCard,
   sessionListCard,
   splitStepStreamCardBlocks,
@@ -1010,22 +1012,22 @@ export class FeishuHarnessBridge {
     return this.#stepPushMode;
   }
 
-  #isAddressed(event) {
-    if (event?.message?.chat_type === 'p2p') return true;
-    return this.#isMentioned(event);
-  }
-
-  /**
-   * Whether this message mentions the bot. Unlike #isAddressed — which answers
-   * "does this chat expect a reply at all" and is therefore always true in a
-   * direct chat — this asks the literal question, so a topic is only opened for
-   * a message the reader actually addressed to the bot.
-   */
+  // Only a literal mention can open a new topic or address another bot.
   #isMentioned(event) {
     const mentions = Array.isArray(event?.message?.mentions) ? event.message.mentions : [];
-    if (!this.#botOpenId) return mentions.length > 0;
+    if (!this.#botOpenId) return false;
     return mentions.some((mention) => mention?.id?.open_id === this.#botOpenId
       || mention?.open_id === this.#botOpenId);
+  }
+
+  #managedRoot(message) {
+    const threadId = nonEmptyString(message.thread_id);
+    if (!threadId) return null;
+    const root = this.#state.topicRootFor?.(threadId);
+    if (!root || !root.chatId || root.chatId !== message.chat_id) return null;
+    const rootId = nonEmptyString(message.root_id);
+    if (rootId && rootId !== root.rootMessageId) return null;
+    return nonEmptyString(root.rootMessageId);
   }
 
   /**
@@ -1039,17 +1041,13 @@ export class FeishuHarnessBridge {
    *   excluded: it is a menu request, not a question.
    * - Everything else stays in the chat's shared session.
    */
-  #resolveKey(event) {
+  #resolveKey(event, managedRoot, mentioned) {
     const messageId = nonEmptyString(event?.message?.message_id);
-    const threadId = nonEmptyString(event?.message?.thread_id);
-    if (threadId) {
-      const root = this.#state?.topicRootFor?.(threadId) ?? null;
-      if (root) return managedTopicKey(conversationScope(event), root.rootMessageId);
-      return conversationKey(event);
-    }
+    if (managedRoot) return managedTopicKey(conversationScope(event), managedRoot);
+    if (nonEmptyString(event.message.thread_id)) return conversationKey(event);
     if (this.#mentionTopicReply
       && messageId
-      && this.#isMentioned(event)
+      && mentioned
       && !isBareMentionMessage(event)) {
       return managedTopicKey(conversationScope(event), messageId);
     }
@@ -1222,12 +1220,12 @@ export class FeishuHarnessBridge {
     if (this.#signal?.aborted) return Promise.resolve();
     const messageId = nonEmptyString(event?.message?.message_id);
     if (!messageId) return Promise.resolve();
-    const addressed = this.#isAddressed(event);
+    const mentioned = this.#isMentioned(event);
     // Bot messages require a known, explicit group mention even in all-message mode.
     if (isBotSender(event) && (
       event?.message?.chat_type !== 'group'
       || !this.#botOpenId
-      || !addressed
+      || !mentioned
       || senderOpenId(event) === this.#botOpenId
     )) return Promise.resolve();
     if (!this.#accessPolicy && !isAllowedSender(event, this.#allowedSenderOpenIds)) {
@@ -1236,18 +1234,25 @@ export class FeishuHarnessBridge {
       this.#logger.warn?.('[dsh-feishu] ignored a message from a sender outside the legacy allowlist');
       return Promise.resolve();
     }
-    if (event?.message?.chat_type !== 'p2p'
-      && this.#groupResponseMode === FEISHU_GROUP_RESPONSE_MODES.MENTION
-      && !addressed) {
-      return Promise.resolve();
-    }
     if (this.#state.hasSeen(messageId) || this.#acceptedMessageIds.has(messageId)) {
       return Promise.resolve();
     }
 
     let key;
+    let addressed = event.message.chat_type === 'p2p' || mentioned;
     try {
-      key = this.#resolveKey(event);
+      // Admission and routing must agree on the same bot-owned thread. A
+      // thread_id alone never grants an exception to the group mention rule.
+      const managedRoot = this.#managedRoot(event.message);
+      if (!addressed && this.#groupResponseMode === FEISHU_GROUP_RESPONSE_MODES.MENTION) {
+        const sender = senderOpenId(event);
+        if (!this.#mentionTopicReply || !managedRoot || event.message.chat_type !== 'group'
+          || event.sender?.sender_type !== 'user' || !sender || sender === this.#botOpenId) {
+          return Promise.resolve();
+        }
+        addressed = true;
+      }
+      key = this.#resolveKey(event, managedRoot, mentioned);
     } catch {
       this.#status.messagesRejected += 1;
       this.#status.lastRejectedAt = new Date().toISOString();
@@ -1289,6 +1294,12 @@ export class FeishuHarnessBridge {
     if (!access.allowed) {
       this.#acceptedMessageIds.set(messageId, null);
       return this.#finishAccessDecision(event, messageId, access);
+    }
+    // Learn only from admitted messages. A native thread's first message
+    // has no root_id and is itself a valid reply anchor.
+    if (key.startsWith('group:') && key.includes(':thread:')) {
+      void this.#state.setThreadAnchor?.(key, nonEmptyString(event.message.root_id) ?? messageId)
+        .catch(() => this.#logger.warn?.('[dsh-feishu] failed to save thread reply anchor'));
     }
     // Register a managed-topic root only after access is allowed, so a
     // rejected or ignored question never reserves a candidate slot.
@@ -2522,6 +2533,30 @@ export class FeishuHarnessBridge {
     const action = nonEmptyString(actionValue.action)
       ?? nonEmptyString(event?.action?.action);
     if (!action) return Promise.resolve();
+    const messageId = nonEmptyString(event?.context?.open_message_id)
+      ?? nonEmptyString(event?.open_message_id)
+      ?? nonEmptyString(event?.message_id);
+    const route = messageId ? this.#cardKeys.get(messageId) : null;
+    const eventId = nonEmptyString(event?.event_id)
+      ?? nonEmptyString(event?.header?.event_id)
+      ?? nonEmptyString(event?.uuid)
+      ?? nonEmptyString(event?.header?.uuid);
+    // A secret callback can only address the exact private form we sent.
+    // Keep its value out of menu actions, chat history and deduplication keys.
+    if (route?.secret || action === 'secret_submit') {
+      const actor = nonEmptyString(event?.operator?.open_id)
+        ?? nonEmptyString(event?.operator?.operator_id?.open_id);
+      const chatId = nonEmptyString(event?.context?.open_chat_id)
+        ?? nonEmptyString(event?.open_chat_id) ?? nonEmptyString(event?.chat_id);
+      const secret = route?.secret;
+      if (!secret || actionValue.action !== 'secret_submit' || actionValue.requestId !== secret.requestId
+        || actor !== secret.actor || actor !== operatorOpenId || !this.canReceiveSecretCard(actor)
+        || (chatId && route.chatId !== actor && chatId !== route.chatId)) return Promise.resolve();
+      const entry = { ...route, messageId };
+      return this.#queueCardAction(entry, `secret:${messageId}`,
+        () => this.#submitSecret(entry, formValue.secret_value),
+        { lane: 'control', eventId, operatorOpenId });
+    }
     // select_static dropdown: resolve pickers to their target actions
     const option = callbackSingleOption(event?.action?.option)
       ?? (action.endsWith('_pick') ? callbackMultiOptionValues(event?.action?.options)[0] : null);
@@ -2550,10 +2585,6 @@ export class FeishuHarnessBridge {
               : action === 'steer_pick' && typeof option === 'string'
                 ? `steer:${option}`
                 : action;
-    const messageId = nonEmptyString(event?.context?.open_message_id)
-      ?? nonEmptyString(event?.open_message_id)
-      ?? nonEmptyString(event?.message_id);
-    const route = messageId ? this.#cardKeys.get(messageId) : null;
     const modelPage = route?.modelPage ?? 0;
     if (!route) {
       // A route is also the trusted direct/group scope for the unified policy.
@@ -2599,10 +2630,6 @@ export class FeishuHarnessBridge {
     const entry = { ...route, messageId, selections: multiValues, operatorOpenId, newSessionActionId, modelPage };
     const source = nonEmptyString(actionValue.source);
     const formText = nonEmptyString(formValue.steer_text);
-    const eventId = nonEmptyString(event?.event_id)
-      ?? nonEmptyString(event?.header?.event_id)
-      ?? nonEmptyString(event?.uuid)
-      ?? nonEmptyString(event?.header?.uuid);
     const identity = JSON.stringify({
       messageId,
       newSessionActionId,
@@ -2654,6 +2681,45 @@ export class FeishuHarnessBridge {
       eventId,
       operatorOpenId,
     });
+  }
+
+  canReceiveSecretCard(actor) {
+    return this.#interactionCards && !this.#signal?.aborted
+      && (this.#accessPolicy || this.#allowedSenderOpenIds.has('*') || this.#allowedSenderOpenIds.has(actor))
+      && evaluateInboundAccess(this.#accessPolicy, {
+        conversationType: 'direct', senderIds: actor, isCommand: true,
+      }).allowed;
+  }
+
+  rememberSecretCard(messageId, chatId, secret) {
+    this.#rememberCardRoute(messageId, chatId ?? secret.actor, { key: `p2p:${secret.actor}`, secret });
+    // Unbinding or settling on another device permanently invalidates this form.
+    secret.signal.addEventListener('abort', () => {
+      if (this.#cardKeys.get(messageId)?.secret === secret) this.#cardKeys.delete(messageId);
+      this.#signal?.removeEventListener('abort', secret.withdraw);
+    }, { once: true });
+    this.#signal?.addEventListener('abort', secret.withdraw, { once: true });
+  }
+
+  async #submitSecret({ messageId, chatId, secret }, value) {
+    if (this.#cardKeys.get(messageId)?.secret !== secret || !this.canReceiveSecretCard(secret.actor)) return;
+    const reply = (text) => this.#send(chatId, text, { replyTo: messageId });
+    if (typeof value !== 'string' || !value.trim()) return reply(t('请输入密钥后再提交。'));
+    let expired = false;
+    try {
+      await secret.submit(value, this.#signal, () => this.canReceiveSecretCard(secret.actor));
+    } catch (error) {
+      // Do not pass an upstream error (which could contain the input) to
+      // the generic failure handler. Retryable failures keep the form usable.
+      if (this.#signal?.aborted || secret.signal.aborted) return;
+      expired = error?.code === 'interaction-not-pending' || error?.code === 'secret-request-not-pending';
+      if (!expired) return reply(t('密钥提交失败，请在原卡片上重试。'));
+    }
+    secret.withdraw();
+    const card = answeredSecretCard({ name: secret.name, expired });
+    if (!await this.#patchCardMessage(chatId, messageId, card)) {
+      await reply(expired ? t('密钥请求已失效。') : t('✅ 已提交'));
+    }
   }
 
   #pruneCompletedCardActions(now = Date.now()) {
@@ -3364,10 +3430,12 @@ export class FeishuHarnessBridge {
 
   #rememberCardRoute(messageId, chatId, options) {
     if (!options.key || !messageId) return;
+    this.#cardKeys.get(messageId)?.secret?.withdraw();
     this.#cardKeys.delete(messageId);
     this.#cardKeys.set(messageId, {
       key: options.key,
       chatId,
+      secret: options.secret,
       conversationWorkspace: options.conversationWorkspace,
       menuContext: options.menuContext ?? null,
       sessionWorkspace: typeof options.sessionWorkspace === 'string' && options.sessionWorkspace
@@ -3385,7 +3453,10 @@ export class FeishuHarnessBridge {
     });
     if (this.#cardKeys.size > 200) {
       const oldest = this.#cardKeys.keys().next().value;
-      if (oldest !== undefined) this.#cardKeys.delete(oldest);
+      if (oldest !== undefined) {
+        this.#cardKeys.get(oldest)?.secret?.withdraw();
+        this.#cardKeys.delete(oldest);
+      }
     }
   }
 
@@ -4558,7 +4629,7 @@ export class FeishuHarnessBridge {
         arguments: typeof event.data?.arguments === 'string' ? event.data.arguments : '',
       }), { billable: false });
     } else if (type === 'assistant/message' && event.surfaceOp === 'append' && event.data?.interrupted !== true) {
-      const text = textFromHarnessContent(event.data?.message?.content);
+      const text = guardAssistantText(textFromHarnessContent(event.data?.message?.content));
       if (text.trim()) {
         mirror.assistant.setCanonical(event.data?.step, text);
         mirror.pendingStep = text;
@@ -4693,7 +4764,7 @@ export class FeishuHarnessBridge {
     if (type === 'assistant/message'
       && event.surfaceOp === 'append'
       && event.data?.interrupted !== true) {
-      const text = textFromHarnessContent(event.data?.message?.content);
+      const text = guardAssistantText(textFromHarnessContent(event.data?.message?.content));
       if (!text.trim()) return;
       round.assistant.setCanonical(event.data?.step, text);
       round.pendingStep = text;
@@ -5886,8 +5957,37 @@ export class FeishuHarnessBridge {
     };
   }
 
+  async #contextSenderName(event, snapshot) {
+    if (!snapshot?.config.fields.includes('senderName')) return;
+    const name = nonEmptyString(event.sender?.sender_name);
+    if (name) return name;
+
+    // Live events often carry only an ID. Read just this message, never a
+    // quoted message or another member's profile, and bound the optional lookup.
+    const messages = this.#client.im?.v1?.message;
+    if (typeof messages?.get !== 'function') return;
+    const messageId = event.message.message_id;
+    try {
+      const result = await waitForFeishuOperation((signal) => messages.get({
+        path: { message_id: messageId },
+        params: { with_sender_name: true },
+      }, { signal }), {
+        signal: this.#signal,
+        timeoutMs: Math.min(this.#requestTimeoutMs, 2_000),
+        stage: 'sender name lookup',
+      });
+      if (result?.code) return;
+      const item = result?.data?.items?.find((entry) => entry?.message_id === messageId);
+      return nonEmptyString(item?.sender?.sender_name);
+    } catch {
+      this.#signal?.throwIfAborted();
+      // Missing message-read permission must not prevent a normal turn.
+    }
+  }
+
   async #preparePrompt(event, key, message) {
     const snapshot = this.#acceptedMessageIds.get(event.message.message_id);
+    const senderName = await this.#contextSenderName(event, snapshot);
     const originalFiles = Array.isArray(message.files) ? [...message.files] : [];
     const originalImages = Array.isArray(message.images) ? [...message.images] : [];
     const build = async (input) => {
@@ -5903,6 +6003,7 @@ export class FeishuHarnessBridge {
       const enhanced = enhanceContextContent(original, snapshot, () => ({
         channel: 'feishu',
         senderId: senderOpenId(event),
+        senderName,
         chatId: event.message.chat_id,
         threadId: event.message.thread_id,
       }));
@@ -6074,6 +6175,7 @@ export class FeishuHarnessBridge {
     // 证明它是过程说明时才 flush 为 💬 消息。turn 结束时缓冲内剩余的即最终步
     // ——不直推，改为最终答案的富文本 post 内容，避免同一句话重复出现。
     let pendingStep = null;
+    const liveFinalAnswer = liveCot ? new AssistantTextAccumulator() : null;
     const flushPendingStep = async () => {
       if (!pendingStep) return;
       const note = pendingStep;
@@ -6112,6 +6214,7 @@ export class FeishuHarnessBridge {
       askOptions: {
         ...baseAskOptions,
         progressMode: liveCot ? 'live' : 'all',
+        ...(liveCot ? { finalAnswerOnly: true } : {}),
         // 提问/审批卡弹出前先定格当前过程卡，答案随之流到交互消息之后
         // 的新卡上（与主流式路径的 rotate 语义一致）。
         ...(streamingCard ? {
@@ -6126,9 +6229,9 @@ export class FeishuHarnessBridge {
           if (liveCot) {
             await cot.handle(update);
             if (update.type === 'assistant-message') {
-              pendingStep = update;
+              liveFinalAnswer.setCanonical(update.step, update.text);
             } else if (update.type === 'tool') {
-              pendingStep = null;
+              liveFinalAnswer.clear();
             }
             return;
           }
@@ -6186,7 +6289,7 @@ export class FeishuHarnessBridge {
     }
     markAskComplete(completed.sessionId);
     await cot?.finish();
-    const finalStepText = pendingStep ? pendingStep.text : null;
+    const finalStepText = liveCot ? liveFinalAnswer.text : pendingStep?.text;
     pendingStep = null;
     const finalText = (typeof finalStepText === 'string' && finalStepText.trim())
       ? finalStepText

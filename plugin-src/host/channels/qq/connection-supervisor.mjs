@@ -100,7 +100,10 @@ export class ConnectionSupervisor {
       this.#resolveReady?.(status);
       this.#resolveReady = null;
       const { configured, connected } = status.totals;
-      if (connected < configured) {
+      // Blocked accounts have a per-bot deadline. Keep probing the Harness
+      // normally without advertising fast retries or slowing down other bots.
+      const blocked = status.bots?.filter(bot => !bot.connected && bot.error?.code === 'qq-session-rejected').length ?? 0;
+      if (connected + blocked < configured) {
         const delay = this.#retryDelays[Math.min(this.#retryIndex, this.#retryDelays.length - 1)];
         this.#retryIndex += 1;
         this.#logger.warn?.(`[dsh-im:qq] ${connected}/${configured} bots connected; retrying in ${delay}ms`);

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { activeHarnessInteractionOwner, clearModelCatalogCache, hasActiveHarnessInteractionOwner, harnessToolCallFromEvent, HarnessInteractionError } from '../../src/channels/shared/harness-client.mjs';
 import { extractConnectionEvidence } from '../../src/channels/shared/connection-error.mjs';
+import { latestTurnEvents } from '../../src/channels/shared/session-log.mjs';
 import { harnessPeer } from './harness-peer.mjs';
 import { sameWorkspacePath } from '../../src/channels/shared/default-workspace.mjs';
 import { rootScope } from './root-scope.mjs';
@@ -63,13 +64,18 @@ function adoptionError(code, message) {
   return error;
 }
 
-function sessionEvents(session) {
-  if (typeof session?.snapshotEvents === 'function') {
-    const events = session.snapshotEvents();
-    if (Array.isArray(events)) return events;
+const INTERACTION_EVENTS = new Set([
+  'turn/start', 'turn/end', 'user/message', 'approval/asked', 'approval/decided',
+  'tool/call', 'tool/ptc-dispatch-start', 'tool/code-dispatch-start',
+]);
+
+function interactionEvents(session) {
+  if (typeof session?.snapshotEvents !== 'function' && !Array.isArray(session?.events)) return null;
+  const events = [];
+  for (const event of latestTurnEvents(session)) {
+    if (INTERACTION_EVENTS.has(event.type)) events.push(event);
   }
-  const events = session?.events;
-  return Array.isArray(events) ? events : null;
+  return events.reverse();
 }
 
 function matchesQuestions(value, pending) {
@@ -397,7 +403,7 @@ class ModernHarnessApi {
         };
       }
     }
-    const page = await this.#invoke('session', 'page', {
+    const page = await this.#invoke('session', 'events', {
       request: {
         address: { kind: 'session', sessionId },
         throughSeq: cursor,
@@ -466,6 +472,11 @@ class ModernHarnessApi {
   }
 
   #modelCatalog(signal) {
+    // DSH 0.3 moved the catalog to a separate controller. Check before dispatch so
+    // an access denial or provider failure never triggers a second request.
+    if (typeof this.#scope.get?.('modelController')?.catalog === 'function') {
+      return this.#invoke('models', 'catalog', {}, signal);
+    }
     return this.#invoke('session', 'modelCatalog', {}, signal);
   }
 
@@ -534,13 +545,22 @@ class ModernHarnessApi {
   #claimableAgent(agent) {
     const session = agent?.session;
     const sessionId = session?.id ?? agent?.id;
-    const events = sessionEvents(session);
+    const events = interactionEvents(session);
     if (typeof sessionId !== 'string' || !events) return null;
     return hasActiveHarnessInteractionOwner(
       this.#scope,
       sessionId,
       events,
     ) ? { sessionId, events } : null;
+  }
+
+  // A prompt sent to a Session waiting on another client cannot answer its
+  // question. Expose only that fact locally, never the question or its RPC id.
+  hasPendingQuestion(sessionId) {
+    for (const pending of this.#pendingQuestions.values()) {
+      if (pending.sessionId === sessionId) return true;
+    }
+    return false;
   }
 
   #questionFrame(pending) {
@@ -739,10 +759,12 @@ class ModernHarnessApi {
   #requestApproval(request, next) {
     const session = request?.agent?.session;
     const sessionId = session?.id ?? request?.agent?.id;
-    const events = sessionEvents(session);
+    const events = interactionEvents(session);
     if (typeof sessionId !== 'string' || !events) return next();
     const owner = activeHarnessInteractionOwner(this.#scope, sessionId, events);
-    if (owner && !owner.competitiveApprovals) return this.#requestExclusiveApproval(request, next);
+    if (owner && !owner.competitiveApprovals) {
+      return this.#requestExclusiveApproval(request, next, { sessionId, events });
+    }
     if (!owner && typeof this.#deliveryService?.presentSessionSyncApproval !== 'function') return next();
     const turnSignal = request.signal;
     if (turnSignal?.aborted) return Promise.resolve('cancelled');
@@ -853,9 +875,7 @@ class ModernHarnessApi {
     return result;
   }
 
-  #requestExclusiveApproval(request, next) {
-    const owner = this.#claimableAgent(request?.agent);
-    if (!owner) return next();
+  #requestExclusiveApproval(request, next, owner) {
     if (request.signal?.aborted) return Promise.resolve('cancelled');
     const claimed = new Set([...this.#pendingApprovals.values()].map((entry) => entry.approvalId));
     const decided = new Set();

@@ -109,6 +109,24 @@ test('runtime normalization turns group rules into addressed flags', () => {
   }).addressed, false);
 });
 
+test('a menu-picked /command@bot counts as a mention in a group', () => {
+  const options = { botId: 999, username: 'harness_bot' };
+  const mention = normalizeGroupTriggers({ defaults: { mode: 'mention' } });
+  const command = (text, extra = {}) => {
+    const built = update({ text });
+    built.message.entities = [{ type: 'bot_command', offset: 0, length: text.split(' ')[0].length }];
+    return normalizeTelegramUpdate({ ...built, message: { ...built.message, ...extra } }, {
+      ...options, groupTriggers: mention,
+    });
+  };
+  const picked = command('/status@harness_bot');
+  assert.equal(picked.addressed, true);
+  assert.equal(picked.content, '/status');
+  assert.equal(command('/status@Harness_Bot now').addressed, true, 'case-insensitive, with arguments');
+  assert.equal(command('/status@other_bot').addressed, false, 'a command for another bot is ignored');
+  assert.equal(command('/status').addressed, false, 'a bare command is not a mention');
+});
+
 test('group references parse without the network', () => {
   assert.deepEqual(parseGroupReference(' -1001234567890 '), {
     chatId: '-1001234567890', query: '-1001234567890', numeric: true,
@@ -189,4 +207,24 @@ test('settings projection hides removed chats and lists seen groups', () => {
     lastSeenAt: '2026-01-02T03:04:05.000Z',
     lastSenderName: 'Ann',
   }]);
+});
+
+test('service events require explicit opt-in even for all messages and still obey sender lists', () => {
+  const event = { chatId: GROUP, senderId: '111', service: true };
+  for (const mode of GROUP_TRIGGER_MODES) {
+    const scope = { mode, senders: ['111'] };
+    const config = normalizeGroupTriggers({ defaults: scope });
+    assert.equal(groupTriggerAddressed(config, { ...event, tagged: true }), false, mode);
+    const enabled = normalizeGroupTriggers({
+      defaults: { ...scope, serviceMessages: 'true' },
+      groups: { [GROUP]: { ...scope, serviceMessages: true } },
+    });
+    const restored = normalizeGroupTriggers(groupTriggersSettings(enabled));
+    assert.equal(groupTriggerAddressed(restored, event), mode !== 'off', mode);
+    assert.equal(groupTriggerAddressed(restored, { ...event, chatId: '-200' }), false);
+    assert.equal(groupTriggerAddressed(restored, { ...event, senderId: '222' }),
+      mode === 'all' || mode === 'mention');
+    assert.equal(groupTriggerAddressed(restored, { ...event, service: false }),
+      mode === 'all' || mode === 'all-list');
+  }
 });

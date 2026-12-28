@@ -242,6 +242,7 @@ function postContent(event, parsed = parsedMessageContent(event)) {
   const title = nonEmptyString(withoutMentions(parsed.title, event));
   if (title) lines.push(title);
   const imageKeys = [];
+  const files = [];
   for (const paragraph of Array.isArray(parsed.content) ? parsed.content : []) {
     if (!Array.isArray(paragraph)) continue;
     let visibleText = '';
@@ -250,6 +251,10 @@ function postContent(event, parsed = parsedMessageContent(event)) {
       if (tag === 'img') {
         const key = nonEmptyString(element?.image_key);
         if (key) imageKeys.push(key);
+      } else if (tag === 'file') {
+        const key = nonEmptyString(element?.file_key);
+        const name = nonEmptyString(element?.file_name);
+        if (key) files.push({ file_key: key, ...(name ? { file_name: name } : {}) });
       } else if (tag === 'text' || tag === 'a' || tag === 'link') {
         if (typeof element?.text === 'string') visibleText += element.text;
       }
@@ -261,6 +266,7 @@ function postContent(event, parsed = parsedMessageContent(event)) {
   return {
     text: lines.join('\n'),
     imageKeys,
+    files,
   };
 }
 
@@ -465,7 +471,13 @@ function feishuReplyTargetId(event) {
 
 function feishuReplyAttachments(messageType, parsed, post) {
   if (messageType === 'post') {
-    return (post?.imageKeys ?? []).map(() => ({ kind: 'image' }));
+    return [
+      ...(post?.imageKeys ?? []).map(() => ({ kind: 'image' })),
+      ...(post?.files ?? []).map((file) => ({
+        kind: 'file',
+        ...(file.file_name ? { name: file.file_name } : {}),
+      })),
+    ];
   }
   if (messageType === 'image') return [{ kind: 'image' }];
   if (messageType === 'file') {
@@ -599,7 +611,9 @@ export function extractInboundMessage(event, client) {
     ? nonEmptyString(parsed?.image_key)
     : null;
   const imageKeys = standaloneImageKey ? [standaloneImageKey] : post?.imageKeys ?? [];
-  const file = messageType === 'file' ? feishuFileSource(event, client, parsed) : null;
+  const files = messageType === 'file'
+    ? [feishuFileSource(event, client, parsed)].filter(Boolean)
+    : (post?.files ?? []).map((file) => feishuFileSource(event, client, file)).filter(Boolean);
   // A merged record is reference material, not command text. Resolve it lazily
   // through the same permission-checked message lookup as a quoted record;
   // never download its child resources (Feishu rejects those with 234043).
@@ -638,7 +652,7 @@ export function extractInboundMessage(event, client) {
         ? cardText
         : post?.text ?? '',
     images: imageKeys.map((key) => feishuImageSource(event, client, key)),
-    files: file ? [file] : [],
+    files,
     ...(replyTo ? { replyTo } : {}),
     ...(card ? { card } : {}),
   };

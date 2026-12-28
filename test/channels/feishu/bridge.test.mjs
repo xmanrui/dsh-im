@@ -1392,6 +1392,85 @@ test('bridge hands a native Feishu file source to the current Harness turn', asy
   assert.deepEqual(sent, ['文件已收到']);
 });
 
+test('bridge hands every file embedded in a Feishu post to the current Harness turn', async () => {
+  const fixture = stateFixture([['p2p:ou_user', 'session-post-file']]);
+  const payloads = {
+    file_post_first: Buffer.from('first-post-file'),
+    file_post_second: Buffer.from('second-post-file'),
+  };
+  const downloads = [];
+  const asked = [];
+  const sent = [];
+  const client = {
+    im: { v1: {
+      messageResource: { get: async (request) => {
+        downloads.push(request);
+        return { getReadableStream: () => Readable.from([payloads[request.path.file_key]]) };
+      } },
+      message: { create: async (request) => {
+        sent.push(JSON.parse(request.data.content).text);
+        return { code: 0, data: { message_id: 'om_post_file_reply' } };
+      } },
+    } },
+  };
+  const bridge = new FeishuHarnessBridge({
+    client,
+    channel: {},
+    harness: {
+      sessionExists: async () => true,
+      ask: async (sessionId, prompt, options) => {
+        assert.equal(options.files.length, 2);
+        const files = [];
+        for (const file of options.files) {
+          const { stream } = await file.load({ signal: options.signal });
+          const chunks = [];
+          for await (const chunk of stream) chunks.push(chunk);
+          files.push({ name: file.name, bytes: Buffer.concat(chunks) });
+        }
+        asked.push({ sessionId, prompt, files });
+        return '两个附件已收到';
+      },
+    },
+    state: fixture.state,
+    status: bridgeStatus(),
+    allowedSenderOpenIds: new Set(['ou_user']),
+  });
+
+  await bridge.accept(event('om_post_file_input', '', {
+    message_type: 'post',
+    content: JSON.stringify({
+      content: [
+        [{ tag: 'text', text: '基本实验试剂参考：' }],
+        [
+          { tag: 'file', file_key: 'file_post_first', file_name: 'first.pdf' },
+          { tag: 'file', file_key: 'file_post_second', file_name: 'second.pdf' },
+        ],
+      ],
+    }),
+  }));
+  await bridge.waitForIdle();
+
+  assert.deepEqual(downloads, [
+    {
+      path: { message_id: 'om_post_file_input', file_key: 'file_post_first' },
+      params: { type: 'file' },
+    },
+    {
+      path: { message_id: 'om_post_file_input', file_key: 'file_post_second' },
+      params: { type: 'file' },
+    },
+  ]);
+  assert.deepEqual(asked, [{
+    sessionId: 'session-post-file',
+    prompt: '基本实验试剂参考：',
+    files: [
+      { name: 'first.pdf', bytes: payloads.file_post_first },
+      { name: 'second.pdf', bytes: payloads.file_post_second },
+    ],
+  }]);
+  assert.deepEqual(sent, ['两个附件已收到']);
+});
+
 test('bridge tells users to grant im:message:readonly when Feishu rejects image access', async () => {
   const fixture = stateFixture([['p2p:ou_user', 'session-image-permission']]);
   const sent = [];
@@ -9217,7 +9296,7 @@ test('mentionTopicReply opens no topic for a group question denied by the access
   assert.equal(topics.size, 0, 'a denied group question must not register a managed topic');
 });
 
-function topicTurnFixture() {
+function topicTurnFixture(options = {}) {
   const sessions = new Map();
   const topics = new Map();
   const seen = new Set();
@@ -9266,6 +9345,7 @@ function topicTurnFixture() {
     botOpenId: 'ou_bot',
     mentionTopicReply: true,
     logger: { info() {}, warn() {}, error() {} },
+    ...options,
   });
   return { bridge, state, topics, sessions, replies, asked };
 }
@@ -9351,6 +9431,76 @@ test('a follow-up inside the auto-created topic continues the managed dsh sessio
   assert.equal(asked.length, 2);
   assert.equal(asked[1].sessionId, 'session-topic');
   assert.equal(replies[1].data.reply_in_thread, true);
+});
+
+test('mention mode accepts user follow-ups only in this bot’s own group topic', async () => {
+  const { bridge, topics, sessions, asked, replies } = topicTurnFixture({
+    groupResponseMode: 'mention',
+    allowedSenderOpenIds: new Set(['ou_user', 'ou_peer_bot']),
+  });
+  await bridge.accept(groupMentionEvent('om_root', '第一个问题'));
+  await bridge.waitForIdle();
+  assert.deepEqual(topics.get('omt-auto-1'), { rootMessageId: 'om_root', chatId: 'oc_group' });
+  const follow = { thread_id: 'omt-auto-1', root_id: 'om_root', mentions: [] };
+  const next = groupMentionEvent('om_next', '继续说', follow);
+  await bridge.accept(next);
+  await bridge.accept(next);
+  await bridge.waitForIdle();
+  assert.equal(asked.length, 2);
+  assert.equal(asked[1].sessionId, asked[0].sessionId);
+  assert.equal(asked[1].text.at(-1).text, '继续说');
+  assert.deepEqual([...sessions.keys()], ['group:oc_group:managed:om_root']);
+  assert.equal(replies[1].path.message_id, 'om_next');
+  assert.equal(replies[1].data.reply_in_thread, true);
+
+  for (const [id, overrides] of [
+    ['other-topic', { thread_id: 'omt_other' }],
+    ['main-feed', { thread_id: undefined }],
+    ['other-group', { chat_id: 'oc_other' }],
+    ['wrong-root', { root_id: 'om_other' }],
+    ['not-allowed', { senderOpenId: 'ou_other' }],
+  ]) {
+    await bridge.accept(groupMentionEvent(id, '不要处理', { ...follow, ...overrides }));
+  }
+  await bridge.accept(botEvent('bot', '不要处理', { ...follow, chat_type: 'group', chat_id: 'oc_group' }));
+  bridge.setMentionTopicReply(false);
+  await bridge.accept(groupMentionEvent('disabled', '不要处理', follow));
+  await bridge.waitForIdle();
+  assert.equal(asked.length, 2);
+  assert.equal(replies.length, 2);
+});
+
+test('a managed topic never admits anonymous events or self replies on an open allowlist', async () => {
+  const { bridge, topics, asked, replies } = topicTurnFixture({
+    groupResponseMode: 'mention', allowedSenderOpenIds: new Set(['*']),
+  });
+  topics.set('omt_loaded', { rootMessageId: 'om_loaded', chatId: 'oc_group' });
+  const follow = { thread_id: 'omt_loaded', mentions: [] };
+  await bridge.accept(groupMentionEvent('om_unknown', '匿名', { ...follow, senderOpenId: null }));
+  await bridge.accept(groupMentionEvent('om_self', '自己', { ...follow, senderOpenId: 'ou_bot' }));
+  const unknown = groupMentionEvent('om_type', '未知类型', follow);
+  delete unknown.sender.sender_type;
+  await bridge.accept(unknown);
+  await bridge.waitForIdle();
+  assert.equal(asked.length, 0);
+  assert.equal(replies.length, 0);
+});
+
+test('managed topics keep command permissions and reject mentions with unknown bot identity', async () => {
+  const accessPolicy = directAccessPolicy();
+  const { bridge, topics, asked, replies, sessions } = topicTurnFixture({
+    groupResponseMode: 'mention', botOpenId: null, accessPolicy,
+  });
+  accessPolicy.getSettings().group.allowlist.users.push({ id: 'ou_user', canExecuteCommands: false });
+  await bridge.accept(groupMentionEvent('om_unverified', '别人的消息'));
+  topics.set('omt_loaded', { rootMessageId: 'om_loaded', chatId: 'oc_group' });
+  const follow = { mentions: [], thread_id: 'omt_loaded' };
+  await bridge.accept(groupMentionEvent('om_more', '再问', follow));
+  await bridge.accept(groupMentionEvent('om_command', '/new', follow));
+  await bridge.waitForIdle();
+  assert.deepEqual(asked.map(({ text }) => text), ['再问']);
+  assert.equal(sessions.get('group:oc_group:managed:om_loaded'), 'session-topic');
+  assert.equal(JSON.parse(replies.at(-1).data.content).text, COMMAND_PERMISSION_DENIED_MESSAGE);
 });
 
 test('a topic the reply response does not report is read back and registered', async () => {
@@ -10378,6 +10528,72 @@ test('step push live_cot mode uses Feishu native process and sends the final ans
   ]);
   assert.deepEqual(sent, ['FINAL_MARKER_9f3a 过程候选']);
   assert.ok(!sent.at(-1).includes('PROCESS_MARKER_9f3a'));
+});
+
+test('step push live_cot mode keeps consecutive final assistant messages in the answer', async () => {
+  const fixture = stateFixture();
+  const sent = [];
+  const writes = [];
+  let finalAnswerOnly;
+  const channel = {
+    ...stepPushChannel(),
+    createCot: async () => ({ cotId: 'cot-live', messageId: 'om-cot-live' }),
+    writeCotEvents: async (_handle, events) => writes.push(...events),
+    completeCot: async () => {},
+  };
+  const bridge = new FeishuHarnessBridge({
+    client: stepPushTextClient((text) => sent.push(text)),
+    channel,
+    harness: stepPushHarness(async (_sessionId, _text, options) => {
+      finalAnswerOnly = options.finalAnswerOnly;
+      await options.onUpdate({ type: 'turn-start', turn: 5 });
+      await options.onUpdate({
+        type: 'assistant-message',
+        turn: 5,
+        step: 0,
+        text: 'PROCESS_MARKER_e91f checking first',
+      });
+      await options.onUpdate({
+        type: 'tool',
+        turn: 5,
+        name: 'bash',
+        callId: 'call-live',
+        arguments: '{"command":"check"}',
+      });
+      await options.onUpdate({ type: 'tool-result', turn: 5, callId: 'call-live', text: 'ok' });
+      await options.onUpdate({
+        type: 'assistant-message',
+        turn: 5,
+        step: 1,
+        text: 'MAIN_ANSWER_e91f detailed conclusion',
+      });
+      await options.onUpdate({
+        type: 'assistant-message',
+        turn: 5,
+        step: 2,
+        text: 'SUPPLEMENT_e91f extra note',
+      });
+      await options.onUpdate({ type: 'turn-end', turn: 5, reason: { kind: 'completed' } });
+      return 'PROCESS_MARKER_e91f checking first\n\nMAIN_ANSWER_e91f detailed conclusion\n\nSUPPLEMENT_e91f extra note';
+    }),
+    state: fixture.state,
+    status: bridgeStatus(),
+    allowedSenderOpenIds: new Set(['ou_user']),
+    stepPush: true,
+    stepPushMode: 'live_cot',
+  });
+
+  await bridge.accept(event('om_live_cot_final_segments', '执行任务'));
+  await bridge.waitForIdle();
+
+  assert.deepEqual(sent, ['MAIN_ANSWER_e91f detailed conclusion\n\nSUPPLEMENT_e91f extra note']);
+  const cotText = writes
+    .filter(({ event_type }) => event_type === 'TEXT_MESSAGE_CONTENT')
+    .map(({ content }) => JSON.parse(content).delta)
+    .join('\n');
+  assert.match(cotText, /PROCESS_MARKER_e91f/);
+  assert.equal(finalAnswerOnly, true);
+  assert.doesNotMatch(cotText, /MAIN_ANSWER_e91f|SUPPLEMENT_e91f/);
 });
 
 test('step push live_cot mode does not leak the injection step as a standalone message', async () => {
@@ -11728,6 +11944,75 @@ test('step push: in a thread group the step messages stay inside the topic threa
     ],
     'the ordered timeline ends with the final answer post',
   );
+});
+
+test('Feishu senderName uses the event or the matching message only when selected', async () => {
+  const reads = [];
+  const client = stepPushTextClient(() => {});
+  client.im.v1.message.get = async ({ path, params }) => {
+    reads.push({ path, params });
+    if (path.message_id === 'om_denied') throw new Error('not authorized');
+    return { code: 0, data: { items: [
+      { message_id: 'om_other', sender: { sender_name: 'Other' } },
+      { message_id: 'om_lookup', sender: { id: 'ou_user', sender_name: '小林' } },
+    ] } };
+  };
+  const { bridge, asked } = topicTurnFixture({
+    client, mentionTopicReply: false,
+    contextEnhancement: {
+      botId: 'bot',
+      getSettings: () => ({
+        group: { enabled: true, fields: ['senderName'], guidance: '' },
+        direct: { enabled: true, fields: ['senderId'], guidance: '' },
+      }),
+    },
+  });
+  const named = groupMentionEvent('om_named', 'hello');
+  named.sender.sender_name = 'Alice';
+  for (const input of [named, groupMentionEvent('om_lookup', 'hello'),
+    groupMentionEvent('om_denied', 'hello'), event('om_private', 'hello')]) {
+    await bridge.accept(input);
+    await bridge.waitForIdle();
+  }
+  assert.deepEqual(reads, ['om_lookup', 'om_denied'].map((message_id) => ({
+    path: { message_id }, params: { with_sender_name: true },
+  })));
+  assert.match(asked[0].text, /"senderName":"Alice"/);
+  assert.match(asked[1].text, /"senderName":"小林"/);
+  assert.equal(asked[2].text, 'hello');
+  assert.match(asked[3].text, /"senderId":"ou_user"/);
+  assert.doesNotMatch(asked[3].text, /senderName/);
+});
+
+test('Feishu direct senderName lookup times out without blocking the prompt', async () => {
+  const client = stepPushTextClient(() => {});
+  let reads = 0;
+  client.im.v1.message.get = async ({ path }) => {
+    reads++;
+    if (path.message_id === 'om_timeout') return new Promise(() => {});
+    return { code: 0, data: { items: [
+      { message_id: path.message_id, sender: { sender_name: 'Grace' } },
+    ] } };
+  };
+  const { bridge, asked } = topicTurnFixture({
+    client, mentionTopicReply: false, requestTimeoutMs: 20,
+    contextEnhancement: {
+      botId: 'bot',
+      getSettings: () => ({
+        group: { enabled: false, fields: ['senderName'], guidance: '' },
+        direct: { enabled: true, fields: ['senderName'], guidance: '' },
+      }),
+    },
+  });
+  for (const input of [event('om_timeout', 'one'), event('om_success', 'two'),
+    groupMentionEvent('om_disabled', 'three')]) {
+    await bridge.accept(input);
+    await bridge.waitForIdle();
+  }
+  assert.equal(reads, 2);
+  assert.equal(asked[0].text, 'one');
+  assert.match(asked[1].text, /"senderName":"Grace"/);
+  assert.equal(asked[2].text, 'three');
 });
 
 test('step push on: context enhancement surfaces as an injection step', async () => {

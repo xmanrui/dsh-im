@@ -872,24 +872,60 @@ function watchRemoveSelect(entries) {
   };
 }
 
+/**
+ * Card 2.0 only submits a `multi_select_static` through a form container:
+ * the picker itself never fires a callback, so a bare dropdown swallows the
+ * selection and the user has no way to confirm it. Wrap the picker and give
+ * the form a submit button whose callback value carries the batch action.
+ */
+function watchForm(select, { action, submitLabel }) {
+  if (!select) return null;
+  return {
+    tag: 'form',
+    name: `${action}_form`,
+    elements: [
+      select,
+      {
+        tag: 'button',
+        name: `${action}_submit`,
+        text: plainText(submitLabel),
+        type: 'primary',
+        width: 'fill',
+        form_action_type: 'submit',
+        behaviors: [{ type: 'callback', value: { action, kind: 'multi' } }],
+      },
+    ],
+  };
+}
+
 /** The watch list for one conversation (multi-select add/remove + buttons). */
 export function watchListCard(entries, availableSessions) {
   const watching = Array.isArray(entries) ? entries : [];
-  const addSelect = watchAddSelect(watching, availableSessions);
-  const removeSelect = watchRemoveSelect(watching);
+  const addForm = watchForm(watchAddSelect(watching, availableSessions), {
+    action: 'watch_add', submitLabel: t('提交'),
+  });
+  const removeForm = watchForm(watchRemoveSelect(watching), {
+    action: 'watch_remove', submitLabel: t('提交'),
+  });
 
   const elements = [];
   if (watching.length === 0) {
     elements.push({ tag: 'div', text: markdown(t('当前没有关注的会话。任务完成会自动推送结果。')) });
   } else {
     elements.push({ tag: 'div', text: markdown(t('当前关注 **{count}** 个会话：', { count: watching.length })) });
+    // The ids are the only way to `/unwatch <id>` from chat, so surface them.
+    elements.push({
+      tag: 'div',
+      text: markdown(watching.slice(0, 30).map((entry, index) =>
+        `${index + 1}. ${safeTitle(entry.title)}\n\`${entry.sessionId}\``).join('\n\n')),
+    });
   }
 
-  if (addSelect) {
-    elements.push({ tag: 'hr' }, { tag: 'div', text: markdown(t('**➕ 添加关注**（多选下拉勾选）')) }, addSelect);
+  if (addForm) {
+    elements.push({ tag: 'hr' }, { tag: 'div', text: markdown(t('**➕ 添加关注**（多选下拉勾选）')) }, addForm);
   }
-  if (removeSelect) {
-    elements.push({ tag: 'hr' }, { tag: 'div', text: markdown(t('**➖ 取消关注**（多选下拉勾选）')) }, removeSelect);
+  if (removeForm) {
+    elements.push({ tag: 'hr' }, { tag: 'div', text: markdown(t('**➖ 取消关注**（多选下拉勾选）')) }, removeForm);
   }
   elements.push({ tag: 'hr' }, buttonPair(t('📋 会话列表'), 'sessions', t('🔙 返回菜单'), 'back_to_menu'));
   return cardWith(t('👁 关注列表'), elements);
@@ -1404,4 +1440,55 @@ export function answeredQuestionCard({ interactionId, header, question, detail, 
   elements.push({ tag: 'hr' });
   elements.push({ tag: 'div', text: markdown(t('回答已提交，对话将继续。')) });
   return cardWith(t('✅ 已回答{progress}', { progress }), elements);
+}
+
+/** Only the request id travels with the button. The password is a form field. */
+export function secretRequestFormCard({ requestId, name, purpose, delivery = 'vault' }) {
+  const label = typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : t('密钥');
+  const why = typeof purpose === 'string' && purpose.trim() ? purpose.trim().slice(0, 400) : '';
+  const elements = [
+    { tag: 'div', text: plainText(t('🔑 需要填写密钥「{name}」', { name: label })) },
+  ];
+  if (why) elements.push({ tag: 'div', text: plainText(why) });
+  if (delivery === 'vault') {
+    elements.push({ tag: 'div', text: plainText(t('密钥将保存在 DSH，仅供发起请求的 Bot 使用。')) });
+  }
+  elements.push({ tag: 'hr' });
+  elements.push({
+    tag: 'form',
+    name: 'secret_form',
+    elements: [
+      {
+        tag: 'input',
+        name: 'secret_value',
+        // Keep the value masked while typing.
+        input_type: 'password',
+        placeholder: { tag: 'plain_text', content: t('粘贴或输入密钥，点「提交」') },
+      },
+      {
+        tag: 'button',
+        name: 'secret_submit',
+        text: { tag: 'plain_text', content: t('提交') },
+        type: 'primary',
+        width: 'fill',
+        form_action_type: 'submit',
+        behaviors: [{ type: 'callback', value: { action: 'secret_submit', requestId } }],
+      },
+    ],
+  });
+  elements.push({ tag: 'hr' });
+  elements.push({ tag: 'div', text: plainText(t('密钥会通过飞书表单提交。也可以在 DSH 上填写，请勿直接回复密钥。')) });
+  return cardWith(t('🔑 填写密钥'), elements);
+}
+
+/** Replacement for `secretRequestFormCard` once the request has settled. */
+export function answeredSecretCard({ name, expired = false }) {
+  const label = typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : t('密钥');
+  const elements = [{
+    tag: 'div',
+    text: plainText(expired
+      ? t('密钥「{name}」的请求已失效。', { name: label })
+      : t('✅ 密钥「{name}」已提交，对话将继续。', { name: label })),
+  }];
+  return cardWith(expired ? t('密钥请求已失效。') : t('✅ 已提交'), elements);
 }

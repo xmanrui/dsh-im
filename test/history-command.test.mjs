@@ -117,6 +117,16 @@ test('history reserves its command token, including malformed arguments, but not
   }
 });
 
+test('/history hides raw assistant tool code while preserving the original user question', async () => {
+  const current = fixture({ events: [
+    user(1, '<run_code> 是什么？'), assistant(2, 1, '<run_code>private-data'), end(3, 1),
+  ] });
+  const text = reply(await current.run());
+  assert.match(text, /<run_code> 是什么/);
+  assert.match(text, /已隐藏/);
+  assert.doesNotMatch(text, /private-data/);
+});
+
 test('/history defaults to three individual messages, newest selected then oldest displayed', async () => {
   const current = fixture();
   const text = reply(await current.run());

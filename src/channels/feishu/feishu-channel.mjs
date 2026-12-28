@@ -3,15 +3,18 @@ import { createHash } from 'node:crypto';
 import { trackOutboundArtifactProviderPromise } from '../shared/semantic/artifact.mjs';
 import { createDeliveryReceipt } from '../shared/semantic/delivery.mjs';
 import { t } from '../shared/i18n.mjs';
+import { mp4DurationMs } from './mp4-duration.mjs';
 
 const STREAM_ELEMENT_ID = 'stream_md';
 const DEFAULT_INITIAL_TEXT = '已连接 DeepSeek Harness，正在思考…';
 const MAX_STREAM_CHARS = 28000;
 const MAX_OPERATION_TIMEOUT_MS = 120_000;
+export const FEISHU_FILE_UPLOAD_TIMEOUT_MS = MAX_OPERATION_TIMEOUT_MS;
 const CARD_OPERATION_TIMEOUT_MS = 15_000;
 const COT_API = '/open-apis/im/v1/message_cot';
 
 const FILE_DELIVERY_ERRORS = new Map([
+  [99992402, ['artifact-provider-rejected', 'Feishu rejected the message fields.']],
   [99991672, ['artifact-permission-required', 'Feishu file delivery requires the im:resource permission.']],
   [234006, ['artifact-too-large', 'The result file exceeds Feishu\'s size limit.']],
   [234010, ['artifact-empty', 'Feishu does not accept empty files.']],
@@ -125,6 +128,21 @@ function waitForFileOperation(operation, { stage, ...options }) {
   return waitForFeishuOperation(operation, { ...options, stage: `file ${stage}` });
 }
 
+function artifactContent(messageType, resourceKey, fileName) {
+  if (messageType === 'image') return { image_key: resourceKey };
+  // A bare video key can be rejected (99992402) or accepted but unreadable.
+  // An MP4 embedded in a post works for both direct sends and threaded replies.
+  if (messageType === 'post') {
+    return {
+      zh_cn: {
+        title: fileName,
+        content: [[{ tag: 'media', file_key: resourceKey }]],
+      },
+    };
+  }
+  return { file_key: resourceKey };
+}
+
 function deliveryUuid(file, chatId, messageType) {
   const seed = `${file.deliveryKey}\u0000${chatId}`;
   const digest = createHash('sha256')
@@ -202,7 +220,7 @@ export class VerifiedFeishuChannel {
     client,
     initialText,
     cardOperationTimeoutMs = CARD_OPERATION_TIMEOUT_MS,
-    fileUploadTimeoutMs = MAX_OPERATION_TIMEOUT_MS,
+    fileUploadTimeoutMs = FEISHU_FILE_UPLOAD_TIMEOUT_MS,
     fileMessageTimeoutMs = MAX_OPERATION_TIMEOUT_MS,
   }) {
     this.#client = client;
@@ -377,7 +395,7 @@ export class VerifiedFeishuChannel {
       signal,
       replyInThread,
       onReplyThreadId,
-      messageType: 'file',
+      messageType: file?.mediaType === 'video/mp4' || /\.mp4$/i.test(file?.fileName) ? 'post' : 'file',
       presentation: 'feishu-file',
     });
   }
@@ -449,6 +467,7 @@ export class VerifiedFeishuChannel {
       || !Buffer.isBuffer(file.bytes)) {
       throw new TypeError('A materialized result file is required');
     }
+    const duration = messageType === 'post' ? mp4DurationMs(file.bytes) : undefined;
     let uploaded;
     try {
       uploaded = await waitForFileOperation((operationSignal) => {
@@ -462,8 +481,9 @@ export class VerifiedFeishuChannel {
             })
           : this.#client.im.v1.file.create({
               data: {
-                file_type: 'stream',
+                file_type: messageType === 'post' ? 'mp4' : 'stream',
                 file_name: file.fileName,
+                ...(duration === undefined ? {} : { duration }),
                 file: file.bytes,
               },
             });
@@ -487,9 +507,7 @@ export class VerifiedFeishuChannel {
     }
 
     const uuid = deliveryUuid(file, chatId, messageType);
-    const content = JSON.stringify(messageType === 'image'
-      ? { image_key: resourceKey }
-      : { file_key: resourceKey });
+    const content = JSON.stringify(artifactContent(messageType, resourceKey, file.fileName));
     const request = replyTo
       ? {
           path: { message_id: replyTo },

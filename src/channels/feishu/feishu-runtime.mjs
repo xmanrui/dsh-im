@@ -1,9 +1,10 @@
 import { createConnectionDiagnostics, atConnectionStage } from '../shared/connection-error.mjs';
 import { readExternalHistory } from './history-reader.mjs';
+import { isFeishuMessageId, parseFeishuTopicKey } from './topic-key.mjs';
 import { randomUUID } from 'node:crypto';
 import { FeishuHarnessBridge } from './bridge.mjs';
 import { cardActionProbeCard } from './feishu-cards.mjs';
-import { VerifiedFeishuChannel, waitForFeishuOperation } from './feishu-channel.mjs';
+import { FEISHU_FILE_UPLOAD_TIMEOUT_MS, VerifiedFeishuChannel, waitForFeishuOperation } from './feishu-channel.mjs';
 import { normalizeFeishuGroupResponseMode } from './group-response-mode.mjs';
 import { normalizeFeishuStepPushMode, normalizeFeishuStepCardPanels } from './step-push-mode.mjs';
 import { createVoice } from './voice.mjs';
@@ -51,17 +52,20 @@ function probeError(code, message) {
 
 function httpInstanceWithTimeout(httpInstance, timeoutMs) {
   if (!httpInstance || typeof httpInstance.request !== 'function') return undefined;
-  const optionsWithTimeout = (options) => ({
-    ...(options ?? {}),
-    timeout: options?.timeout ?? timeoutMs,
-  });
+  // The SDK's generated upload methods do not forward request options. Give
+  // multipart POSTs the same budget as the channel instead of cutting off at 15s.
+  const optionsWithTimeout = (options, method = options?.method, url = options?.url) => {
+    const upload = method?.toUpperCase() === 'POST'
+      && /\/open-apis\/im\/v1\/(?:files|images)\/?(?:\?|$)/.test(url);
+    return { ...options, timeout: options?.timeout ?? (upload ? FEISHU_FILE_UPLOAD_TIMEOUT_MS : timeoutMs) };
+  };
   return {
     request: (options) => httpInstance.request(optionsWithTimeout(options)),
     get: (url, options) => httpInstance.get(url, optionsWithTimeout(options)),
     delete: (url, options) => httpInstance.delete(url, optionsWithTimeout(options)),
     head: (url, options) => httpInstance.head(url, optionsWithTimeout(options)),
     options: (url, options) => httpInstance.options(url, optionsWithTimeout(options)),
-    post: (url, data, options) => httpInstance.post(url, data, optionsWithTimeout(options)),
+    post: (url, data, options) => httpInstance.post(url, data, optionsWithTimeout(options, 'POST', url)),
     put: (url, data, options) => httpInstance.put(url, data, optionsWithTimeout(options)),
     patch: (url, data, options) => httpInstance.patch(url, data, optionsWithTimeout(options)),
   };
@@ -131,6 +135,7 @@ export class FeishuRuntime {
   #accessPolicy;
   #replyTimeoutMs;
   #connectTimeoutMs;
+  #wsPingTimeoutSec;
   #requestTimeoutMs;
   #wsAgent;
   #logger;
@@ -190,6 +195,7 @@ export class FeishuRuntime {
     repair,
     replyTimeoutMs = 600000,
     connectTimeoutMs = 15000,
+    wsPingTimeoutSec = 15,
     requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
     slashCommands = true,
     slashPanel = null,
@@ -241,6 +247,7 @@ export class FeishuRuntime {
     this.#repair = repair ?? null;
     this.#replyTimeoutMs = replyTimeoutMs;
     this.#connectTimeoutMs = connectTimeoutMs;
+    this.#wsPingTimeoutSec = wsPingTimeoutSec;
     this.#requestTimeoutMs = requestTimeoutMs;
     this.#slashCommands = consumerMode !== 'external-consumer' && Boolean(slashCommands);
     this.#slashPanel = normalizeSlashPanelConfig(slashPanel);
@@ -478,6 +485,10 @@ export class FeishuRuntime {
         ...(this.#wsAgent ? { agent: this.#wsAgent } : {}),
         loggerLevel: this.#lark.LoggerLevel.info,
         handshakeTimeoutMs: this.#connectTimeoutMs,
+        // Arm the SDK pong watchdog. Without it a half-open socket stays
+        // ESTABLISHED forever: no close event fires, the SDK never
+        // reconnects, and connection.status() keeps reporting connected.
+        wsConfig: { pingTimeout: this.#wsPingTimeoutSec },
         onReady: () => {
           if (!isCurrentStart()) return;
           this.#status.feishuLongConnectionState = 'connected';
@@ -740,6 +751,129 @@ export class FeishuRuntime {
     }, options);
   }
 
+  async deliverProactiveCard(text, { signal, account, resolveTarget, messageId, onDispatch, secret }) {
+    if (this.#appId !== account.appId || this.#botOpenId !== account.botOpenId || this.#domain !== account.domain) {
+      throw probeError('account-changed', 'account-changed');
+    }
+    const client = this.#client;
+    if (!this.#status.ready || !client) throw probeError('bot-not-connected', 'bot-not-connected');
+    const activeSignal = AbortSignal.any([signal, this.#abortController.signal]);
+    // Only DS Bot sync supplies a trusted form route. Public card deliveries
+    // always render the caller's text literally, including JSON-shaped text.
+    const content = secret ? text : JSON.stringify({
+      config: { update_multi: true },
+      elements: [{ tag: 'div', text: { tag: 'plain_text', content: text } }],
+    });
+    let target;
+    const response = await waitForFeishuOperation(() => {
+      target = resolveTarget();
+      if (secret && (messageId !== undefined || target.kind !== 'user'
+        || target.route.openId !== secret.actor || !this.#bridge?.canReceiveSecretCard(secret.actor))) {
+        throw probeError('capability-unavailable', 'capability-unavailable');
+      }
+      if (messageId !== undefined) {
+        onDispatch();
+        return client.im.v1.message.patch({ path: { message_id: messageId }, data: { content } });
+      }
+      const group = target.kind === 'group';
+      const request = {
+        params: { receive_id_type: group ? 'chat_id' : 'open_id' },
+        data: { receive_id: group ? target.route.chatId : target.route.openId,
+          msg_type: 'interactive', content, uuid: randomUUID() },
+      };
+      onDispatch();
+      return client.im.v1.message.create(request);
+    }, { signal: activeSignal, timeoutMs: this.#requestTimeoutMs, stage: 'proactive card delivery' });
+    if (typeof response?.code !== 'number') throw probeError('send-result-unknown', 'send-result-unknown');
+    if (response.code !== 0) throw probeError('target-rejected', 'target-rejected');
+    if (messageId !== undefined) return messageId;
+    if (target.kind === 'group' && response.data?.chat_id !== target.route.chatId) {
+      throw probeError('send-result-unknown', 'send-result-unknown');
+    }
+    const sentId = response.data?.message_id;
+    if (secret && nonEmptyString(sentId) && secret.current()) {
+      this.#bridge?.rememberSecretCard(sentId, nonEmptyString(response.data?.chat_id), secret);
+    }
+    return sentId;
+  }
+
+  // Old state files carry only the native thread_id. Read at most the first
+  // message in that thread, never the parent chat or a different thread.
+  async #threadAnchor(conversationKey, { threadId, chatId }, signal) {
+    const stored = this.#state.threadAnchorFor?.(conversationKey);
+    if (stored) return stored;
+    const response = await this.#client.im.v1.message.list({
+      params: { container_id_type: 'thread', container_id: threadId, sort_type: 'ByCreateTimeAsc', page_size: 1 },
+    }, { signal });
+    signal.throwIfAborted();
+    const item = response?.data?.items?.[0];
+    if (response?.code !== 0 || !item || item.deleted || item.chat_id !== chatId || item.thread_id !== threadId) {
+      return null;
+    }
+    const anchor = item.root_id || item.message_id;
+    return isFeishuMessageId(anchor) ? anchor : null;
+  }
+
+  async #replyToSessionTopic({ conversationKey, sessionId }, data, signal) {
+    const topic = parseFeishuTopicKey(conversationKey);
+    if (!topic || typeof sessionId !== 'string' || !sessionId) return { sent: false, reason: 'unroutable' };
+    const { rootMessageId, threadId, chatId } = topic;
+    const stillBound = () => this.#state.sessionFor(conversationKey) === sessionId;
+    let dispatched = false;
+    let anchor;
+    let response;
+    try {
+      response = await waitForFeishuOperation(async (requestSignal) => {
+        if (!stillBound()) return null;
+        anchor = rootMessageId ?? await this.#threadAnchor(conversationKey, topic, requestSignal);
+        requestSignal.throwIfAborted();
+        // Recheck after the optional lookup and any queued bot transition.
+        if (!anchor || !stillBound()) return null;
+        dispatched = true;
+        return this.#client.im.v1.message.reply({
+          path: { message_id: anchor },
+          data: { ...data, reply_in_thread: true, uuid: randomUUID() },
+        }, { signal: requestSignal });
+      }, { signal, timeoutMs: this.#requestTimeoutMs, stage: 'Session topic reply' });
+    } catch (error) {
+      if (signal.aborted) throw probeError('cancelled', 'Session topic reply cancelled');
+      if (!dispatched) return { sent: false, reason: 'unroutable' };
+      // A timed-out SDK call may still have reached Feishu. Never retry it
+      // as plain text or create a message in the parent chat.
+      response = error?.response?.data;
+    }
+    if (!dispatched) return { sent: false, reason: stillBound() ? 'unroutable' : 'unbound' };
+    // 230049 means the request is still processing. Only a card-format or
+    // size refusal permits another attempt as plain text in this topic.
+    if (Number.isInteger(response?.code) && response.code !== 0 && response.code !== 230049) {
+      const error = probeError('target-rejected', 'Feishu topic reply rejected');
+      error.formatRejected = response.code === 230099 || response.code === 230025;
+      throw error;
+    }
+    const result = response?.data;
+    if (response?.code !== 0 || !isFeishuMessageId(result?.message_id)
+      || (chatId && result.chat_id && result.chat_id !== chatId)
+      || (threadId && result.thread_id && result.thread_id !== threadId)
+      || (result.root_id && result.root_id !== anchor)) {
+      throw probeError('send-result-unknown', 'Feishu topic reply not confirmed');
+    }
+    // A first reply can open the managed topic. Remember the returned
+    // thread so that follow-up messages route to the same Session. Persist
+    // native anchors separately and only after Feishu confirms the reply.
+    try {
+      if (stillBound() && threadId) {
+        await this.#state.setThreadAnchor?.(conversationKey, anchor);
+      } else if (stillBound() && rootMessageId && result.thread_id && result.chat_id
+        && !this.#state.topicRootFor?.(result.thread_id)) {
+        await this.#state.setTopic?.(result.thread_id, { chatId: result.chat_id, rootMessageId });
+      }
+    } catch {
+      // A cache failure cannot turn a successful send into a second attempt.
+      this.#logger.warn?.('[dsh-feishu] failed to save Session topic reply anchor');
+    }
+    return { sent: true };
+  }
+
   async sendProactiveText(target, text, { signal, format = 'plain', receipt = false } = {}) {
     if (!this.#status.ready || !this.#client) {
       const error = new Error('飞书机器人尚未连接');
@@ -753,7 +887,7 @@ export class FeishuRuntime {
       : target?.kind === 'group'
         ? nonEmptyString(target?.route?.chatId)
         : null;
-    if (!receiveIdType || !receiveId) {
+    if (target?.kind !== 'session-topic' && (!receiveIdType || !receiveId)) {
       const error = new TypeError('Invalid Feishu proactive delivery target');
       error.code = 'invalid-target';
       throw error;
@@ -774,13 +908,16 @@ export class FeishuRuntime {
     const activeSignal = signal
       ? AbortSignal.any([signal, this.#abortController.signal])
       : this.#abortController.signal;
+    const data = {
+      msg_type: format === 'markdown' ? 'interactive' : 'text',
+      content: JSON.stringify(content),
+    };
+    if (target.kind === 'session-topic') {
+      return this.#replyToSessionTopic(target.route, data, activeSignal);
+    }
     const response = await waitForFeishuOperation(() => this.#client.im.v1.message.create({
       params: { receive_id_type: receiveIdType },
-      data: {
-        receive_id: receiveId,
-        msg_type: format === 'markdown' ? 'interactive' : 'text',
-        content: JSON.stringify(content),
-      },
+      data: { receive_id: receiveId, ...data },
     }), {
       signal: activeSignal,
       timeoutMs: this.#requestTimeoutMs,

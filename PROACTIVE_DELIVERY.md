@@ -2,7 +2,7 @@
 
 **简体中文** · [English](PROACTIVE_DELIVERY.en.md)
 
-主动投递让应用在没有用户新消息的情况下，通过已经接入 DSH-IM 的机器人发送文字消息。调用方只需保存一组稳定的 `botId + targetId`，不需要保存 Harness `sessionId`、聊天引用、消息 ID 或临时 Webhook。
+主动投递让应用在没有用户新消息的情况下，通过已经接入 DSH-IM 的机器人发送文字消息。发送新消息只需一组稳定的 `botId + targetId`。要在同一 Host 中更新飞书卡片，调用方还须保留创建卡片时返回的签名回执和目标键。
 
 九个内置渠道均支持主动投递：微信、飞书、钉钉、企业微信、QQ、Slack、Telegram、Discord 和 WhatsApp。
 
@@ -80,7 +80,7 @@
 
 ## 会话双向同步
 
-会话同步不需要预先创建投递目标：地址取自 Session 当前的聊天绑定，也就是这个 Session 在某个已接入聊天里的会话键（私聊、群聊、Slack Thread、Telegram Topic、Discord 频道等）。是否同步由「通用设置 → 投递」决定，这是唯一的开关位置；「投递目标」页只服务于手动投递，以及同步审批和同步提问的候选范围。
+如果机器人已有投递目标，请在「更多机器人设置 → 投递设置」为对应私聊开启「会话双向同步」。如有全局开关未开启，目标下方会列出缺少的选项。点击「前往通用设置 → 投递」，按需勾选「镜像 Web 中输入的消息」和「投递模型回答」，再点击「保存投递设置」。两项默认都关闭，改动会影响所有机器人。只想收到最终回答时，只需开启「投递模型回答」。
 
 1. 在该聊天里的普通提问和 `/steer` 仍走原回复链，不会被同步逻辑重复发送或转发到其他目标。
 2. 其他来源的 Turn 成功完成后，只投递**最终回答**——最后一次工具调用之后的文字，而不是各 step 拼接的全文，也不是工具调用之前的寒暄：Web GUI 中提交的 Turn、定时任务（`schedule`、`deliveryMode: host`）、待答问题回执，以及 `subagent-settled` 等内部通知发起的 Turn。
@@ -91,7 +91,29 @@
 
 服务注入不会决定 Turn 的来源：Host 在每个 Turn 前注入的上下文快照、定时提醒与内部通知只是「这是本 Turn 的一条消息」，不会把 Turn 判成服务发起的。只有整个 Turn 都没有一条来自读者（Web 或本聊天）的消息时，才按服务发起的 Turn 投递回答；只要其中一条消息来自本聊天，该 Turn 就由聊天自己回答，同步逻辑完全不投递。
 
-投递目标行上原有的「会话双向同步」开关现在只影响同步审批与同步提问的候选范围，不再是会话同步的前提；这个候选范围仍然只限私聊：镜像文字可以跟随渠道持久化的任意路由（群聊、Slack Thread、Telegram Topic、Discord 频道），但同步审批与同步提问只在私聊中提出，因为在群里任何成员都能替读者作答。首版仅同步当前 Host 的文字，不同步图片、文件、卡片、工具过程、审批或历史消息。显式配置了远程 `harnessBaseUrl` 的渠道也不支持。
+未配置投递目标的机器人可以直接按 Session 当前绑定的聊天投递。全局开关同样适用。同步审批和提问只面向符合条件的私聊。显式配置了远程 `harnessBaseUrl` 的渠道不支持当前 Host 的会话同步。
+
+### 飞书话题
+
+开启「投递模型回答」后，绑定到飞书群聊或私聊托管话题、原生群话题的 Session 会把最终回答发回原话题。开启「镜像 Web 中输入的消息」后，Web 输入也会发到同一话题。无需为话题创建投递目标，手动投递、同步审批和同步提问的目标范围保持不变。
+
+旧版保存的原生话题可能只有话题 ID。插件会在该话题内查找并核对根消息。若缺少读取权限或无法确认话题，插件会跳过本次投递，避免把内容发到聊天主窗口。可以在原话题中向机器人再发一条消息，让它记录回复位置。发送超时或结果不明时不会自动重发。
+
+### 在 Telegram 回答自动轮次的提问
+
+要在 Telegram 回答 `/goal` 自动续跑时的 `ask_user_question`，请先用 `/session` 绑定会话，在该私聊的投递目标上开启「会话双向同步」，并在「通用设置 → 投递」中至少开启「投递模型回答」或「镜像 Web 中输入的消息」之一。两个全局开关会影响其他绑定聊天。若只需要接收问题和最终回答，可只开启「投递模型回答」。
+
+当一个会话只对应一个符合条件的私聊时，Telegram 和 Web 都能回答，先提交的有效答案生效。单选可点按钮，多选、自由回答或按钮发送失败时可直接回复文字。回答完成、回合取消或聊天解绑后，机器人会移除旧按钮。用 `/new` 或 `/session` 切换会话后，原问题仍可在 Web 中回答。
+
+没有收到问题时，可在 Host 日志中搜索 `synced question`。`sync-disabled` 表示两个全局开关均关闭，`no-private-target` 表示没有匹配的私聊目标，`multiple-chats` 表示存在多个候选聊天。多个候选聊天只接收桌面端答题提醒，提醒不包含题目或选项。
+
+### 在 QQ 私聊回答会话提问
+
+QQ 私聊发起的任务可以直接用文字回答 `ask_user_question`，无需开启同步。要接收同一台 DSH 上从 Web、桌面端或自动续跑发起的提问，请为已绑定会话的 QQ 私聊投递目标开启「会话双向同步」，并在「通用设置 → 投递」中至少开启「投递模型回答」或「镜像 Web 中输入的消息」之一。这两个全局开关也影响其他已绑定的聊天。
+
+会话只有一个符合条件的私聊时，可以回复选项序号、选项文字或自定义答案。多选用逗号分隔。QQ 和 Web 先提交的有效答案生效。若未开启同步、存在多个候选聊天或问题未能送达，请在桌面端回答。此时发到 QQ 的文字不会排成新任务。若收到回答正在提交的提示，请在本次提交结束后重发下一条消息。
+
+等待回答时，`/status` 可查看当前状态及已排队消息的数量和等待时间。QQ 自己的任务或队列仍在处理时，`/new` 和 `/compact` 会立即提示忙碌。可以先回答问题，或用 `/stop` 停止 QQ 发起的任务。若只有外部会话在等待，普通绑定的聊天可以用 `/new` 切换会话，原问题仍可在 Web 中回答。绑定 DS Bot 的聊天仍须先解除绑定才能切换会话。
 
 ## 投递设置
 
@@ -109,7 +131,7 @@
 }
 ```
 
-- `mirrorUserInput`：把在 Web GUI 中提交的用户文字镜像到该 Session 绑定的聊天；默认关闭。关闭时不发送输入，模型回答照常投递。
+- `mirrorUserInput` 控制是否将 Web 或桌面端输入的文字同步到聊天，默认关闭。关闭后仍可单独开启 `deliverModelAnswers` 接收模型回答。
 - `deliverModelAnswers`：投递「非本聊天发起」的 Turn 的模型回答；默认关闭，与输入镜像一致。全新安装两项都是关闭的；设置文件无法读取时同样按两项关闭处理——协调器只记录一条警告，不会自行开始镜像。
 - `inputIcon` / `modelIcon`：镜像输入与模型回答的前缀图标。去除首尾空白，最长 32 个字符，不允许多行或控制字符；无效值按空字符串处理，空字符串表示不加前缀。非空时消息格式为「图标 + 空行 + 文字」。
 
@@ -167,6 +189,24 @@ curl --request POST \
 
 当前 HTTP 接口不包含鉴权，也不提供 CORS。只应在本机或可信网络中使用，不要直接暴露到公网。
 
+## 在同一 Host 中更新飞书卡片
+
+同一 Host 的插件可以向已保存的飞书／Lark 群聊或私聊目标创建卡片，后续更新同一条消息。卡片正文按原文展示，保留换行。
+
+调用前请检查 `ctx.dshIm?.cardVersion === 1`。如果检查未通过，请将卡片功能视为不可用。
+
+```js
+const { targetKey } = await ctx.dshIm.describeCardTarget(botId, targetId, { signal });
+const { receipt: cardReceipt } = await ctx.dshIm.deliverCard(botId, targetId, firstText, { targetKey, signal });
+await ctx.dshIm.deliverCard(botId, targetId, updatedText, { targetKey, receipt: cardReceipt, signal });
+```
+
+示例用 `cardReceipt` 保存卡片签名回执 `{ version: 1, targetKey, messageId, proof }`。它与 `sendChecked` 的[普通消息回执](docs/checked-proactive-receipts.md)不能互换。
+
+两种调用均以 `{ sent: true, receipt }` 确认成功。请把完整回执与 `targetKey` 一起保留。该键绑定已验证的机器人账户和保存的目标，改绑后旧键失效。回执签名绑定本条消息 ID 和目标键，同一已加载模块重新挂载后仍可使用。IM 模块重新加载或 Host 重启会轮换内存签名密钥。旧回执或被修改的回执会触发 `error.code === 'invalid-card-receipt'`。
+
+`error.dispatched === false` 表示尚未向 SDK 提交消息写入。提交后如遇取消、超时或缺少成功凭据，会得到 `send-result-unknown`。失败时保留已有绑定。创建结果未知时再次创建可能产生重复卡片。
+
 ## 在同一 Host 的插件中发送
 
 消费插件声明 `dshIm` 注入后，可以直接调用共享服务，不经过 Connection RPC。
@@ -216,7 +256,7 @@ await ctx.dshIm.send(botId, targetId, '# 每日报告\n\n**检查完成**', {
 
 长消息按渠道限制分段。飞书主动卡片保留原有不自动分段的行为，平台拒绝或结果未知时不自动改发文本。其他新增回退仅针对本地格式处理错误或明确的格式拒绝，不重发已成功的分段，不因网络结果未知而改格式重试。旧 Host 可能忽略 `format`，需要加载更新后的插件。
 
-会话同步的最终助手回答请求 Markdown，镜像的 Web 输入使用纯文本，两者都按 Session 绑定地址走普通投递路径，不再经由飞书专用的镜像卡片：飞书收到的就是同一份文本。
+会话同步的最终助手回答请求 Markdown，镜像的 Web 输入使用纯文本。两者都跟随 Session 的当前绑定。飞书话题使用话题内回复，只有飞书明确拒绝卡片格式或大小时，才会在原话题里改发一次纯文本。
 
 同 Host 插件也可以列出某个机器人的已保存目标：
 
@@ -412,25 +452,27 @@ Connection RPC 默认只允许当前 Host 的回环调用。若 Web profile 明�
 
 ## Companion Plugin 的条件主动发送
 
-same-Host `dshIm` Service 新增 `contractVersion:1`、`describeBot(botId)` 和 `sendChecked(botId,targetId,text,options)`。首版认证账号实现只支持飞书/Lark；其他渠道在实现此契约前明确返回 `capability-unavailable`。现有 `send`、HTTP 与管理 RPC 不变。
+同一 Host 的 `dshIm` 服务提供 `contractVersion: 1`、`describeBot(botId)` 和 `sendChecked(botId, targetId, text, options)`。使用 `describeCardTarget` 和 `deliverCard` 前，请单独检查 `ctx.dshIm?.cardVersion === 1`。认证账号实现支持飞书/Lark 与 QQ。其他渠道在实现此契约前明确返回 `capability-unavailable`。现有 `send`、HTTP 与管理 RPC 不变。
 
-`describeBot` 返回 `{version:1,botId,channel,account:{fingerprint,name?},connected,capabilities}`；`proactive-text-checked` capability 不是用户授权。飞书/Lark 通过 credentials service 解析凭据，并向平台验证当前 Bot Open ID。fingerprint 为按固定字段顺序 `JSON.stringify({provider:'feishu',domain,appId,botOpenId})` 的 UTF-8 小写 SHA-256，不返回凭据或 token；平台身份与已配置的 verified bot 不同则拒绝。Host 启动时账号异步初始化，需要后续刷新 discovery。
+`describeBot` 返回 `{version:1,botId,channel,account:{fingerprint,name?},connected,capabilities}`；`proactive-text-checked` capability 不是用户授权。飞书/Lark 通过 credentials service 解析凭据，并向平台验证当前 Bot Open ID。QQ 通过 credentials service 解析 AppSecret，并向 QQ 开放平台换取 access token 以确认 AppID/AppSecret 仍有效。飞书/Lark 的 fingerprint 为按固定字段顺序 `JSON.stringify({provider:'feishu',domain,appId,botOpenId})` 的 UTF-8 小写 SHA-256；QQ 为 `JSON.stringify({provider:'qq',appId,botId})` 的 UTF-8 小写 SHA-256。不返回凭据或 token；平台身份与已配置的 verified bot 不同则拒绝。Host 启动时账号异步初始化，需要后续刷新 discovery。
 
 options 必须包含 `expectedFingerprint`、`expectedTargetDigest`，可选 `signal`、`format`。目标 digest 为 `JSON.stringify({kind,route})` 的 UTF-8 小写 SHA-256，route keys 按 JavaScript 字符串 code-unit 升序排列；名称和 alias 不参与。发送检查当前 saved target，冻结规范化 route，再在账号 transition 内重新验证认证身份后使用此 route；验证期间编辑 alias 不会改投。lookup 前删除或改址会拒绝；请求已经开始后，修改不能撤销外部效果。
 
 `account-unverified`、`account-changed`、`target-changed`、`capability-unavailable` 是发送前拒绝；凭据读取与平台认证失败也返回 `account-unverified`。`{sent:true}` 仍只代表平台接受，不代表送达/已读。SDK 开始后的取消、超时和含糊失败不能证明没有发送；调用者持有 durable authorization／intent／attempt 与 reconciliation，不得盲重试。Provider Registration 撤销或控制器关闭会拒绝尚未开始 SDK 请求的条件投递，包括在最后一次账号核验期间发生的撤销；不能撤回已开始的 SDK 请求。
 
-## 飞书/Lark 独占文本收件（同 Host）
+## 飞书/Lark 与 QQ 独占文本收件（同 Host）
 
-拥有独立持久消息存储的应用，可通过 `ctx.dshIm`（`inboundVersion: 1`）独占接收文本消息，并使用 `replyChecked` 沿校验过的原消息/话题回复。此能力仅适用于明确选择外部消费模式的飞书/Lark 账号；其他平台及未启用此模式的账号沿用现有行为。
+拥有独立持久消息存储的应用，可通过 `ctx.dshIm`（`inboundVersion: 1`）独占接收文本消息，并使用 `replyChecked` 沿校验过的原消息/话题回复。此能力仅适用于明确选择外部消费模式的飞书/Lark 与 QQ 账号；其他平台及未启用此模式的账号沿用现有行为。
 
-调用 `describeBot(botId)` 校验身份和 `exclusive-text-consumer`、`reply-text-checked` 能力，然后调用 `consumeInbound(botId, {expectedFingerprint, signal, onEvent})`。`onEvent(event, {signal})` 应先进行群授权、去重和应用持久提交，再返回 `{accepted: true}`。返回的释放函数应随应用 Registration/Fiber 释放。回调仅用于同 Host Service，不暴露至浏览器 RPC 或 HTTP。完整示例见[英文契约](PROACTIVE_DELIVERY.en.md#exclusive-feishulark-text-intake-same-host)。
+调用 `describeBot(botId)` 校验身份和 `exclusive-text-consumer`、`reply-text-checked` 能力，然后调用 `consumeInbound(botId, {expectedFingerprint, signal, onEvent})`。`onEvent(event, {signal})` 应先进行群授权、去重和应用持久提交，再返回 `{accepted: true}`。返回的释放函数应随应用 Registration/Fiber 释放。回调仅用于同 Host Service，不暴露至浏览器 RPC 或 HTTP。完整示例见[英文契约](PROACTIVE_DELIVERY.en.md#exclusive-feishulark-and-qq-text-intake-same-host)。
 
-事件 v1 携带平台、账号和可信 fingerprint、eventId/messageId、发送人原始 ID、群/私聊 ID、mentions、mentionedAccount、ISO 时间、原始文本和原消息回复路由（messageId/conversationId/actorId/threadId/rootId/parentId）。平台提供的可选姓名仅用于展示；此切片不提供头像或附件，有界历史读取见下文。应用自行决定收件范围和唤醒策略。
+事件 v1 携带平台、账号和可信 fingerprint、eventId/messageId、发送人原始 ID、群/私聊 ID、mentions、mentionedAccount、ISO 时间、原始文本和原消息回复路由。飞书/Lark 路由为 `{messageId, conversationId, actorId, threadId?, rootId?, parentId?}`；QQ 路由为 `{messageId, conversationId, actorId, scope: 'group' | 'c2c'}`，其中 `conversationId` 对群是 `groupOpenid`，对私聊是用户 Open ID。QQ 的 `mentions` 使用 `{id, name?}`。平台提供的可选姓名仅用于展示；此切片不提供头像或附件，有界历史读取见下文。应用自行决定收件范围和唤醒策略。
 
 每个账号只能有一个 Consumer；冲突返回 `consumer-conflict`。`consumerMode: external-consumer` 持久保存后，不创建独立 Session，不执行原生卡片或 slash command。释放 Consumer、Registration 替换、Host 重启均不自动回退独立处理；需重新注册 Consumer，或者明确修改账号模式并重连。应用持久提交需响应取消；已完成的提交不能被释放操作撤销。
 
-`replyChecked` 在发送前读取原消息，核对发送人、群以及 thread/root/parent 路由；同话题回复不回退群主线。来源消失或变化返回 `stale-route`。发送请求已尝试后的 SDK 失败返回 `reply-result-unknown`，应先核对外部会话再决定是否重试。平台重投递可能有缺口、无恢复游标；本契约不保证传输恰好一次，不提供消息已读回执或跨账号回复。去重和持久发送意图归应用管理。
+QQ 账号默认使用独立模式。任一账号启用独占收件后，整个 QQ 配置文件升级为版本 2，旧版插件会拒绝加载该文件，避免重新启动独立回复。回退前先停止 Host 和外部消费插件，备份 QQ 配置，再将所有独占账号的 `consumerMode` 显式改为 `standalone`，并将文件的 `version` 改为 `1`。仅释放接收方不会关闭独占模式。
+
+飞书/Lark 的 `replyChecked` 在发送前读取原消息，核对发送人、群以及 thread/root/parent 路由；同话题回复不回退群主线。来源消失或变化返回 `stale-route`。QQ 的 `replyChecked` 要求账号已验证、连接正常且独占接收方仍已注册。它使用事件给出的原消息路由发送被动回复，不额外回读原消息。发送请求已尝试后的 SDK 失败返回 `reply-result-unknown`，应先核对外部会话再决定是否重试。平台重投递可能有缺口、无恢复游标；本契约不保证传输恰好一次，不提供消息已读回执或跨账号回复。去重和持久发送意图归应用管理。
 
 ## 有界飞书／Lark 上下文读取（同一 Host）
 

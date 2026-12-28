@@ -14,6 +14,7 @@ import { SET_ACCESS_POLICY_ENDPOINT, validAccessPolicyPayload } from '../shared/
 import { resolveRpcAuthority } from '../../rpc-authority.mjs';
 import { publicWorkspaceError, SET_WORKSPACE_ENDPOINT, validWorkspacePayload } from '../shared/workspace-rpc.mjs';
 import { publicQqStateError } from '../../../../src/channels/qq/state-error.mjs';
+import { SET_QQ_VOICE_ENDPOINT, validQqVoiceSettings } from '../../../../src/channels/qq/voice-settings.mjs';
 import { SET_AGENT_PRESET_ENDPOINT, validAgentPresetPayload } from '../shared/agent-preset-rpc.mjs';
 import { SET_MODEL_ENDPOINT, validModelPayload } from '../shared/model-setting-rpc.mjs';
 
@@ -32,6 +33,7 @@ export const QQ_ENDPOINTS = Object.freeze({
   setContextEnhancement: SET_CONTEXT_ENHANCEMENT_ENDPOINT,
   setBusyMessageMode: SET_MESSAGE_MODE_ENDPOINT,
   setReplyContent: SET_REPLY_CONTENT_ENDPOINT,
+  setVoice: SET_QQ_VOICE_ENDPOINT,
   setAccessPolicy: SET_ACCESS_POLICY_ENDPOINT,
   setAlias: SET_ALIAS_ENDPOINT,
 });
@@ -94,6 +96,10 @@ function payloadFailure(endpoint, payload) {
   if (endpoint === QQ_ENDPOINTS.setAgentPreset) {
     return validAgentPresetPayload(payload)
       ? null : '请选择 Agent Preset。';
+  }
+  if (endpoint === QQ_ENDPOINTS.setVoice) {
+    return exactKeys(payload, ['botId', 'voice']) && validId(payload.botId) && validQqVoiceSettings(payload.voice)
+      ? null : '请提交有效的 QQ 语音设置。';
   }
   if (endpoint === QQ_ENDPOINTS.setReplyContent) {
     return validReplyContentPayload(payload)
@@ -229,6 +235,8 @@ export function createQqRpcHandler(controller, { encodeQr = qrDataUrl } = {}) {
           await controller.updateModel(payload.botId, payload.model),
           cachedEncode,
         );
+      } else if (endpoint === QQ_ENDPOINTS.setVoice) {
+        value = await publicStatus(await controller.updateVoice(payload.botId, payload.voice), cachedEncode);
       } else if (endpoint === QQ_ENDPOINTS.setReplyContent) {
         if (typeof controller.updateReplyContent !== 'function') throw new Error('Reply content update is unavailable');
         value = await controller.updateReplyContent(payload.botId, payload.replyContent);

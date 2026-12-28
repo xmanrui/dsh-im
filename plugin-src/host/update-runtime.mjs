@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import semver from 'semver';
@@ -180,10 +180,56 @@ export function createUpdateRuntime(options = {}) {
   const loadedPackage = containingPackage(fileURLToPath(moduleUrl), PACKAGE_NAME).catch(() => null);
   let boundProfile;
 
+  // The packaged DeepSeek Harness Host runs in Electron's Node mode. Its
+  // profileContext is shared with the CLI, but only the bundled Desktop CLI
+  // can manage the reserved Desktop profile. Never infer a profile from cwd.
+  async function packagedDesktop(profile) {
+    const unknown = { environmentKind: 'desktop', blockedReason: 'unknown-profile' };
+    if (!profileNameValid(profile.name) || !isAbsolute(profile.home ?? '')
+        || !isAbsolute(profile.dir ?? '') || !isAbsolute(argv[3] ?? '')) return unknown;
+    const homeDir = await realpath(profile.home);
+    const profileDir = join(homeDir, 'profiles', profile.name);
+    if (await realpath(profile.dir) !== profileDir || await realpath(argv[3]) !== profileDir) return unknown;
+
+    const base = { environmentKind: 'desktop', homeDir, profileDir, profileName: profile.name };
+    const unavailable = { ...base, blockedReason: 'executor-unavailable' };
+    const subprocess = service(ctx, 'subprocess');
+    const manager = profile.packageManager;
+    try {
+      if (typeof subprocess?.spawn !== 'function' || !isAbsolute(argv[1]) || !isAbsolute(argv[2])
+          || !Array.isArray(profile.startedBundles) || !profile.startedBundles.includes(PACKAGE_NAME)
+          || manager?.command !== execPath || manager.args?.length !== 2
+          || manager.args[0] !== '--expose-internals') return unavailable;
+
+      const root = await realpath(argv[2]);
+      const archive = dirname(root);
+      const scope = join(root, 'node_modules', '@deepseek-ai');
+      const host = join(scope, 'dsh-desktop-host');
+      const entry = join(host, 'lib', 'index.js');
+      const cliEntry = join(host, 'lib', 'cli.js');
+      const support = join(dirname(archive), 'runtime');
+      const bundledPnpm = join(support, 'primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.mjs');
+      if (basename(archive) !== 'app.asar' || basename(root) !== 'dsh'
+          || await realpath(argv[1]) !== entry || await realpath(cliEntry) !== cliEntry
+          || await realpath(profile.installAnchor) !== join(scope, 'dsh', 'package.json')
+          || (await packageAt(host)).manifest.name !== '@deepseek-ai/dsh-desktop-host'
+          || (await packageAt(join(scope, 'dsh'))).manifest.name !== '@deepseek-ai/dsh'
+          || await realpath(manager.args[1]) !== bundledPnpm
+          || !(await stat(cliEntry)).isFile() || !(await stat(bundledPnpm)).isFile()) return unavailable;
+      return { ...base, subprocess, executable: execPath, cliEntry, bundledPnpm, nodeBin: join(support, 'bin') };
+    } catch {
+      return unavailable;
+    }
+  }
+
   async function environment() {
     const profiles = service(ctx, 'desktopProfiles');
     const desktop = service(ctx, 'desktopPnpm');
     const bootstrap = service(ctx, 'desktopPnpmBootstrap');
+    if (electron && !profiles && !desktop && !bootstrap) {
+      const profile = service(ctx, 'profileContext');
+      if (profile) return packagedDesktop(profile);
+    }
     const isDesktop = Boolean(electron || profiles || desktop || bootstrap);
     const current = profiles?.current;
     const profileName = isDesktop ? current?.name : cliProfile(argv.slice(2));
@@ -234,10 +280,20 @@ export function createUpdateRuntime(options = {}) {
   }
 
   function cliOperation(runtime, args, signal, directPnpm = false) {
+    const bundled = Boolean(runtime.bundledPnpm);
+    const command = bundled
+      ? [execPath, '--expose-internals', directPnpm ? runtime.bundledPnpm : runtime.cliEntry]
+      : directPnpm ? ['pnpm'] : [execPath, ...execArgv, runtime.cliEntry];
+    const childEnv = { DSH_HOME: runtime.homeDir, CI: 'true' };
+    if (bundled) {
+      childEnv.ELECTRON_RUN_AS_NODE = '1';
+      childEnv.DSH_DESKTOP_NODE_EXECUTABLE = execPath;
+      childEnv.PATH = [runtime.nodeBin, env.PATH].filter(Boolean).join(delimiter);
+    }
     const child = runtime.subprocess.spawn({
-      argv: directPnpm ? ['pnpm', ...args] : [execPath, ...execArgv, runtime.cliEntry, ...args],
-      cwd: directPnpm ? runtime.profileDir : cwd,
-      env: { DSH_HOME: runtime.homeDir, CI: 'true' },
+      argv: [...command, ...args],
+      cwd: directPnpm || bundled ? runtime.profileDir : cwd,
+      env: childEnv,
       stdio: { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
       graceMs: 3_000,
       signal,

@@ -14,7 +14,9 @@ import {
   DINGTALK_DONE_REACTION_NAME,
   DINGTALK_ERROR_REACTION_NAME,
   DINGTALK_THINKING_REACTION_NAME,
+  DingtalkApiError,
 } from '../../../src/channels/dingtalk/dingtalk-api.mjs';
+import { DingtalkStateStore } from '../../../src/channels/dingtalk/state-store.mjs';
 import { connectionTestTarget } from '../../../src/channels/shared/connection-test.mjs';
 import { stageInboundFiles } from '../../../src/channels/shared/inbound-file.mjs';
 import {
@@ -1770,6 +1772,253 @@ test('group messages require an explicit bot mention before Harness work', async
   assert.equal(fixture.sessions.get('group:group-one'), 'session-group');
 });
 
+test('DingTalk delivers a two-question turn below the answers even when the earlier card accepts its final frame', async () => {
+  const fixture = stateFixture();
+  const answered = deferred();
+  const sent = [];
+  const finished = [];
+  const answer = '两项选择已确认。\n| 项目 | 结果 |\n| --- | --- |\n' + '详细内容'.repeat(760);
+  const bridge = new DingtalkHarnessBridge({
+    api: {
+      createAiCard: async () => ({ cardInstanceId: 'old-card' }),
+      updateAiCard: async () => {},
+      finishAiCard: async ({ text }) => {
+        finished.push(text);
+        return { delivered: true, completed: true };
+      },
+      sendText: async ({ text, sessionWebhook }) => {
+        sent.push({ text, sessionWebhook });
+        return { msgId: `message-${sent.length}` };
+      },
+    },
+    clientId: 'ding-client',
+    clientSecret: 'host-secret',
+    harness: {
+      createSession: async () => 'session-two-questions',
+      ask: async (sessionId, _text, options) => {
+        await options.onInteraction({
+          kind: 'question', sessionId, rpcId: 'ask-two',
+          payload: { questions: [{ id: 'one', question: '颜色？' }, { id: 'two', question: '形状？' }] },
+          respond: async (result) => answered.resolve(result),
+        });
+        await answered.promise;
+        options.onUpdate?.({ type: 'text', text: answer });
+        return answer;
+      },
+    },
+    state: fixture.state,
+  });
+  const turn = bridge.accept(message('start', '请向我提问'));
+  await eventually(() => sent.length === 1);
+  await bridge.accept(message('color', '蓝色'));
+  const last = message('shape', '圆形');
+  await bridge.accept(last);
+  const receipt = await turn;
+  assert.match(sent[0].text, /颜色/);
+  assert.match(sent[1].text, /形状/);
+  assert.deepEqual(sent.slice(2), [{ text: answer, sessionWebhook: last.sessionWebhook }]);
+  assert.deepEqual(finished, ['卡片已结束，请查看后续消息。']);
+  assert.equal(receipt.presentation, 'dingtalk-text');
+  assert.deepEqual(receipt.providerMessageIds, ['message-3']);
+  assert.equal(fixture.outbound.length, 1);
+  assert.equal(fixture.outbound[0].presentation, 'dingtalk-text');
+  assert.deepEqual(fixture.outbound[0].providerMessageIds, ['message-3']);
+  assert.equal(fixture.outbound[0].text, answer);
+  assert.equal(bridge.status.messagesReplied, 1);
+});
+
+test('DingTalk keeps an interacted turn on robot text after timeout and restart, without persisting webhooks', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-dingtalk-deferred-'));
+  const path = join(directory, 'state.json');
+  const state = await new DingtalkStateStore(path).load();
+  const first = new AbortController();
+  const second = new AbortController();
+  t.after(async () => {
+    first.abort();
+    second.abort();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const events = [{ seq: 1, type: 'turn/start', data: { turn: 2 } }];
+  const cards = [];
+  const sent = [];
+  const robot = [];
+  const answered = deferred();
+  const options = {
+    api: {
+      createAiCard: async () => {
+        cards.push('created');
+        return { cardInstanceId: 'old-card' };
+      },
+      updateAiCard: async () => {},
+      finishAiCard: async () => { throw new Error('old card is gone'); },
+      sendText: async ({ text }) => sent.push(text),
+      sendRobotText: async ({ target, text }) => {
+        robot.push({ target, text });
+        return { processQueryKey: 'deferred-key' };
+      },
+    },
+    clientId: 'ding-client', clientSecret: 'host-secret',
+    harness: {
+      createSession: async () => 'session',
+      ask: async (sessionId, _prompt, callbacks) => {
+        await callbacks.onInteraction({
+          kind: 'question', rpcId: 'question', sessionId,
+          payload: { questions: [{ id: 'one', question: '确认数量？' }] },
+          respond: async () => answered.resolve(),
+        });
+        await answered.promise;
+        throw Object.assign(new Error('timeout'), {
+          code: 'harness-reply-timeout', details: { turn: 2, sessionId, promptRpcId: 'ask' },
+        });
+      },
+      rpc: async () => ({ events, hasMore: false }),
+    },
+    logger: { warn() {}, error() {} },
+  };
+  const bridge = new DingtalkHarnessBridge({ ...options, state, signal: first.signal });
+  const turn = bridge.accept(message('initial', '询问数量'));
+  await eventually(() => sent.length === 1);
+  await bridge.accept(message('answer', '两个'));
+  await turn;
+  await bridge.waitForIdle();
+  first.abort();
+  assert.equal(state.deferredEntries().length, 1);
+  assert.doesNotMatch(await readFile(path, 'utf8'), /sessionWebhook|ticket=|host-secret/);
+  events.push(
+    { type: 'assistant/message', seq: 2, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: '后台已确认两个' }] } } },
+    { type: 'turn/end', seq: 3, data: { turn: 2, reason: 'completed' } },
+  );
+  const restored = await new DingtalkStateStore(path).load();
+  const restarted = new DingtalkHarnessBridge({ ...options, state: restored, signal: second.signal });
+  await restarted.waitForIdle();
+  assert.equal(cards.length, 1);
+  assert.deepEqual(robot, [{
+    target: { type: 'user', userId: 'staff-approved', robotCode: 'ding-client' }, text: '后台已确认两个',
+  }]);
+  assert.deepEqual(restored.deferredEntries(), []);
+  const [row] = restored.snapshot().recentOutboundMessages;
+  assert.equal(row.presentation, 'robot-text');
+  assert.deepEqual(row.providerMessageIds, ['deferred-key']);
+});
+
+test('DingTalk switches only unaccepted chunks to robot text after a definite webhook rejection', async () => {
+  const fixture = stateFixture();
+  const calls = [];
+  const bridge = new DingtalkHarnessBridge({
+    api: {
+      createAiCard: async () => ({ cardInstanceId: 'old-card' }),
+      updateAiCard: async () => {},
+      finishAiCard: async () => { throw new Error('card failed'); },
+      sendText: async ({ text, at }) => {
+        calls.push(['session', text, at]);
+        if (text === 'abcd') return { messageId: 'first' };
+        throw new DingtalkApiError('send-rejected', 'rejected');
+      },
+      sendRobotText: async ({ text, target }) => {
+        calls.push(['robot', text, target]);
+        return { processQueryKey: 'query-' + text };
+      },
+    },
+    clientId: 'ding-client', clientSecret: 'host-secret', maxMessageChars: 4,
+    harness: { createSession: async () => 'room', ask: async () => 'abcdefghijkl' },
+    state: fixture.state, logger: { warn() {}, error() {} },
+  });
+  const receipt = await bridge.accept(message('input', '继续', {
+    conversationType: '2', conversationId: 'cid', robotCode: 'bot-code', isInAtList: true,
+  }));
+  const at = { atUserIds: ['staff-approved'] };
+  const target = { type: 'group', robotCode: 'bot-code', openConversationId: 'cid' };
+  assert.deepEqual(calls, [
+    ['session', 'abcd', at], ['session', 'efgh', at],
+    ['robot', 'efgh', target], ['robot', 'ijkl', target],
+  ]);
+  assert.equal(receipt.presentation, 'robot-text');
+  assert.deepEqual(receipt.providerMessageIds, ['first', 'query-efgh', 'query-ijkl']);
+  assert.equal(fixture.outbound[0].presentation, 'robot-text');
+  assert.equal(fixture.outbound[0].text, 'abcdefghijkl');
+});
+
+test('DingTalk never replays a possibly accepted webhook reply through the robot API', async () => {
+  for (const reason of ['timeout', 'network-error', 'invalid-response', 'http-error']) {
+    const fixture = stateFixture();
+    const calls = [];
+    const bridge = new DingtalkHarnessBridge({
+      api: {
+        sendText: async ({ text }) => {
+          if (text === '最终答案') throw new DingtalkApiError(reason, 'unknown', { status: 502 });
+        },
+        sendRobotText: async ({ text }) => calls.push(text),
+      },
+      clientId: 'ding-client', clientSecret: 'secret',
+      harness: { createSession: async () => 'session', ask: async () => '最终答案' },
+      state: fixture.state, logger: { warn() {}, error() {} },
+    });
+    await bridge.accept(message('input', '继续'));
+    assert.deepEqual(calls, []);
+    assert.deepEqual(fixture.outbound, []);
+    assert.equal(bridge.status.messagesReplied, 0);
+  }
+});
+
+test('DingTalk hides raw tool code in group card previews, final delivery and outbound records', async () => {
+  const fixture = stateFixture();
+  const sent = [];
+  const body = '<run_code>\n<parameter name="code">private_column</parameter></run_code></run_code>';
+  const bridge = new DingtalkHarnessBridge({
+    api: {
+      createAiCard: async () => ({ cardInstanceId: 'card-one' }),
+      updateAiCard: async ({ text }) => sent.push(['preview', text]),
+      finishAiCard: async ({ text }) => {
+        sent.push(['finish', text]);
+        return { delivered: true, completed: true };
+      },
+      sendText: async ({ text }) => sent.push(['text', text]),
+    },
+    clientId: 'ding-client',
+    clientSecret: 'host-secret',
+    harness: {
+      sessionExists: async () => false,
+      createSession: async () => 'session-stream',
+      ask: async (_id, _prompt, options) => {
+        await options.onUpdate({ type: 'text', text: body });
+        await eventually(() => sent.length > 0);
+        return body;
+      },
+    },
+    state: fixture.state,
+  });
+  await bridge.accept(message('tool-code', '查询', { conversationType: '2', isInAtList: true }));
+  assert.deepEqual(sent.map(([phase]) => phase), ['preview', 'finish']);
+  assert.match(sent[1][1], /已隐藏/);
+  assert.doesNotMatch(JSON.stringify([sent, fixture.outbound]), /private_column|run_code|parameter/);
+});
+
+test('DingTalk text fallback cannot re-send the blocked answer and the next reply still works', async () => {
+  const fixture = stateFixture();
+  const sent = [];
+  const answers = ['<run_code>private-data</run_code>', '正常回答'];
+  const bridge = new DingtalkHarnessBridge({
+    api: { sendText: async ({ text }) => sent.push(text) },
+    clientId: 'ding-client',
+    clientSecret: 'host-secret',
+    harness: {
+      sessionExists: async () => true,
+      createSession: async () => 'session-fallback',
+      ask: async () => answers.shift(),
+    },
+    state: fixture.state,
+  });
+  for (const id of ['first', 'second']) {
+    await bridge.accept(message(id, '查询', {
+      conversationType: '2', conversationId: 'same-group', isInAtList: true,
+    }));
+  }
+  assert.equal(sent.length, 2);
+  assert.match(sent[0], /已隐藏/);
+  assert.doesNotMatch(sent[0], /private-data/);
+  assert.equal(sent[1], '正常回答');
+});
+
 test('bridge streams one AI Card and mentions only the group sender without an extra text reply', async (t) => {
   for (const scenario of [
     {
@@ -1804,12 +2053,12 @@ test('bridge streams one AI Card and mentions only the group sender without an e
           sendText: async (request) => calls.text.push(request),
           createAiCard: async (request) => {
             calls.create.push(request);
-            return { cardInstanceId: 'card-one' };
+            return { cardInstanceId: 'card-one', providerMessageIds: ['carrier-one'] };
           },
           updateAiCard: async (request) => calls.update.push(request),
           finishAiCard: async (request) => {
             calls.finish.push(request);
-            return { delivered: true, completed: false };
+            return { delivered: true, completed: true };
           },
         },
         clientId: 'ding-client',
@@ -1834,7 +2083,9 @@ test('bridge streams one AI Card and mentions only the group sender without an e
       assert.equal(calls.finish.length, 1);
       assert.equal(calls.finish[0].text, '最终完整回答');
       assert.equal(calls.text.length, 0);
-      assert.deepEqual(fixture.outbound.at(-1).providerMessageIds, ['card-one']);
+      assert.deepEqual(fixture.outbound.at(-1).providerMessageIds, ['carrier-one']);
+      assert.equal(fixture.outbound.at(-1).cardInstanceId, 'card-one');
+      assert.equal(fixture.outbound.at(-1).presentation, 'dingtalk-card');
       assert.equal(fixture.outbound.at(-1).text, '最终完整回答');
       assert.equal(bridge.status.messagesReplied, 1);
     });
@@ -2163,8 +2414,18 @@ test('DingTalk handles approval replies on the fast lane and presents approvals 
   const asked = [];
   const decisions = [];
   const decided = deferred();
+  const oldCard = deferred();
+  const frames = [];
   const bridge = new DingtalkHarnessBridge({
-    api: { sendText: async (request) => sent.push(request) },
+    api: {
+      createAiCard: async () => ({ cardInstanceId: 'old-card' }),
+      updateAiCard: async () => {},
+      finishAiCard: async ({ text }) => {
+        frames.push(text);
+        return oldCard.promise;
+      },
+      sendText: async (request) => sent.push(request),
+    },
     clientId: 'ding-client',
     clientSecret: 'host-secret',
     harness: {
@@ -2237,7 +2498,12 @@ test('DingTalk handles approval replies on the fast lane and presents approvals 
   assert.equal(sent.some(({ text }) => text.includes('approval-write')), false);
 
   await bridge.accept(message('approval-reject', '拒绝'));
-  await turn;
+  await eventually(() => sent.some(({ text }) => text === '两个审批均已处理'),
+    'a slow card close must not delay the answer');
+  oldCard.resolve({ delivered: true, completed: true });
+  const receipt = await turn;
+  assert.equal(receipt.presentation, 'dingtalk-text');
+  assert.deepEqual(frames, ['卡片已结束，请查看后续消息。']);
 
   assert.deepEqual(decisions, [
     {

@@ -106,6 +106,113 @@ test('image artifacts prefer the native image sender', async (t) => {
   await assertReleased(artifact);
 });
 
+test('an extensionless generated image gains its image extension and media type', async (t) => {
+  // DSH image generation can land a file named `original` with no extension;
+  // without sniffing it is typed application/octet-stream and Discord shows a
+  // bare file with no preview (xmanrui/dsh-im#660).
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const artifact = await committedArtifact(t, 'original', png);
+  const calls = [];
+
+  const delivery = await deliverOutboundArtifacts({
+    artifacts: [artifact],
+    channelKey: 'test',
+    sendImage: async (file) => {
+      calls.push(`image:${file.fileName}:${file.mediaType}`);
+      return { id: 'image-1' };
+    },
+    sendFile: async () => calls.push('file'),
+  });
+
+  assert.deepEqual(calls, ['image:original.png:image/png']);
+  assert.equal(delivery.receipt.presentation, 'test-image');
+  assert.equal(delivery.artifactsSent, 1);
+  await assertReleased(artifact);
+});
+
+test('an extensionless JPEG gains a .jpg extension', async (t) => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 1, 2, 3]);
+  const artifact = await committedArtifact(t, 'original', jpeg);
+  const calls = [];
+
+  const delivery = await deliverOutboundArtifacts({
+    artifacts: [artifact],
+    channelKey: 'test',
+    sendImage: async (file) => {
+      calls.push(`image:${file.fileName}:${file.mediaType}`);
+      return { id: 'image-1' };
+    },
+    sendFile: async () => calls.push('file'),
+  });
+
+  assert.deepEqual(calls, ['image:original.jpg:image/jpeg']);
+  assert.equal(delivery.artifactsSent, 1);
+  await assertReleased(artifact);
+});
+
+test('an extensionless non-image keeps its name and stays a generic file', async (t) => {
+  const artifact = await committedArtifact(t, 'original', Buffer.from([1, 2, 3, 4, 5]));
+  const calls = [];
+
+  const delivery = await deliverOutboundArtifacts({
+    artifacts: [artifact],
+    channelKey: 'test',
+    sendImage: async () => calls.push('image'),
+    sendFile: async (file) => {
+      calls.push(`file:${file.fileName}:${file.mediaType}`);
+      return { id: 'file-1' };
+    },
+  });
+
+  assert.deepEqual(calls, ['file:original:application/octet-stream']);
+  assert.equal(delivery.receipt.presentation, 'test-file');
+  assert.equal(delivery.artifactsSent, 1);
+  await assertReleased(artifact);
+});
+
+test('ogg artifacts prefer the native voice sender', async (t) => {
+  const artifact = await committedArtifact(t, 'reply.ogg', Buffer.from([1, 2, 3]));
+  const calls = [];
+
+  const delivery = await deliverOutboundArtifacts({
+    artifacts: [artifact],
+    channelKey: 'test',
+    sendVoice: async (file) => {
+      calls.push(`voice:${file.mediaType}`);
+      return { message_id: 41 };
+    },
+    sendImage: async () => calls.push('image'),
+    sendFile: async () => calls.push('file'),
+  });
+
+  assert.deepEqual(calls, ['voice:audio/ogg']);
+  assert.equal(delivery.receipt.presentation, 'test-voice');
+  assert.deepEqual(delivery.receipt.providerMessageIds, ['41']);
+  await assertReleased(artifact);
+});
+
+test('a voice-note failure falls back to the file sender', async (t) => {
+  const artifact = await committedArtifact(t, 'reply.opus', Buffer.from([1, 2, 3]));
+  const calls = [];
+
+  const delivery = await deliverOutboundArtifacts({
+    artifacts: [artifact],
+    channelKey: 'test',
+    sendVoice: async () => {
+      calls.push('voice');
+      throw rejected('artifact-provider-rejected');
+    },
+    sendFile: async () => {
+      calls.push('file');
+      return { message_id: 42 };
+    },
+  });
+
+  assert.deepEqual(calls, ['voice', 'file']);
+  assert.equal(delivery.receipt.presentation, 'test-file');
+  await assertReleased(artifact);
+});
+
 test('video artifacts prefer the native video sender', async (t) => {
   const artifact = await committedArtifact(t, 'result.mp4', Buffer.from([1, 2, 3]));
   const calls = [];

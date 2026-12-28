@@ -1,6 +1,6 @@
 import { loadDeferredImages } from '../../helpers/deferred-images.mjs';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -13,6 +13,7 @@ import {
   sendQqImage,
 } from '../../../src/channels/qq/qq-bridge.mjs';
 import { connectionTestTarget } from '../../../src/channels/shared/connection-test.mjs';
+import { failureLogPath } from '../../../src/channels/shared/failure-log-file.mjs';
 import {
   OUTBOUND_ARTIFACT_TOOL,
   OutboundArtifactRegistry,
@@ -48,6 +49,7 @@ async function eventually(predicate, messageText = 'condition was not met') {
 function stateFixture(initialSessions = []) {
   const sessions = new Map(initialSessions);
   const seen = new Set();
+  let toolProgressNotices = false;
   return {
     sessions,
     seen,
@@ -57,6 +59,8 @@ function stateFixture(initialSessions = []) {
       sessionFor: (key) => sessions.get(key) ?? null,
       setSession: async (key, sessionId) => sessions.set(key, sessionId),
       clearSession: async (key) => sessions.delete(key),
+      includesToolProgressNotices: () => toolProgressNotices,
+      setToolProgressNotices: async (include) => { toolProgressNotices = include === true; },
     },
   };
 }
@@ -824,8 +828,10 @@ test('QQ applies the unified access policy before attachments or Harness work', 
   const callsBeforeDeniedCommand = harnessCalls.length;
   const repliesBeforeDeniedCommand = sent.length;
   await bridge.accept(directMessage('policy-member-command', 'member-openid', '/help'));
+  await bridge.accept(directMessage('policy-member-progress', 'member-openid', '/progress on'));
+  assert.equal(fixture.state.includesToolProgressNotices(), false);
   assert.equal(harnessCalls.length, callsBeforeDeniedCommand);
-  assert.deepEqual(sent.slice(repliesBeforeDeniedCommand), [COMMAND_PERMISSION_DENIED_MESSAGE]);
+  assert.deepEqual(sent.slice(repliesBeforeDeniedCommand), [COMMAND_PERMISSION_DENIED_MESSAGE, COMMAND_PERMISSION_DENIED_MESSAGE]);
 
   accessPolicy.getSettings().direct.allowlist.users = [];
   await bridge.accept(directMessage('policy-owner-command', 'owner-openid', '/help'));
@@ -1333,7 +1339,7 @@ test('QQ group messages suppress every successful progress update', async () => 
   assert.equal(streamCalls, 0);
 });
 
-test('QQ group messages append a stable tool failure notice without exposing provider details', async () => {
+test('QQ group messages hide the tool failure notice by default and never expose provider details', async () => {
   const sent = [];
   const bridge = new QqHarnessBridge({
     bot: {
@@ -1373,19 +1379,18 @@ test('QQ group messages append a stable tool failure notice without exposing pro
     messageId: 'msg-tool-error',
     replyTarget: { scope: 'group', targetId: 'group-error', msgId: 'msg-tool-error' },
   }));
-  assert.deepEqual(sent, [
-    '已存入两套记忆。\n\n---\n\n工具调用「add_observations」未成功，请检查工具配置或稍后重试。',
-  ]);
-  assert.doesNotMatch(sent[0], /Error calling|Status code|404/);
+  // 群聊与默认关闭的开关一致：只给最终答案。
+  assert.deepEqual(sent, ['已存入两套记忆。']);
 });
 
-test('QQ sends neutral completion replies and retains tool failure notices', async () => {
-  for (const toolFailed of [false, true]) {
+test('QQ sends neutral completion replies and hides tool failure notices by default', async () => {
+  for (const notices of [false, true]) {
     const sent = [];
     const status = createQqBridgeStatus();
     status.lastError = 'previous failure';
     status.lastMessageError = { code: 'MODEL_EMPTY_REPLY' };
     const fixture = stateFixture([['c2c:owner-openid', 'session-empty-completed']]);
+    if (notices) await fixture.state.setToolProgressNotices(true);
     const bridge = new QqHarnessBridge({
       bot: { sendText: async (_target, text) => sent.push(text) },
       ownerUserOpenid: 'owner-openid',
@@ -1393,14 +1398,15 @@ test('QQ sends neutral completion replies and retains tool failure notices', asy
       harness: {
         sessionExists: async () => true,
         ask: async (_session, _text, { onUpdate }) => {
-          if (toolFailed) await onUpdate({ type: 'status', toolName: 'bash', error: 'private detail' });
+          await onUpdate({ type: 'status', toolName: 'bash', error: 'private detail' });
           return '本轮处理已结束，没有文本回复。';
         },
       },
       state: fixture.state,
     });
     await bridge.accept(message());
-    assert.deepEqual(sent, [toolFailed
+    // 默认只给中性完成回复；开关打开时才附失败汇总，且仍不暴露 provider 细节。
+    assert.deepEqual(sent, [notices
       ? '本轮处理已结束，没有文本回复。\n\n---\n\n工具调用「bash」未成功，请检查工具配置或稍后重试。'
       : '本轮处理已结束，没有文本回复。']);
     assert.equal(status.messagesReplied, 1);
@@ -1517,9 +1523,363 @@ test('QQ announces a stopped turn and closes its unused private stream', async (
 
   await bridge.accept(message({ messageId: 'qq-stopped-stream' }));
 
+  // 工具通知默认关闭，只保留停止播报。
   assert.deepEqual(sent, ['已停止。']);
   assert.equal(loggedErrors, 0);
   assert.equal(fixture.seen.has('qq-stopped-stream'), true);
+});
+
+test('QQ paces private tool progress to one notice per interval once enabled', async () => {
+  const fixture = stateFixture([['c2c:owner-openid', 'session-progress-pace']]);
+  const sent = [];
+  const markdown = [];
+  const bridge = new QqHarnessBridge({
+    bot: {
+      sendText: async (_target, text) => sent.push(text),
+      send: async (options) => {
+        markdown.push(options);
+        return { message: { id: 'qq-progress-markdown' } };
+      },
+    },
+    ownerUserOpenid: 'owner-openid',
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, { onUpdate }) => {
+        // 第一个工具立即通知，节流窗口内的后续工具被吞掉，最终答案照常投递。
+        await onUpdate({ type: 'tool', name: 'bash' });
+        await onUpdate({ type: 'tool', name: 'read' });
+        await onUpdate({ type: 'tool', name: 'grep' });
+        return '已完成';
+      },
+    },
+    state: fixture.state,
+  });
+
+  await bridge.accept(message({ messageId: 'qq-progress-on' }));
+  // 默认关闭：工具事件不产生任何推送。
+  assert.deepEqual(sent, []);
+  assert.equal(markdown.length, 1);
+
+  await fixture.state.setToolProgressNotices(true);
+  await bridge.accept(message({ messageId: 'qq-progress-pace' }));
+
+  assert.deepEqual(sent, ['🔧 正在执行：bash']);
+  assert.equal(markdown.length, 2);
+});
+
+test('QQ /progress reports and toggles progress notifications', async () => {
+  const fixture = stateFixture([['c2c:owner-openid', 'session-progress-command']]);
+  const sent = [];
+  const bridge = new QqHarnessBridge({
+    bot: { sendText: async (_target, text) => sent.push(text) },
+    ownerUserOpenid: 'owner-openid',
+    harness: { sessionExists: async () => true, ask: async () => '答案' },
+    state: fixture.state,
+  });
+
+  await bridge.accept(message({ messageId: 'qq-progress-query', content: '/progress' }));
+  await bridge.accept(message({ messageId: 'qq-progress-turn-on', content: '/progress on' }));
+  await bridge.accept(message({ messageId: 'qq-progress-turn-off', content: '/progress OFF' }));
+  await bridge.accept(message({ messageId: 'qq-progress-bogus', content: '/progress maybe' }));
+
+  assert.equal(fixture.state.includesToolProgressNotices(), false);
+  assert.equal(sent.length, 4);
+  assert.match(sent[0], /当前已关闭/);
+  assert.match(sent[1], /已开启/);
+  // 命令大小写不敏感；第三条把开关重新关上，所以末条回到「已关闭」。
+  assert.match(sent[2], /已关闭/);
+  assert.match(sent[3], /当前已关闭/);
+});
+
+test('QQ sends private steps only after /progress on and preserves the final answer', async () => {
+  const fixture = stateFixture([['c2c:owner-openid', 'session-progress-text']]);
+  const sent = [];
+  const markdown = [];
+  const bridge = new QqHarnessBridge({
+    bot: {
+      sendText: async (_target, text) => sent.push(text),
+      send: async (options) => {
+        markdown.push(options);
+        return { message: { id: 'qq-progress-text-markdown' } };
+      },
+    },
+    ownerUserOpenid: 'owner-openid',
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, { onUpdate }) => {
+        await onUpdate({ type: 'assistant-message', step: 0, text: '我先看看配置文件在哪。' });
+        // 同一节流窗口内的第二步文字被吞掉。
+        await onUpdate({ type: 'assistant-message', step: 1, text: '第二步，不该出现。' });
+        return '最终答案';
+      },
+    },
+    state: fixture.state,
+  });
+
+  await bridge.accept(message({ messageId: 'qq-progress-default' }));
+  assert.deepEqual(sent, []);
+  await bridge.accept(message({ messageId: 'qq-enable', content: '/progress on' }));
+  assert.match(sent.shift(), /进度通知已开启/);
+  await bridge.accept(message({ messageId: 'qq-progress-text' }));
+  assert.deepEqual(sent, ['我先看看配置文件在哪。']);
+  assert.deepEqual(markdown.map((item) => item.markdown.content), ['最终答案', '最终答案']);
+});
+
+test('QQ /progress off silences steps, tools and failure summaries without losing the answer', async () => {
+  const { state } = stateFixture([['c2c:owner-openid', 'session-progress-off']]);
+  await state.setToolProgressNotices(true);
+  const sent = [];
+  const bridge = new QqHarnessBridge({
+    bot: { sendText: async (_target, text) => sent.push(text) },
+    ownerUserOpenid: 'owner-openid', state,
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, { onUpdate }) => {
+        await onUpdate({ type: 'assistant-message', text: '开始检查' });
+        await onUpdate({ type: 'assistant-message', text: '检查结束' });
+        await onUpdate({ type: 'tool', name: 'read' });
+        await onUpdate({ type: 'status', toolName: 'read', error: 'no file' });
+        return '最终答案';
+      },
+    },
+  });
+  await bridge.accept(message({ messageId: 'qq-disable', content: '/progress off' }));
+  assert.match(sent.shift(), /进度通知已关闭/);
+  await bridge.accept(message({ messageId: 'qq-after-disable' }));
+  assert.deepEqual(sent, ['最终答案']);
+});
+
+test('QQ /progress off during a turn suppresses the held step even without a final text', { timeout: 5000 }, async () => {
+  const { state } = stateFixture([['c2c:owner-openid', 'session-in-flight']]);
+  await state.setToolProgressNotices(true);
+  const sent = [];
+  const ready = deferred();
+  const finish = deferred();
+  const bridge = new QqHarnessBridge({
+    bot: { sendText: async (_target, text) => sent.push(text) },
+    ownerUserOpenid: 'owner-openid', state,
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, { onUpdate }) => {
+        await onUpdate({ type: 'assistant-message', text: '正在生成文件' });
+        ready.resolve();
+        await finish.promise;
+        return '';
+      },
+    },
+  });
+  const turn = bridge.accept(message({ messageId: 'qq-busy' }));
+  await ready.promise;
+  try {
+    await bridge.accept(message({ messageId: 'qq-busy-off', content: '/progress off' }));
+    assert.match(sent.shift(), /进度通知已关闭/);
+  } finally {
+    finish.resolve();
+    await turn;
+  }
+  assert.deepEqual(sent, []);
+});
+
+test('QQ never echoes the final answer back as a plain progress line', async () => {
+  const fixture = stateFixture([['c2c:owner-openid', 'session-progress-final-echo']]);
+  await fixture.state.setToolProgressNotices(true);
+  const sent = [];
+  const markdown = [];
+  const bridge = new QqHarnessBridge({
+    bot: {
+      sendText: async (_target, text) => sent.push(text),
+      send: async (options) => {
+        markdown.push(options);
+        return { message: { id: 'qq-final-echo-markdown' } };
+      },
+    },
+    ownerUserOpenid: 'owner-openid',
+    harness: {
+      sessionExists: async () => true,
+      // 单步回合：模型唯一一条 assistant-message 就是最终答案本身。
+      ask: async (_session, _text, { onUpdate }) => {
+        await onUpdate({ type: 'assistant-message', step: 0, text: '**最终答案**\n\n这是完整回答。' });
+        return '**最终答案**\n\n这是完整回答。';
+      },
+    },
+    state: fixture.state,
+  });
+
+  await bridge.accept(message({ messageId: 'qq-progress-final-echo' }));
+
+  // 答案只投递一次，且带 Markdown 格式；不再另发一条压平换行的纯文本副本。
+  assert.deepEqual(sent, []);
+  assert.equal(markdown.length, 1);
+  assert.equal(markdown[0].markdown.content, '**最终答案**\n\n这是完整回答。');
+});
+
+test('QQ shares the progress interval across tools and steps without echoing the final answer', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const fixture = stateFixture([['c2c:owner-openid', 'session-progress-final-step']]);
+  await fixture.state.setToolProgressNotices(true);
+  const sent = [];
+  const markdown = [];
+  const bridge = new QqHarnessBridge({
+    bot: {
+      sendText: async (_target, text) => sent.push(text),
+      send: async (options) => {
+        markdown.push(options);
+        return { message: { id: 'qq-final-step-markdown' } };
+      },
+    },
+    ownerUserOpenid: 'owner-openid',
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, { onUpdate }) => {
+        await onUpdate({ type: 'assistant-message', step: 0, text: '我先看看配置文件在哪。' });
+        await onUpdate({ type: 'tool', name: 'bash' });
+        now += 10_000;
+        await onUpdate({ type: 'assistant-message', step: 1, text: '配置在 ~/.config 里。' });
+        return '我先看看配置文件在哪。\n\n配置在 ~/.config 里。';
+      },
+    },
+    state: fixture.state,
+  });
+
+  await bridge.accept(message({ messageId: 'qq-progress-final-step' }));
+
+  assert.deepEqual(sent, ['🔧 正在执行：bash', '我先看看配置文件在哪。']);
+  assert.equal(markdown.length, 1);
+  assert.equal(markdown[0].markdown.content, '我先看看配置文件在哪。\n\n配置在 ~/.config 里。');
+});
+
+test('QQ passes a normal-length per-step line through and only trims a runaway one', async () => {
+  const fixture = stateFixture([['c2c:owner-openid', 'session-progress-truncate']]);
+  await fixture.state.setToolProgressNotices(true);
+  const sent = [];
+  const bridge = new QqHarnessBridge({
+    bot: {
+      sendText: async (_target, text) => sent.push(text),
+      send: async () => ({ message: { id: 'qq-truncate-markdown' } }),
+    },
+    ownerUserOpenid: 'owner-openid',
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, { onUpdate }) => {
+        await onUpdate({ type: 'assistant-message', step: 0, text: 'y'.repeat(600) });
+        // 后一步证明上一行只是过程文字，它才会作为进度推送出去。
+        await onUpdate({ type: 'assistant-message', step: 1, text: '整理中' });
+        return '答案';
+      },
+    },
+    state: fixture.state,
+  });
+
+  await bridge.accept(message({ messageId: 'qq-progress-normal' }));
+
+  // 正常一步的篇幅原样通过，不做内容裁剪。
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].length, 600);
+});
+
+test('QQ trims a per-step line only past the runaway ceiling', async () => {
+  const fixture = stateFixture([['c2c:owner-openid', 'session-progress-runaway']]);
+  await fixture.state.setToolProgressNotices(true);
+  const sent = [];
+  const bridge = new QqHarnessBridge({
+    bot: {
+      sendText: async (_target, text) => sent.push(text),
+      send: async () => ({ message: { id: 'qq-runaway-markdown' } }),
+    },
+    ownerUserOpenid: 'owner-openid',
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, { onUpdate }) => {
+        await onUpdate({ type: 'assistant-message', step: 0, text: 'x'.repeat(5000) });
+        // 后一步证明上一行只是过程文字，它才会作为进度推送出去。
+        await onUpdate({ type: 'assistant-message', step: 1, text: '整理中' });
+        return '答案';
+      },
+    },
+    state: fixture.state,
+  });
+
+  await bridge.accept(message({ messageId: 'qq-progress-runaway' }));
+
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].length, 1000);
+});
+
+test('QQ still surfaces a held step line when the turn produced no answer text', async () => {
+  const fixture = stateFixture([['c2c:owner-openid', 'session-progress-no-answer']]);
+  await fixture.state.setToolProgressNotices(true);
+  const sent = [];
+  const markdown = [];
+  const bridge = new QqHarnessBridge({
+    bot: {
+      sendText: async (_target, text) => sent.push(text),
+      send: async (options) => {
+        markdown.push(options);
+        return { message: { id: 'qq-no-answer-markdown' } };
+      },
+    },
+    ownerUserOpenid: 'owner-openid',
+    harness: {
+      sessionExists: async () => true,
+      // 纯工具回合：没有任何文本答案，唯一的过程文字不能一起被留痕吞掉。
+      ask: async (_session, _text, { onUpdate }) => {
+        await onUpdate({ type: 'assistant-message', step: 0, text: '我正在生成结果文件。' });
+        return '';
+      },
+    },
+    state: fixture.state,
+  });
+
+  await bridge.accept(message({ messageId: 'qq-progress-no-answer' }));
+
+  assert.deepEqual(sent, ['我正在生成结果文件。']);
+  assert.equal(markdown.length, 0);
+});
+
+test('QQ keeps group chats silent for per-step text progress', async () => {
+  const sent = [];
+  const markdown = [];
+  const bridge = new QqHarnessBridge({
+    bot: {
+      sendText: async (_target, text) => sent.push(text),
+      send: async (options) => {
+        markdown.push(options);
+        return { message: { id: 'qq-group-text-markdown' } };
+      },
+    },
+    ownerUserOpenid: 'owner-openid',
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, { onUpdate }) => {
+        await onUpdate({ type: 'assistant-message', step: 0, text: '群里的过程文字' });
+        await onUpdate({ type: 'assistant-message', step: 1, text: '群最终答案' });
+        await onUpdate({ type: 'tool', name: 'read' });
+        return '群最终答案';
+      },
+    },
+    state: {
+      hasSeen: () => false,
+      markSeen: async () => {},
+      sessionFor: () => 'session-group-text',
+      includesToolProgressNotices: () => true,
+      setSession: async () => {},
+      clearSession: async () => {},
+    },
+  });
+
+  await bridge.accept(message({
+    kind: 'group',
+    rawEventType: 'GROUP_AT_MESSAGE_CREATE',
+    groupOpenid: 'group-progress-text',
+    messageId: 'msg-group-progress-text',
+    replyTarget: { scope: 'group', targetId: 'group-progress-text', msgId: 'msg-group-progress-text' },
+  }));
+
+  // 过程文字不推，最终答案照常走 Markdown 投递。
+  assert.deepEqual(sent, []);
+  assert.equal(markdown.length, 1);
+  assert.equal(markdown[0].markdown.content, '群最终答案');
 });
 
 test('QQ keeps a stopped turn terminal when its notice cannot be sent', async () => {
@@ -1946,6 +2306,235 @@ test(`QQ presents FIFO approvals and consumes exact decisions (${group ? 'all gr
 });
 }
 
+test('QQ only accepts a button for its original visible approval, conversation and actor', async () => {
+  const fixture = stateFixture([['group:team', 'session-approval']]);
+  const cards = [];
+  const replies = [];
+  const decisions = [];
+  const prompts = [];
+  const ready = deferred();
+  const done = deferred();
+  const bridge = new QqHarnessBridge({
+    bot: {
+      send: async (payload) => { if (payload.keyboard) cards.push(payload); },
+      sendText: async (_target, text) => replies.push(text),
+    },
+    ownerUserOpenid: '*',
+    state: fixture.state,
+    harness: {
+      sessionExists: async () => true,
+      ask: async (sessionId, text, options) => {
+        prompts.push(text);
+        for (const id of ['first', 'second']) {
+          await options.onInteraction({
+            kind: 'approval', sessionId, interactionId: id, rpcId: id,
+            payload: { type: 'approval/requested', sessionId, approvalId: id, callId: id, toolName: 'test' },
+            toolCall: { callId: id, name: 'test', arguments: { target: id } },
+            respond: async ({ value }) => { decisions.push([value.approvalId, value.outcome]); },
+          });
+        }
+        ready.resolve(options);
+        await done.promise;
+        return '完成';
+      },
+    },
+  });
+  const post = (messageId, content, extra = {}) => bridge.accept(message({
+    kind: 'group', rawEventType: 'GROUP_MESSAGE_CREATE', groupOpenid: 'team',
+    replyTarget: { scope: 'group', targetId: 'team', msgId: messageId },
+    mentions: [{ is_you: true, id: 'self' }], messageId, content, ...extra,
+  }));
+  const turn = post('start', '开始');
+  const options = await ready.promise;
+  const action = (index, button) => cards[index].keyboard.content.rows[0].buttons[button].action.data;
+  assert.equal(cards.length, 1);
+  const old = action(0, 0);
+  await options.onInteractionResolved({ kind: 'approval', interactionId: 'first', outcome: 'rejected' });
+  assert.equal(cards.length, 2);
+  await post('stale', old);
+  assert.deepEqual(decisions, [], 'a resolved card must never authorize the next operation');
+  assert.notEqual(old, action(1, 0));
+  await post('other-user', action(1, 0), { senderId: 'another-user' });
+  await post('other-group', action(1, 0), { groupOpenid: 'another-group' });
+  await post('no-mention', action(1, 0), { mentions: [] });
+  assert.deepEqual(decisions, []);
+  await Promise.all([post('current', action(1, 1)), post('repeat', action(1, 1))]);
+  assert.deepEqual(decisions, [['second', 'rejected']]);
+  done.resolve();
+  await turn;
+  await post('already-done', action(1, 0));
+  assert.deepEqual(prompts, ['开始']);
+  assert.deepEqual(decisions, [['second', 'rejected']]);
+  assert.match(replies.at(-1), /已处理/);
+});
+
+async function questionDelivery(t, send) {
+  const home = await mkdtemp(join(tmpdir(), 'qq-question-delivery-'));
+  const previous = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const opened = deferred(), finished = deferred();
+  const sent = [], answers = [], logs = [];
+  const log = (...args) => logs.push(args);
+  const bridge = new QqHarnessBridge({
+    ownerUserOpenid: 'owner-openid',
+    state: stateFixture([['c2c:owner-openid', 'session-755']]).state,
+    logger: { info: log, warn: log, error: log },
+    bot: {
+      sendText: (target, content) => sendQuestion({ target, content }),
+      send: request => request.msgType === 0 ? sendQuestion(request) : { id: 'final' },
+    },
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, options) => {
+        opened.resolve(options);
+        await finished.promise;
+        return '完成';
+      },
+    },
+  });
+  async function sendQuestion(request) {
+    sent.push(request);
+    return send(sent.length);
+  }
+  const task = bridge.accept(message());
+  t.after(async () => { finished.resolve(); await task; });
+  const options = await opened.promise;
+  const frame = {
+    kind: 'question', interactionId: 'q-755', rpcId: 'q-755', sessionId: 'session-755',
+    payload: { questions: [{ id: 'choice', question: '私密问题', options: [{ label: '私密选项' }] }] },
+    respond: async result => answers.push(result),
+    reconnect: t.mock.fn(),
+  };
+  return {
+    bridge, frame, logs, sent, answers,
+    present: () => options.onInteraction(frame),
+    resolve: () => options.onInteractionResolved(frame),
+    async tick(ms = 0) {
+      t.mock.timers.tick(ms);
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    reply: (messageId, content) => bridge.accept(message({
+      messageId, content, replyTarget: { ...message().replyTarget, msgId: messageId },
+    })),
+  };
+}
+
+test('#755 QQ retries the same passive question without blocking the stream or duplicating a replay', async t => {
+  const journal = t.mock.method(console, 'info', () => {});
+  const f = await questionDelivery(t, attempt => {
+    if (attempt <= 2) throw new ApiError('sensitive server detail', attempt === 1 ? 0 : 503, '/private-path', 12345);
+    return { id: 'qq-receipt' };
+  });
+  await f.present();
+  await f.tick();
+  await f.present();
+  assert.equal(f.sent.length, 1);
+  await f.tick(2_000);
+  assert.equal(f.sent.length, 2);
+  await f.tick(4_000);
+  await f.present();
+  assert.equal(f.sent.length, 3);
+  assert.ok(Number.isInteger(f.sent[0].extra.msg_seq));
+  assert.deepEqual(f.sent[1], f.sent[0]);
+  assert.deepEqual(f.sent[2], f.sent[0]);
+  assert.equal(f.frame.reconnect.mock.callCount(), 0);
+  assert.equal(f.bridge.status.lastError, null);
+  const logs = JSON.stringify(f.logs);
+  for (const text of ['q-755', '503', '12345', 'qq-receipt']) assert.ok(logs.includes(text));
+  assert.match(JSON.stringify(journal.mock.calls.map(call => call.arguments)), /question sent.*qq-receipt/);
+  assert.doesNotMatch(logs, /私密问题|私密选项|sensitive server detail|private-path|owner-openid/);
+  await f.reply('reply', '1');
+  assert.deepEqual(f.answers[0].value.answer.answers, [{ id: 'choice', selected: ['私密选项'] }]);
+});
+
+test('#755 a Web resolution during backoff stops the QQ retry', async t => {
+  const f = await questionDelivery(t, () => { throw new ApiError('busy', 429, '/messages'); });
+  await f.present();
+  await f.tick();
+  await f.resolve();
+  await f.tick(6_000);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.bridge.status.lastError, null);
+  assert.equal(f.frame.reconnect.mock.callCount(), 0);
+  assert.deepEqual(f.answers, []);
+});
+
+test('#755 exhausted QQ retries keep the question for a fresh reply without treating it as an answer', async t => {
+  const f = await questionDelivery(t, attempt => {
+    if (attempt <= 3) throw new ApiError('busy', 502, '/messages');
+    return { id: 'recovered' };
+  });
+  await f.present();
+  await f.tick();
+  await f.tick(2_000);
+  await f.tick(4_000);
+  await f.tick(60_000);
+  assert.equal(f.sent.length, 3);
+  assert.equal(f.bridge.status.lastError, 'QQ 交互问题发送失败。');
+  const record = JSON.parse(await readFile(failureLogPath(), 'utf8'));
+  assert.equal(record.referenceId, f.bridge.status.lastMessageError.referenceId);
+  assert.equal(record.details.httpStatus, 502);
+  assert.equal(record.details.interactionId, 'q-755');
+  assert.doesNotMatch(JSON.stringify(record), /私密|owner-openid|busy/);
+  assert.equal(f.frame.reconnect.mock.callCount(), 0);
+  await f.reply('refresh', '没收到问题');
+  assert.equal(f.sent.length, 4);
+  assert.equal(f.sent.at(-1).target.msgId, 'refresh');
+  assert.deepEqual(f.answers, []);
+  assert.equal(f.bridge.status.lastMessageError, null);
+  assert.equal(f.bridge.status.lastError, null);
+  await f.reply('real-answer', '1');
+  assert.deepEqual(f.answers[0].value.answer.answers, [{ id: 'choice', selected: ['私密选项'] }]);
+});
+
+test('#755 text sent during backoff cannot answer an unseen follow-up question', async t => {
+  const f = await questionDelivery(t, attempt => {
+    if (attempt === 2) throw new ApiError('busy', 503, '/messages');
+    return { id: 'receipt-' + attempt };
+  });
+  f.frame.payload.questions.push({ id: 'note', question: '第二题' });
+  await f.present();
+  const first = f.reply('first', '1');
+  await f.tick();
+  const early = f.reply('early', '收到了吗');
+  await f.tick(2_000);
+  await Promise.all([first, early]);
+  assert.deepEqual(f.answers, []);
+  assert.equal(f.sent.length, 3);
+  assert.deepEqual(f.sent[1], f.sent[2]);
+  await f.reply('second', '备注');
+  assert.equal(f.answers[0].value.answer.answers[1].custom, '备注');
+});
+
+test('#755 a refused follow-up question can be replayed without losing the first answer', async t => {
+  const f = await questionDelivery(t, attempt => {
+    if (attempt === 2) throw new ApiError('denied', 403, '/messages');
+    return { id: 'receipt-' + attempt };
+  });
+  f.frame.payload.questions.push({ id: 'note', question: '第二题' });
+  await f.present();
+  await f.tick();
+  await f.reply('first', '1');
+  await f.tick(30_000);
+  assert.equal(f.sent.length, 2);
+  assert.equal(f.frame.reconnect.mock.callCount(), 0);
+  assert.equal(f.bridge.status.lastError, 'QQ 交互问题发送失败。');
+  await f.present();
+  await f.tick();
+  assert.match(f.sent[2].content, /第二题/);
+  assert.equal(f.sent[2].target.msgId, 'first');
+  await f.reply('second', '备注');
+  assert.deepEqual(f.answers[0].value.answer.answers, [
+    { id: 'choice', selected: ['私密选项'] }, { id: 'note', selected: [], custom: '备注' },
+  ]);
+});
+
 test('QQ deduplicates question replays, cancels orphan questions, and keeps approvals fail-closed', async () => {
   const fixture = stateFixture();
   const sent = [];
@@ -2063,7 +2652,7 @@ test('QQ deduplicates question replays, cancels orphan questions, and keeps appr
   assert.equal(sent.at(-1).text, '交互恢复完成');
 });
 
-test('QQ keeps a queued prompt separate while a failed interaction answer is retried', async () => {
+test('QQ asks the sender to retry overlapping text instead of queuing it as a new prompt', async () => {
   const fixture = stateFixture([['c2c:owner-openid', 'session-submit-retry']]);
   const sent = [];
   const asked = [];
@@ -2120,16 +2709,15 @@ test('QQ keeps a queued prompt separate while a failed interaction answer is ret
   }));
   await firstSubmitStarted.promise;
 
-  let nextSettled = false;
-  const next = bridge.accept(message({
+  await bridge.accept(message({
     messageId: 'retry-next',
-    content: '排队的下一个问题',
+    content: '第一次答案',
     replyTarget: { scope: 'c2c', targetId: 'owner-openid', msgId: 'retry-next' },
-  })).finally(() => { nextSettled = true; });
+  }));
+  assert.match(sent.at(-1).text, /正在提交.*未排队/);
   releaseFirstSubmit.resolve();
   await firstAnswer;
   await eventually(() => sent.some(({ text }) => text.includes('回答提交失败')));
-  assert.equal(nextSettled, false);
   assert.deepEqual(asked, ['启动可重试交互']);
 
   await Promise.all([
@@ -2139,9 +2727,9 @@ test('QQ keeps a queued prompt separate while a failed interaction answer is ret
       replyTarget: { scope: 'c2c', targetId: 'owner-openid', msgId: 'retry-second-answer' },
     })),
     first,
-    next,
   ]);
-
+  assert.deepEqual(asked, ['启动可重试交互']);
+  await bridge.accept(message({ messageId: 'next-task', content: '排队的下一个问题' }));
   assert.deepEqual(submittedAnswers, ['第一次答案', '重试后的答案']);
   assert.deepEqual(asked, ['启动可重试交互', '排队的下一个问题']);
   assert.deepEqual(sent.slice(-2).map(({ text }) => text), ['第一轮完成', '第二轮完成']);
@@ -2217,6 +2805,9 @@ test('QQ discards an already-claimed answer when the interaction resolves elsewh
   releaseAnswerMark.resolve();
 
   await Promise.all([answer, first, later]);
+  assert.deepEqual(asked, ['启动外部解决竞态']);
+  assert.equal(sent.some(({ text }) => text.includes('未排队')), true);
+  await bridge.accept(message({ messageId: 'resolved-retry', content: '后来的普通问题' }));
   assert.deepEqual(asked, ['启动外部解决竞态', '后来的普通问题']);
   assert.equal(asked.includes('原本的问题答案'), false);
   assert.equal(sent.some(({ text }) => text.includes('已在其他客户端处理')), true);
@@ -2985,4 +3576,98 @@ test('QQ group batch commands are rejected without reaching Harness', async () =
 
   assert.equal(asks, 0);
   assert.match(sent.at(-1), /仅支持私聊/);
+});
+
+test('QQ routes audio per bot and falls back once with the exact snapshot and name', async (t) => {
+  const header = Buffer.from('\x02#!SILK_V3');
+  const packet = Buffer.from('0b00e9b7038144fe03742cfb7f', 'hex');
+  const short = Buffer.concat([header, packet]);
+  const long = Buffer.concat([header, ...Array(51).fill(packet)]);
+  const calls = [];
+  const warnings = [];
+  let artifact;
+  let voice;
+  let status;
+  const bot = {
+    sendText: async () => ({ id: 'text' }),
+    sendFile: async (target, { buffer }, { fileName }) => {
+      calls.push({ type: 'file', buffer, target, fileName });
+      return { message: { id: 'file' } };
+    },
+    sendVoice: async (target, { buffer }) => {
+      calls.push({ type: 'voice', buffer, target });
+      if (status) throw Object.assign(new Error('private-token'), { httpStatus: status });
+      return { message: { id: 'voice' } };
+    },
+  };
+  const bridge = new QqHarnessBridge({
+    bot, ownerUserOpenid: 'owner-openid', voice: () => voice,
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_sessionId, _text, options) => {
+        await options.onArtifact(artifact);
+        return '已准备好。';
+      },
+    },
+    state: stateFixture([['c2c:owner-openid', 'session-voice']]).state,
+    logger: { warn: (line) => warnings.push(line), error() {} },
+  });
+
+  const scenarios = [
+    [undefined, 'recording.SILK', short, 0, ['file']],
+    [true, 'recording.SILK', short, 0, ['voice']],
+    [true, 'long.slk', long, 0, ['file']],
+    [true, 'broken.silk', Buffer.from('invalid'), 0, ['file']],
+    [true, 'rejected.silk', short, 415, ['voice', 'file']],
+    [true, 'oversize.silk', short, 413, ['voice', 'file']],
+    [true, 'notes.txt', short, 0, ['file']],
+    [false, 'disabled.mp3', short, 0, ['file']],
+    [true, 'no-sdk.wav', short, 0, ['file']],
+  ];
+  for (const [i, [enabled, fileName, bytes, httpStatus, expected]] of scenarios.entries()) {
+    calls.length = 0;
+    voice = enabled === undefined ? undefined : { enabled, maxSeconds: 1 };
+    status = httpStatus;
+    if (fileName === 'no-sdk.wav') delete bot.sendVoice;
+    artifact = await committedArtifact(t, fileName, bytes, 'voice-' + i);
+    const messageId = 'voice-' + i;
+    const replyTarget = { scope: 'c2c', targetId: 'owner-openid', msgId: messageId };
+    const receipt = await bridge.accept(message({ messageId, replyTarget }));
+    assert.deepEqual(calls.map(call => call.type), expected, fileName);
+    assert.equal(calls.at(-1).target, replyTarget);
+    assert.deepEqual(calls.at(-1).buffer, bytes);
+    if (expected.at(-1) === 'file') assert.equal(calls.at(-1).fileName, fileName);
+    assert.deepEqual(receipt.artifacts, [{ artifactId: artifact.artifactId, outcome: 'sent' }]);
+    assert.ok(receipt.providerMessageIds.includes(expected.at(-1)));
+  }
+  assert.equal(bridge.status.artifactsSent, scenarios.length);
+  assert.equal(bridge.status.artifactSendErrors, 0);
+  assert.match(warnings.join('\n'), /duration/);
+  assert.doesNotMatch(warnings.join('\n'), /private-token|owner-openid|\.silk/);
+});
+
+test('QQ includes a current voice transcript without treating the transcript as a local command', async () => {
+  const inbound = qqInboundMessage(message({
+    content: '帮我整理',
+    attachments: [
+      { content_type: 'audio/silk', url: 'https://example.invalid/voice', asr_refer_text: '测试发言' },
+      { content_type: 'application/pdf', url: 'https://example.invalid/file', asr_refer_text: 'ignored' },
+    ],
+  }));
+  assert.equal(inbound.content, '[voice] 测试发言\n帮我整理');
+  assert.equal(inbound.files.length, 2);
+  const prompts = [];
+  const bridge = new QqHarnessBridge({
+    ownerUserOpenid: 'owner-openid',
+    bot: { sendText: async () => ({ id: 'text' }) },
+    state: stateFixture([['c2c:owner-openid', 'session-voice']]).state,
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_sessionId, text) => { prompts.push(text); return '已收到。'; },
+    },
+  });
+  await bridge.accept(message({
+    content: '', attachments: [{ content_type: 'voice', asr_refer_text: '/new' }],
+  }));
+  assert.deepEqual(prompts, ['[voice] /new']);
 });

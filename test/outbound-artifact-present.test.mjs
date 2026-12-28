@@ -6,6 +6,8 @@ import test from 'node:test';
 
 import {
   OutboundArtifactRegistry,
+  OUTBOUND_ARTIFACT_TOOL,
+  createOutboundArtifactTool,
   materializeOutboundArtifact,
   releaseOutboundArtifact,
 } from '../src/channels/shared/semantic/artifact.mjs';
@@ -97,3 +99,37 @@ test('an unreadable presented path does not break the turn', async (t) => {
   assert.equal(warnings.length, 1);
   assert.match(JSON.stringify(warnings[0]), /could not adopt/);
 });
+
+for (const order of ['tool-first', 'present-first', 'tool-failed']) {
+  test(`return-file and present deliver one copy and preserve other filenames (${order})`, async (t) => {
+    const { workspace, registry, session, logger } = await fixture(t);
+    const file = join(workspace, 'report.md');
+    const other = join(workspace, 'copy.md');
+    await writeFile(file, 'the same bytes');
+    await writeFile(other, 'the same bytes');
+    const tool = createOutboundArtifactTool({ registry });
+    const execution = {
+      name: OUTBOUND_ARTIFACT_TOOL,
+      callId: 'call-return-1',
+      rootCallId: 'call-return-1',
+      token: Symbol('call-return-1'),
+      agent: { session },
+    };
+    if (order !== 'present-first') await tool.definition.execute({ path: 'report.md' }, execution);
+    if (order === 'tool-first') tool.onResult(execution, { isError: false });
+    registry.adoptPresented(session, presentedEvent(4, [{ path: file }, { path: other }]), { logger });
+    await registry.adoptionsSettled('session-present', 4);
+    if (order === 'present-first') await tool.definition.execute({ path: 'report.md' }, execution);
+    if (order !== 'tool-first') tool.onResult(execution, { isError: order === 'tool-failed' });
+
+    const controller = new AbortController();
+    const artifacts = registry.take('session-present', 4, { signal: controller.signal });
+    assert.deepEqual(artifacts.map((artifact) => artifact.fileName).sort(), ['copy.md', 'report.md']);
+    const report = artifacts.find((artifact) => artifact.fileName === 'report.md');
+    assert.equal(report.registeredBy.kind, order === 'tool-failed' ? 'session-event' : 'tool-result');
+    controller.abort();
+    for (const artifact of artifacts) {
+      await assert.rejects(materializeOutboundArtifact(artifact), { code: 'artifact-invalid' });
+    }
+  });
+}

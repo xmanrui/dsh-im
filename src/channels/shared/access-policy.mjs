@@ -242,7 +242,12 @@ export function evaluateAccessPolicy(policy, {
   } catch {
     return INVALID_CONTEXT;
   }
-  if (scope.mode === 'allowlist' && matchedUsers.length === 0) return SENDER_NOT_ALLOWED;
+  if (scope.mode === 'allowlist' && matchedUsers.length === 0) {
+    // A channel can explain an empty list using this same validated snapshot.
+    return users.length === 0
+      ? Object.freeze({ ...SENDER_NOT_ALLOWED, emptyAllowlist: true })
+      : SENDER_NOT_ALLOWED;
+  }
   if (isCommand) {
     const canExecuteCommands = scope.mode === 'open'
       ? (matchedUsers.length > 0

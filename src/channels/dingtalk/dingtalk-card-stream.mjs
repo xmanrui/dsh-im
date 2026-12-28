@@ -1,4 +1,5 @@
 import { t } from '../shared/i18n.mjs';
+import { providerMessageIdsFor } from '../shared/semantic/delivery.mjs';
 
 const DEFAULT_UPDATE_INTERVAL_MS = 500;
 const CLOSED_TEXT = '卡片已结束，请查看后续消息。';
@@ -32,7 +33,7 @@ function requiredCredential(value, name) {
  * @param {number} [options.updateIntervalMs=500] Minimum delay between updates.
  * @param {()=>number} [options.clock] Monotonic millisecond clock.
  * @param {{setTimeout: Function, clearTimeout: Function}} [options.timer] Timer implementation.
- * @returns {{start(initialText: string): Promise<boolean>, push(progressText: string): void, finish(finalText: string): Promise<boolean>, readonly providerMessageIds: string[]}}
+ * @returns {{start(initialText: string): Promise<boolean>, push(progressText: string): void, finish(finalText: string): Promise<boolean>, readonly cardInstanceId: string|undefined, readonly providerMessageIds: string[]}}
  * Card stream controller.
  */
 export function createDingTalkCardStream({
@@ -75,6 +76,7 @@ export function createDingTalkCardStream({
 
   let phase = signal?.aborted ? 'aborted' : 'idle';
   let cardRequest = null;
+  let providerMessageIds = [];
   let pendingText = null;
   let scheduledUpdate = null;
   let updateWorker = null;
@@ -100,11 +102,11 @@ export function createDingTalkCardStream({
   const cleanupCard = () => {
     if (!cardRequest || typeof api.failAiCard !== 'function') return Promise.resolve(false);
     if (!cleanupPromise) {
-      cleanupPromise = api.failAiCard({
+      cleanupPromise = Promise.resolve().then(() => api.failAiCard({
         ...cardRequest,
         text: t(CLOSED_TEXT),
         signal: AbortSignal.timeout(5_000),
-      }).then(
+      })).then(
         () => true,
         () => false,
       );
@@ -170,6 +172,7 @@ export function createDingTalkCardStream({
         ? created.cardInstanceId.trim()
         : '';
       if (!cardInstanceId) throw new TypeError('DingTalk did not return a card instance id');
+      providerMessageIds = providerMessageIdsFor(created);
       cardRequest = Object.freeze({
         clientId: normalizedClientId,
         clientSecret: normalizedClientSecret,
@@ -215,8 +218,13 @@ export function createDingTalkCardStream({
       if (activeUpdate) await activeUpdate;
       if (phase !== 'finishing') return false;
       try {
-        await api.finishAiCard({ ...cardRequest, text: finalText });
+        const receipt = await api.finishAiCard({ ...cardRequest, text: finalText });
         if (phase !== 'finishing') return false;
+        if (receipt !== true && !(receipt?.delivered === true && receipt?.completed === true)) {
+          fail('finish');
+          return false;
+        }
+        providerMessageIds.push(...providerMessageIdsFor(receipt));
         close('finished');
         return true;
       } catch {
@@ -235,8 +243,11 @@ export function createDingTalkCardStream({
     start,
     push,
     finish,
+    get cardInstanceId() {
+      return cardRequest?.cardInstanceId;
+    },
     get providerMessageIds() {
-      return cardRequest?.cardInstanceId ? [cardRequest.cardInstanceId] : [];
+      return [...new Set(providerMessageIds)];
     },
   });
 }

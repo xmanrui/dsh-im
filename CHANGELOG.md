@@ -16,6 +16,169 @@ This file records the notable changes in each dsh-im release. Its format follows
 - 工作区匹配改为比较规范化（realpath、Windows 大小写不敏感）路径。此前按严格字符串比较，路径写法或大小写不同会漏掉该目录已有的分组，并可能为同一目录重复注册工作区。
   Workspace lookup now compares canonical paths (realpath, case-insensitive on Windows). The previous strict string comparison missed an existing group when the path was spelled or cased differently, and could register a duplicate workspace for the same directory.
 
+## [5.16.1] - 2026-12-27
+
+### Fixed / 修复
+
+- QQ 发送提问遇到临时故障时会自动重试，期间仍可在网页端作答。网页端回答后，QQ 会停止重试。多步提问中，重发后续问题会保留已提交的答案。（#755）
+  QQ retries temporary delivery failures without blocking answers on the web. A web answer stops the retries. Resending a follow-up question preserves earlier answers. (#755)
+- 企业微信 WebSocket 握手成功后，如果订阅认证一直没有回包，机器人会按原有规则重试。认证完成前断线时，诊断会标明断线阶段和原因。（#749）
+  WeCom bots retry when the WebSocket opens but the subscription receives no response. Diagnostics identify a connection that closes before authentication finishes. (#749)
+
+## [5.16.0] - 2026-12-26
+
+### Added / 新增
+
+- 同一 Host 上的插件可以独占接收 QQ 文本消息、沿原消息路由回复，并在校验账号和目标后主动发送。默认仍由机器人独立处理。开启独占收件后，旧版插件将拒绝加载该 QQ 配置文件。（#738）
+  Plugins on the same Host can opt into exclusive QQ text intake, reply on the original message route and send to verified targets. Standalone handling remains the default. Older plugins reject the QQ configuration file while exclusive intake is enabled. (#738)
+- Telegram 可按群开启「响应群服务消息」，默认关闭。开启后，入群、置顶和话题变更等事件无需 @ 即可触发回复，仍遵守群静默设置和成员名单。（#674）
+  Telegram can respond to group service messages when enabled for a group or in the defaults. Joins, pins and topic changes then need no mention. Muted groups and member lists still apply. This option is off by default. (#674)
+- Telegram 可将 `.ogg`、`.oga` 和 `.opus` 文件作为语音消息发送，格式被拒绝时改发文件。（#674）
+  Telegram sends `.ogg`, `.oga` and `.opus` files as voice notes and falls back to a file if the format is rejected. (#674)
+- Telegram 回复发送失败或结果未确认时，原发起人可以重新发送回复或删除通知。机器人在内存中保留最近 20 条通知的回复，重启后这些通知失效。（#724）
+  When Telegram delivery fails or remains unconfirmed, the original sender can retry the reply or delete the notice. The bot keeps the last 20 replies for retry in memory until restart. (#724)
+- Telegram 可在进度消息和思考过程上显示「检查」按钮，默认关闭。原发起人可以在回合结束后查看对应的最终回答。每个机器人只保存最近 256 条进度消息的关联信息，重启后仍可检查。（#724）
+  Telegram can show a Check button on progress and thinking messages. It is off by default. The original sender can retrieve the answer after the turn finishes. Each bot remembers the last 256 frame bindings across restarts. (#724)
+
+### Fixed / 修复
+
+- 同一轮中通过返回文件工具和 `present` 同时提交的同名同内容文件只发送一次。（#674）
+  Files with the same name and content submitted through both the return-file tool and `present` in a single turn are delivered once. (#674)
+- 修复 DSH 切换 PTC 模式、压缩会话或 Memos Cloud 召回记忆后，当前群聊请求无法继续查询群记录和文件的问题。（#726）
+  Group requests retain access to their own history and files across DSH PTC mode changes, compaction checkpoints and Memos Cloud recall. (#726)
+- 企业微信机器人会遵循 DSH 进程已启用的 Node.js 环境代理和直连例外。首次握手卡住时可在启动时限内重试，连接失败时能区分握手与订阅认证，并保留可用的错误码。（#749）
+  WeCom bots now respect the Host's Node.js environment proxy and bypass settings. A stalled handshake can retry during startup. Diagnostics distinguish handshake failures from subscription errors and retain available status codes. (#749)
+
+## [5.15.0] - 2026-12-26
+
+### Added / 新增
+
+- QQ 审批卡片显示工具、调用参数和原因，可点击「同意」或「拒绝」。卡片过长或发送失败时改用完整的文字审批。旧按钮不会处理新请求。（#711）
+  QQ approval cards show the tool, arguments and reason with Approve and Reject buttons. Oversized or rejected cards fall back to the full text prompt. Buttons apply only to their original request.
+- DS Bot 会向已绑定的聊天通知待填写的密钥请求和新视图。飞书私聊可直接在卡片中填写并提交新密钥。（#716）
+  DS Bot notifies linked chats about pending secret requests and new views. In a Feishu private chat, you can submit a new secret directly in the card.
+- Slack 新增「免 @ 白名单」。已获准在指定频道发言的机器人或应用，只有同时列入此名单才能免 @ 触发。默认仍需 @，保存时会校验名单。（#717）
+  Slack bots and apps allowed in a channel can trigger replies without a mention if they are also on the new no-mention list. The list is checked on save and defaults to empty.
+- Slack 群聊会将消息事件中的发言人名称提供给模型，方便区分发言人。历史记录和权限判断保持不变。（#729）
+  Slack group prompts include speaker names when available in the incoming event. History and access checks are unchanged.
+
+### Fixed / 修复
+
+- 飞书可以读取富文本消息及引用中附带的文件。开启发送者名称字段后，群聊和私聊的增强上下文会尽量补全姓名。（#723、#734、#752）
+  Feishu preserves files embedded in rich posts and quoted posts. With sender names enabled, group and private chats look up missing names for the model when available.
+- AgentMail 的邮件回复会回到原会话，回复审批邮件时也能匹配待处理的请求。（#756、#757）
+  AgentMail replies now stay in the original session so email approval replies can reach the pending request.
+- 修复升级到 DSH 0.3 后脚本通过 HTTP 主动投递消息时收到 401 的问题。该接口允许匿名发送，请仅在本机或可信网络中开放。（#736）
+  Fixed HTTP 401 errors for scripts sending messages after upgrading to DSH 0.3. The endpoint accepts anonymous requests, so limit access to the local machine or a trusted network. (#736)
+- iMessage 发起的任务等待审批时，仍能及时读取「批准」和「拒绝」，同一聊天的普通消息继续按顺序处理。（#740）
+  iMessage now reads approval decisions while the originating turn is waiting, keeping ordinary messages in the same chat in order. (#740)
+- 飞书机器人连续两分钟卡在连接或重连状态时会自动重启连接并记录诊断信息，恢复失败时逐步延长重试间隔。（#745）
+  Feishu now restarts and logs connections stuck connecting or reconnecting for two minutes, with backoff after failed recovery attempts. (#745)
+- 微信等渠道在已有回合中插话或遇到较长的历史记录时，能继续跟踪本次请求的回答，避免任务已结束但后续消息仍在排队。（#725）
+  IM replies now follow the matching prompt across history pages and turns already in progress, so a completed task no longer holds up later messages. (#725)
+- DSH 0.3.0-rc.4 移除 `session/page` 后，部分入站消息无法提交。插件现改用 `session/events` 读取会话历史。（#731、#743）
+  Session history now uses `session/events`, restoring inbound messages after DSH 0.3.0-rc.4 removed the deprecated `session/page` alias. (#731, #743)
+- 飞书私聊表单将密钥保存到 DSH 时，仅允许发起请求的 Bot 使用，保存成功后会正确更新原卡片。已有密钥的授权请求会提示前往 DSH 确认。会话切换后，旧会话的密钥请求不会发到新会话。（#716）
+  Feishu private forms now save vault secrets for the requesting Bot only and show a successful save on the original card. Requests to use existing secrets direct you to DSH for approval. Pending secret requests stay in their original session. (#716)
+- QQ 私聊可用文字回答已同步的桌面端或自动续跑提问。无法同步时，机器人会提示到桌面端回答，避免把答案排成新任务。等待回答时，`/status`、`/help`、`/compact` 和 `/new` 会立即反馈执行结果或忙碌状态。（#718）
+  QQ private chats accept text answers to synced desktop and automatic goal questions. If the question is unavailable in QQ, the bot directs you to the desktop instead of queuing your answer as a new task. While a question is pending, `/status`, `/help`, `/compact` and `/new` respond immediately with a result or a busy notice.
+- Discord 子区改名、置顶、成员加入等系统消息不再被当作用户发言提交给会话。（#535）
+  Discord system notices, such as thread renames, pins, and member joins, are no longer submitted to the session as user messages. (#535)
+
+### Security / 安全
+
+- 将构建使用的 `semver` 更新至 7.8.6，依赖锁中的 Axios 更新至 1.23.0、mailparser 更新至 3.15.13。请同步更新已有安装的依赖锁，以获取运行时依赖的修复。
+  Updated the bundled `semver` to 7.8.6 and the lockfile to Axios 1.23.0 and mailparser 3.15.13. Refresh existing application lockfiles to pick up the runtime dependency fixes.
+
+## [5.14.1] - 2026-12-15
+
+### Fixed / 修复
+
+- Discord 在提问或审批结束后会在交互消息下方显示后续进度和完整回答。长回答的首段和续段按顺序显示，普通对话仍在原消息中更新。（#682、#638）
+  Discord now shows progress and the complete reply below the last question or approval. Long replies appear in order from the first chunk onward. Other conversations still update the original message in place.
+- Discord 分段发送长回答时，若后续消息发送失败，已送达的内容不会重复发送。
+  If a later part of a Discord reply fails to send, the bot no longer repeats the parts already delivered.
+
+## [5.14.0] - 2026-12-13
+
+### Added / 新增
+
+- QQ 机器人可在通用设置中开启语音气泡，按时长上限回传短音频。超长或无法转换的音频仍以原文件发送。收到 QQ 提供的语音转写时，模型也能读取文字。（#661）
+  QQ bots can send short audio results as voice messages with a configurable duration limit. Longer clips and conversion failures fall back to the original file. Incoming QQ transcripts are included in model input.
+
+### Fixed / 修复
+
+- 会话列表根据会话来源显示 IM 渠道图标，插件不再给标题添加前缀。手动改名或重新加载后，图标仍可显示。（#619）
+  The session list now uses the session source for IM icons and leaves titles untouched. Icons persist across renames and reloads.
+- 开启私聊双向同步后，投递目标会列出尚未开启的全局选项，并提供直达「通用设置 → 投递」的入口。（#554）
+  Synced private chats now show which global delivery switches are off and link directly to the Delivery tab in General settings.
+- 修复飞书机器人重新加载设置后，回复内容开关未能正确显示已保存状态的问题。（#678）
+  Feishu reply content switches now show each bot’s saved settings after a reload.
+- QQ 网关拒绝新会话时，机器人会逐步延长重试间隔，保留有效令牌，并在连续五次被拒后暂停自动重试。（#621）
+  QQ bots now keep valid tokens and wait longer between attempts when the gateway refuses a new session. Automatic retries pause after five refusals.
+- WhatsApp 使用 LID 地址自聊时，机器人改用新消息发送完整回答，避免手机收不到通过编辑占位消息发送的答案。（#620）
+  WhatsApp now sends replies as new messages in LID self-chats so phones that miss edits still receive the full answer.
+- 长会话按页读取日志，标题更新复用已识别的渠道，减少内存占用和宿主卡顿。（#591）
+  Long sessions read log entries in pages and reuse the known channel on title updates to reduce memory use and stalls.
+- 模型把工具调用原文写进回复正文时，聊天中会显示提示，避免把程序和参数发到群里。（#652）
+  When a reply contains raw tool-call markup, the chat shows a notice to keep code and arguments out of the conversation.
+- 修复 Discord 等渠道在 DSH 已接收消息、提交回执却报错时误报失败并漏发回复的问题。插件按原请求标识核对会话记录，确认后继续跟踪同一轮，不重复提交。（#669）
+  Discord and other channels now check the original request ID in Session history when the submission response fails. Confirmed messages keep their original reply tracking without a second submission.
+- 修复钉钉交互式提问后最终回答可能看不到的问题。提问或审批后的回答会单独发送为文本，普通对话默认使用流式卡片，可在各机器人的通用设置中改为纯文本。（#662）
+  DingTalk sends a separate text reply after questions or approvals so the answer appears below your responses. Other turns still use streaming cards by default. You can switch each bot to plain text in General settings.
+- 修复飞书大文件上传在 15 秒时中断的问题。MP4 现在通过富文本中的视频标签回传，并在可用时显示时长。（#618）
+  Feishu uploads now allow up to 120 seconds. MP4 results appear as videos in rich text posts with their duration when available.
+- 修复模型未输出正文、未调用工具也未交付附件时仍提示完成的问题。空回合现在显示可重试的错误。（#645）
+  Completed turns with no visible text, tool activity or delivered files now report a retryable empty response.
+- 修复飞书仅 @ 模式下在机器人创建的话题中每次追问都要 @ 的问题。应用需能接收未 @ 的群消息。（#680）
+  In mention-only mode, Feishu bots that receive unmentioned group messages can now answer follow-ups in topics they opened without another mention.
+
+## [5.13.1] - 2026-12-13
+
+### Fixed / 修复
+
+- 修复飞书话题绑定的 Session 无法同步最终回答的问题。定时任务、子代理通知和 Web 发起的回答会回复到原话题。（#694）
+  Feishu Session sync now delivers final answers from scheduled tasks, subagent notices and Web turns to the original topic.
+- 修复 WhatsApp 发送一张 HD 照片时机器人回复两次的问题。机器人会跳过标清预览，只处理高清照片。（#691）
+  WhatsApp bots now skip the standard-resolution preview of an HD photo and reply only once.
+- 修复 DeepSeek Harness Desktop 0.3 中更新器无法确认当前 profile 的问题。通过 npm 安装的插件可使用内置 CLI 更新，源码链接仍受保护。
+  The updater now identifies the active profile in DeepSeek Harness Desktop 0.3 and uses the bundled CLI for npm updates. Source links remain protected.
+
+## [5.13.0] - 2026-12-12
+
+### Added / 新增
+
+- 投递目标选择器显示会话信息，支持一次勾选并创建多个目标。飞书主动投递卡片可在同一 Host 中凭签名回执和目标键更新。（#603、#657）
+  The delivery picker shows conversation details and supports creating multiple targets at once. Feishu proactive cards can be updated on the same Host with a signed receipt and target key.
+- Discord 支持通过消息按钮批准或拒绝请求，仅发起人可操作。按钮发送失败时回退到文字审批。（#572）
+  Discord lets the requester approve or reject actions using message buttons, with a text prompt as fallback.
+- QQ 可通过 `/progress` 或助手中心切换工具通知，按节流策略显示工具进度和步骤文字。接入流程可获取待验证的二维码目标。（#557、#606）
+  QQ adds throttled tool progress and step text, with notification controls in `/progress` and the assistant center. Setup exposes the pending QR verification target.
+- 微信按每条入站消息的发送额度安排文字和附件，超出额度的部分暂存在内存中，等该用户下次发消息时继续投递。（#512）
+  Weixin queues text and files beyond the per-message send budget in memory and resumes delivery when the same user sends another message.
+- Telegram 可将自动 Goal 轮次的提问同步到唯一符合条件的私聊，采用 Telegram 或 Web 最先提交的有效回答。（#701）
+  Telegram can route questions from automatic Goal turns to a single eligible DM. The first valid answer from Telegram or the Web wins.
+
+- Slack 机器人新增按频道与发送者的机器人/应用消息白名单。默认仍过滤所有 bot/app 消息；仅当消息所在频道和发送者（`bot_id`、`app_id` 或机器人用户 ID）同时命中时才接收，配置位于机器人设置的「访问设置 → 群聊」，保存后立即生效，无需重连。
+  Slack bots gain a per-channel and per-sender bot/app message whitelist. Bot and app messages stay filtered by default and are admitted only when both the channel and the sender (`bot_id`, `app_id`, or bot user ID) match. Configure it under **Access settings → Group chat**; changes apply without reconnecting.
+
+### Fixed / 修复
+
+- 飞书修复 WebSocket 半开连接重连、`/watchlist` 表单提交及最终回答段落重复出现在实时进度中的问题。（#697、#699）
+  Feishu reconnects half-open WebSockets, submits `/watchlist` selections correctly and keeps final-answer paragraphs out of live progress.
+- Telegram 群聊可识别从菜单选取的 `/cmd@bot` 为提及。修复 DSH 滚动会话标题中 IM 图标缺失的问题。（#687、#696）
+  Telegram recognizes menu-selected `/cmd@bot` commands as group mentions. IM icons appear again on scrolling DSH session titles.
+- 适配 DSH 0.3 模型目录读取，修复工作区指令影响群聊历史访问，以及 PTC 子调用审批与文件交付关联问题。生成图片缺少可识别扩展名时，按图片内容补全扩展名。（#709、#707、#702、#688）
+  Read model catalogs through the DSH 0.3 model controller, preserve group history access with workspace instructions, and correlate PTC approvals and file deliveries. Generated images with unknown or missing extensions receive a suffix based on their contents.
+
+- Telegram 私聊白名单为空时，发送任意私聊消息即可收到本人的数字 User ID 和设置指引。指引由插件本地回复，不会自动授权、创建会话或调用模型。群聊和白名单已有用户后的陌生人私聊均不会触发指引。([#705](https://github.com/xmanrui/dsh-im/issues/705))
+  When the Telegram DM allowlist is empty, any DM gets a local reply with the sender’s numeric User ID and setup instructions. It grants no access, creates no session, and makes no model call. Groups and unlisted senders after setup never receive this reply.
+
+### Security / 安全
+
+- 将构建依赖 `protobufjs` 从 7.6.5 更新至 7.6.6，修复递归转换和消息解码问题。
+  Updated the build dependency `protobufjs` from 7.6.5 to 7.6.6 to fix recursive conversion and message decoding issues.
+
 ## [5.12.0] - 2026-12-05
 
 ### Fixed / 修复
@@ -2319,7 +2482,16 @@ Thanks to [@Dong09](https://github.com/Dong09) for the Matrix conversation-conte
 - 改进 npm 发布包结构，保留 CLI 入口并避免安装脚本拦截。
   Improved npm package contents to preserve the CLI entry point and avoid install-script blocking.
 
-[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.10.0...HEAD
+[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.16.1...HEAD
+[5.16.1]: https://github.com/xmanrui/dsh-im/compare/v5.16.0...v5.16.1
+[5.16.0]: https://github.com/xmanrui/dsh-im/compare/v5.15.0...v5.16.0
+[5.15.0]: https://github.com/xmanrui/dsh-im/compare/v5.14.1...v5.15.0
+[5.14.1]: https://github.com/xmanrui/dsh-im/compare/v5.14.0...v5.14.1
+[5.14.0]: https://github.com/xmanrui/dsh-im/compare/v5.13.1...v5.14.0
+[5.13.1]: https://github.com/xmanrui/dsh-im/compare/v5.13.0...v5.13.1
+[5.13.0]: https://github.com/xmanrui/dsh-im/compare/v5.12.0...v5.13.0
+[5.12.0]: https://github.com/xmanrui/dsh-im/compare/v5.11.0...v5.12.0
+[5.11.0]: https://github.com/xmanrui/dsh-im/compare/v5.10.0...v5.11.0
 [5.10.0]: https://github.com/xmanrui/dsh-im/compare/v5.9.1...v5.10.0
 [5.9.1]: https://github.com/xmanrui/dsh-im/compare/v5.9.0...v5.9.1
 [5.9.0]: https://github.com/xmanrui/dsh-im/compare/v5.8.0...v5.9.0
@@ -2436,4 +2608,3 @@ Thanks to [@Dong09](https://github.com/Dong09) for the Matrix conversation-conte
 [0.13.0]: https://github.com/xmanrui/dsh-im/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/xmanrui/dsh-im/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/xmanrui/dsh-im/releases/tag/v0.11.0
-

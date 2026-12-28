@@ -568,6 +568,99 @@ test('Feishu topic parsing is stateless across admission, handling and later mes
   }
 });
 
+test('extractInboundMessage exposes every file embedded in a Feishu post as a lazy resource', async () => {
+  const calls = [];
+  const payloads = {
+    file_first: Buffer.from('first-post-file'),
+    file_second: Buffer.from('second-post-file'),
+  };
+  const event = {
+    message: {
+      message_id: 'om_post_files',
+      message_type: 'post',
+      content: JSON.stringify({
+        content: [
+          [{ tag: 'text', text: '基本实验试剂参考：' }],
+          [
+            { tag: 'file', file_key: 'file_first', file_name: 'first.pdf' },
+            { tag: 'file', file_key: 'file_second', file_name: 'second.pdf' },
+            { tag: 'file', file_key: '  ', file_name: 'ignored.pdf' },
+          ],
+        ],
+      }),
+    },
+  };
+  const client = { im: { v1: { messageResource: { get: async (request) => {
+    calls.push(request);
+    return { getReadableStream: () => Readable.from([payloads[request.path.file_key]]) };
+  } } } } };
+
+  const message = extractInboundMessage(event, client);
+  assert.equal(message.content, '基本实验试剂参考：');
+  assert.deepEqual(message.images, []);
+  assert.deepEqual(message.files.map((file) => file.name), ['first.pdf', 'second.pdf']);
+  assert.equal(calls.length, 0, 'post file downloads stay lazy');
+
+  const contents = [];
+  for (const file of message.files) {
+    const { stream } = await file.load({});
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    contents.push(Buffer.concat(chunks));
+  }
+  assert.deepEqual(contents, [payloads.file_first, payloads.file_second]);
+  assert.deepEqual(calls, [
+    {
+      path: { message_id: 'om_post_files', file_key: 'file_first' },
+      params: { type: 'file' },
+    },
+    {
+      path: { message_id: 'om_post_files', file_key: 'file_second' },
+      params: { type: 'file' },
+    },
+  ]);
+});
+
+test('Feishu reply reference exposes post files without downloading them during lookup', async () => {
+  let resourceDownloads = 0;
+  const event = {
+    message: {
+      message_id: 'om_current_post_file',
+      parent_id: 'om_parent_post_file',
+      chat_id: 'oc_same',
+      message_type: 'text',
+      content: JSON.stringify({ text: '读取参考资料' }),
+    },
+  };
+  const client = { im: { v1: {
+    message: { get: async () => ({
+      data: {
+        items: [{
+          message_id: 'om_parent_post_file',
+          chat_id: 'oc_same',
+          msg_type: 'post',
+          body: { content: JSON.stringify({
+            content: [
+              [{ tag: 'text', text: '参考资料' }],
+              [{ tag: 'file', file_key: 'quoted_file', file_name: 'quoted.pdf' }],
+            ],
+          }) },
+        }],
+      },
+    }) },
+    messageResource: { get: async () => {
+      resourceDownloads += 1;
+      throw new Error('quoted post file must stay lazy during message lookup');
+    } },
+  } } };
+
+  const reply = await extractInboundMessage(event, client).replyTo.load();
+  assert.equal(reply.content, '参考资料');
+  assert.deepEqual(reply.attachments, [{ kind: 'file', name: 'quoted.pdf' }]);
+  assert.deepEqual(reply.files.map((file) => file.name), ['quoted.pdf']);
+  assert.equal(resourceDownloads, 0);
+});
+
 test('extractInboundMessage exposes a native Feishu file as a lazy streaming resource download', async () => {
   const calls = [];
   const bytes = Buffer.from('ordinary-file-payload');

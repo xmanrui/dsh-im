@@ -98,6 +98,9 @@ export function createTokenChannelSettings(definition) {
             botName: account.bot.name,
             connected: account.connected,
             accessPolicy: account.accessPolicy,
+            ...(account.botMessageAccess
+              ? { channelSettings: { botMessageAccess: account.botMessageAccess } }
+              : {}),
           }),
           id: `tok-settings-${account.botId.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
           header: h('div', { className: 'ddt-accountTop dim-botCardTop' },

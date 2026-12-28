@@ -165,6 +165,15 @@ test('FeishuRuntime becomes chat-ready only after Harness and Feishu are connect
   assert.equal((await FakeClient.instances[0].options.httpInstance.request({
     url: 'https://open.feishu.cn/test',
   })).timeout, 15_000);
+  const http = FakeClient.instances[0].options.httpInstance;
+  for (const resource of ['files', 'images']) {
+    const url = 'https://open.feishu.cn/open-apis/im/v1/' + resource;
+    assert.equal((await http.request({ method: 'POST', url })).timeout, 120_000);
+    assert.equal((await http.post(url, {})).timeout, 120_000);
+    assert.equal((await http.request({ method: 'POST', url, timeout: 1234 })).timeout, 1234);
+    assert.equal((await http.request({ method: 'GET', url })).timeout, 15_000);
+  }
+  assert.equal((await http.request({ method: 'POST', url: '/open-apis/im/v1/messages' })).timeout, 15_000);
 
   const firstDispatcher = FakeWSClient.instances[0].dispatcher;
   FakeWSClient.instances[0].beginReconnecting();

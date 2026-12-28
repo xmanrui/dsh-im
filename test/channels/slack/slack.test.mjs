@@ -21,6 +21,13 @@ import {
   isSlackToolProgress,
   normalizeSlackEvent,
 } from '../../../src/channels/slack/slack-runtime.mjs';
+import { SlackHarnessBridge } from '../../../src/channels/slack/slack-bridge.mjs';
+import {
+  applySlackPromptSpeakerName,
+  cleanSlackSpeakerName,
+  slackEventSpeakerName,
+} from '../../../src/channels/slack/slack-speaker-name.mjs';
+import { captureGroupHistory, groupHistoryEntry } from '../../../src/channels/shared/group-history.mjs';
 import { setImHostLanguage } from '../../../src/channels/shared/i18n.mjs';
 import { SLACK_APP_MANIFEST_YAML } from '../../../src/channels/slack/manifest.mjs';
 import {
@@ -776,6 +783,20 @@ test('Slack controller stores two protected credential references and exposes ne
   const stored = await readFile(configPath, 'utf8');
   assert.doesNotMatch(stored, new RegExp(BOT_TOKEN));
   assert.doesNotMatch(stored, new RegExp(APP_TOKEN));
+  const botMessageAccess = {
+    channels: ['C12345678'],
+    senders: ['B12345678'],
+    unmentionedSenders: [],
+  };
+  const updatedStatus = await controller.updateBotMessageAccess(identity.botId, botMessageAccess);
+  assert.deepEqual(updatedStatus.bots[0].botMessageAccess, botMessageAccess);
+  assert.deepEqual(
+    JSON.parse(await readFile(configPath, 'utf8')).bots[0].botMessageAccess,
+    botMessageAccess,
+  );
+  // Rebinding the same bot must keep the saved whitelist.
+  await controller.bindCredentials({ botToken: BOT_TOKEN, appToken: APP_TOKEN });
+  assert.deepEqual(controller.status().bots[0].botMessageAccess, botMessageAccess);
   await controller.sendConnectionTest(identity.botId);
   assert.match(connectionTests[0], /DeepSeek Harness/);
   assert.match(connectionTests[0], /T1234••• · U1234•••/);
@@ -810,6 +831,10 @@ test('Slack RPC requires exactly two tokens and strips all credential internals'
       totals: { configured: 1, connected: 1 },
     }),
     sendConnectionTest: async (botId) => { connectionTests.push(botId); },
+    updateBotMessageAccess: async (botId, access) => ({
+      bots: [{ botId, botMessageAccess: access }],
+      totals: { configured: 1, connected: 0 },
+    }),
     deleteBot: async () => ({ bots: [], totals: { configured: 0, connected: 0 } }),
   };
   const handler = createSlackRpcHandler(controller);
@@ -838,6 +863,47 @@ test('Slack RPC requires exactly two tokens and strips all credential internals'
   assert.equal(tested.ok, true);
   assert.deepEqual(tested.value.testMessage, { sent: true });
   assert.deepEqual(connectionTests, ['slack_1234567890abcdef12345678']);
+
+  const access = {
+    channels: ['C12345678'],
+    senders: ['B12345678'],
+    unmentionedSenders: [],
+  };
+  const savedAccess = await handler(SLACK_ENDPOINTS.setBotMessageAccess, {
+    botId: 'slack_1234567890abcdef12345678',
+    access,
+  });
+  assert.equal(savedAccess.ok, true);
+  assert.deepEqual(savedAccess.value.bots[0].botMessageAccess, access);
+  const unmentionedAccess = {
+    channels: ['C12345678'],
+    senders: ['B12345678'],
+    unmentionedSenders: ['B12345678'],
+  };
+  const savedUnmentioned = await handler(SLACK_ENDPOINTS.setBotMessageAccess, {
+    botId: 'slack_1234567890abcdef12345678',
+    access: unmentionedAccess,
+  });
+  assert.equal(savedUnmentioned.ok, true);
+  assert.deepEqual(savedUnmentioned.value.bots[0].botMessageAccess, unmentionedAccess);
+  const unmentionedOutsideWhitelist = await handler(SLACK_ENDPOINTS.setBotMessageAccess, {
+    botId: 'slack_1234567890abcdef12345678',
+    access: {
+      channels: ['C12345678'],
+      senders: ['B12345678'],
+      unmentionedSenders: ['B99999999'],
+    },
+  });
+  assert.equal(unmentionedOutsideWhitelist.ok, false);
+  assert.equal(unmentionedOutsideWhitelist.error.code, 'bad-request');
+  const invalidAccess = await handler(SLACK_ENDPOINTS.setBotMessageAccess, {
+    botId: 'slack_1234567890abcdef12345678',
+    access: { channels: ['C12345678'] },
+  });
+  assert.deepEqual(invalidAccess, {
+    ok: false,
+    error: { code: 'bad-request', message: '请提交有效的机器人消息白名单。' },
+  });
 });
 
 test('Slack RPC never sends a connection test after reconnect is cancelled', async () => {
@@ -932,6 +998,154 @@ test('Slack normalizes direct messages and addressed channel events', () => {
     },
   }, 'U12345678');
   assert.equal(botMessage, null);
+});
+
+test('Slack admits bot and app messages only when channel and sender are both whitelisted', () => {
+  const access = {
+    channels: ['C12345678'],
+    senders: ['B12345678', 'A12345678'],
+  };
+  const botMessage = {
+    event_id: 'Ev-bot-1',
+    team_id: 'T12345678',
+    event: {
+      type: 'message',
+      channel_type: 'channel',
+      channel: 'C12345678',
+      bot_id: 'B12345678',
+      subtype: 'bot_message',
+      ts: '1700000000.101',
+      text: 'deploy finished',
+    },
+  };
+  const admitted = normalizeSlackEvent(botMessage, 'U12345678', {
+    botMessageAccess: access,
+  });
+  assert.ok(admitted);
+  assert.equal(admitted.senderId, 'B12345678');
+  assert.equal(admitted.senderIsBot, false);
+  assert.equal(admitted.kind, 'group');
+  assert.equal(admitted.addressed, false);
+
+  const unmentioned = normalizeSlackEvent(botMessage, 'U12345678', {
+    botMessageAccess: { ...access, unmentionedSenders: ['B12345678'] },
+  });
+  assert.ok(unmentioned);
+  assert.equal(unmentioned.addressed, true);
+
+  const admittedOnly = normalizeSlackEvent({
+    ...botMessage,
+    event_id: 'Ev-bot-admitted-only',
+    event: { ...botMessage.event, bot_id: 'B77777777' },
+  }, 'U12345678', {
+    botMessageAccess: {
+      ...access,
+      senders: ['B77777777'],
+      unmentionedSenders: ['B12345678'],
+    },
+  });
+  assert.ok(admittedOnly);
+  assert.equal(admittedOnly.addressed, false);
+
+  const unmentionedWrongSender = normalizeSlackEvent({
+    ...botMessage,
+    event_id: 'Ev-bot-unmentioned-wrong-sender',
+    event: { ...botMessage.event, bot_id: 'B99999999' },
+  }, 'U12345678', {
+    botMessageAccess: { ...access, unmentionedSenders: ['B12345678'] },
+  });
+  assert.equal(unmentionedWrongSender, null);
+
+  const humanUnmentioned = normalizeSlackEvent({
+    event_id: 'Ev-human-unmentioned',
+    team_id: 'T12345678',
+    event: {
+      type: 'message',
+      channel_type: 'channel',
+      channel: 'C12345678',
+      user: 'U99999999',
+      ts: '1700000000.201',
+      text: 'release notes are up',
+    },
+  }, 'U12345678', {
+    botMessageAccess: { ...access, unmentionedSenders: ['B12345678'] },
+  });
+  assert.ok(humanUnmentioned);
+  assert.equal(humanUnmentioned.addressed, false);
+
+  const wrongChannel = normalizeSlackEvent({
+    ...botMessage,
+    event_id: 'Ev-bot-2',
+    event: { ...botMessage.event, channel: 'C99999999' },
+  }, 'U12345678', { botMessageAccess: access });
+  assert.equal(wrongChannel, null);
+
+  const wrongSender = normalizeSlackEvent({
+    ...botMessage,
+    event_id: 'Ev-bot-3',
+    event: { ...botMessage.event, bot_id: 'B99999999' },
+  }, 'U12345678', { botMessageAccess: access });
+  assert.equal(wrongSender, null);
+
+  const channelOnly = normalizeSlackEvent(botMessage, 'U12345678', {
+    botMessageAccess: { channels: ['C12345678'], senders: [] },
+  });
+  assert.equal(channelOnly, null);
+
+  const appMessage = normalizeSlackEvent({
+    event_id: 'Ev-app-1',
+    event: {
+      type: 'message',
+      channel_type: 'channel',
+      channel: 'C12345678',
+      app_id: 'A12345678',
+      subtype: 'bot_message',
+      ts: '1700000000.102',
+      text: 'pr opened',
+    },
+  }, 'U12345678', { botMessageAccess: access });
+  assert.ok(appMessage);
+  assert.equal(appMessage.senderId, 'A12345678');
+
+  const appMention = normalizeSlackEvent({
+    event_id: 'Ev-app-mention',
+    event: {
+      type: 'app_mention',
+      channel: 'C12345678',
+      app_id: 'A12345678',
+      ts: '1700000000.103',
+      text: '<@U12345678> summarize',
+    },
+  }, 'U12345678', { botMessageAccess: access });
+  assert.ok(appMention);
+  assert.equal(appMention.addressed, true);
+
+  const ownBotMessage = normalizeSlackEvent({
+    ...botMessage,
+    event_id: 'Ev-self',
+    event: { ...botMessage.event, bot_id: 'B99999999' },
+  }, 'U12345678', {
+    botMessageAccess: { channels: ['C12345678'], senders: ['B99999999'] },
+    selfBotId: 'B99999999',
+  });
+  assert.ok(ownBotMessage);
+  assert.equal(ownBotMessage.senderIsBot, true);
+
+  const changedMessage = normalizeSlackEvent({
+    ...botMessage,
+    event_id: 'Ev-changed',
+    event: { ...botMessage.event, subtype: 'message_changed' },
+  }, 'U12345678', { botMessageAccess: access });
+  assert.equal(changedMessage, null);
+
+  const directBotMessage = normalizeSlackEvent({
+    event_id: 'Ev-dm-bot',
+    event: {
+      type: 'message', channel_type: 'im', channel: 'D12345678',
+      bot_id: 'B12345678', ts: '1700000000.104', text: 'dm',
+    },
+  }, 'U12345678', { botMessageAccess: access });
+  assert.equal(directBotMessage, null);
 });
 
 test('Slack keeps thread roots as lazy reply references without loading non-thread messages', async () => {
@@ -1138,6 +1352,265 @@ test('Slack Connect file placeholders load metadata before streaming the file', 
   assert.match(calls[1].url, /connect-report\.pdf$/);
 });
 
+function speakerBridgeFixture() {
+  const prompts = [];
+  const sent = [];
+  const authors = [];
+  const seen = new Set();
+  const sessions = new Map();
+  const bridge = new SlackHarnessBridge({
+    state: {
+      sessionFor: (key) => sessions.get(key) ?? null,
+      async setSession(key, sessionId) { sessions.set(key, sessionId); return true; },
+      async clearSession(key) { sessions.delete(key); },
+      hasSeen: (messageId) => seen.has(messageId),
+      async markSeen(messageId) { seen.add(messageId); },
+      async unmarkSeen(messageId) { seen.delete(messageId); return true; },
+      async rememberAuthor(key, author) { authors.push({ key, author: { ...author } }); return null; },
+    },
+    bot: { sendText: async (_target, text) => { sent.push(text); } },
+    harness: {
+      sessionExists: async () => true,
+      createSession: async () => 'session-slack-speaker',
+      ask: async (_sessionId, prompt) => {
+        prompts.push(prompt);
+        return 'reply';
+      },
+    },
+    logger: { warn() {}, error(...args) { assert.fail(args.join(' ')); } },
+  });
+  return { bridge, prompts, sent, authors };
+}
+
+test('Slack event speaker names come only from display fields Slack events can carry', () => {
+  assert.equal(slackEventSpeakerName({
+    type: 'message',
+    subtype: 'bot_message',
+    username: 'github',
+    bot_profile: { name: 'GitHub Bot' },
+  }), 'github', 'the per-message username is the displayed bot name');
+  assert.equal(slackEventSpeakerName({
+    type: 'message',
+    subtype: 'bot_message',
+    bot_profile: { name: 'Deploy Bot' },
+  }), 'Deploy Bot');
+  assert.equal(slackEventSpeakerName({
+    type: 'app_mention',
+    user: 'U12345678',
+    user_profile: { display_name: 'Ada', real_name: 'Ada Lovelace' },
+  }), 'Ada');
+  assert.equal(slackEventSpeakerName({
+    type: 'app_mention',
+    user: 'U12345678',
+    user_profile: { real_name: 'Ada Lovelace' },
+  }), 'Ada Lovelace');
+  assert.equal(slackEventSpeakerName({ type: 'app_mention', user: 'U12345678' }), '');
+  assert.equal(slackEventSpeakerName({
+    type: 'message',
+    channel_type: 'channel',
+    user: 'U12345678',
+    user_profile: { display_name: 'Not a message-event field' },
+  }), '');
+  assert.equal(cleanSlackSpeakerName('  <@U99999999> Nightly\nBot  '), 'Nightly Bot');
+  assert.equal(cleanSlackSpeakerName('x'.repeat(200)).length, 80);
+});
+
+test('Slack allowed named bot group messages carry their event name into the turn prompt', async () => {
+  const botId = 'B87654321';
+  const access = { channels: ['C12345678'], senders: [botId], unmentionedSenders: [botId] };
+  for (const [eventId, ts, nameFields, expectedName, text] of [
+    ['Ev-named-bot-profile', '1700000000.601', { bot_profile: { name: 'Deploy Bot' } }, 'Deploy Bot', 'deploy finished'],
+    ['Ev-named-bot-username', '1700000000.602', { username: 'release-cli' }, 'release-cli', 'release published'],
+  ]) {
+    const { bridge, prompts, sent } = speakerBridgeFixture();
+    const payload = {
+      event_id: eventId,
+      team_id: 'T12345678',
+      event: {
+        type: 'message',
+        subtype: 'bot_message',
+        channel_type: 'channel',
+        channel: 'C12345678',
+        bot_id: botId,
+        ts,
+        text,
+        ...nameFields,
+      },
+    };
+    const message = normalizeSlackEvent(payload, 'U12345678', { botMessageAccess: access });
+    assert.ok(message);
+    assert.equal(message.kind, 'group');
+    assert.equal(message.addressed, true);
+    assert.equal(Object.hasOwn(message, 'speakerName'), false, 'normalization stays unchanged');
+    applySlackPromptSpeakerName(message, payload.event);
+    assert.equal(message.promptSpeakerName, expectedName);
+    assert.equal(Object.hasOwn(message, 'speakerName'), false);
+    assert.equal(Object.hasOwn(message.contextSource(), 'senderName'), false);
+    await Promise.all([bridge.accept(message), bridge.waitForIdle()]);
+    assert.deepEqual(prompts, [`${expectedName}: ${text}`]);
+    assert.deepEqual(sent, ['reply']);
+  }
+
+  const blocked = normalizeSlackEvent({
+    event_id: 'Ev-named-bot-blocked',
+    team_id: 'T12345678',
+    event: {
+      type: 'message',
+      subtype: 'bot_message',
+      channel_type: 'channel',
+      channel: 'C12345678',
+      bot_id: 'B99999999',
+      ts: '1700000000.603',
+      text: 'must stay filtered',
+      bot_profile: { name: 'Outside Bot' },
+    },
+  }, 'U12345678', { botMessageAccess: access });
+  assert.equal(blocked, null, 'a name does not bypass the bot allowlist');
+});
+
+test('Slack named bot prompt labels stay out of rememberAuthor and contextSource', async () => {
+  const { bridge, prompts, sent, authors } = speakerBridgeFixture();
+  const payload = {
+    event_id: 'Ev-named-bot-author',
+    team_id: 'T12345678',
+    event: {
+      type: 'message',
+      subtype: 'bot_message',
+      channel_type: 'channel',
+      channel: 'C12345678',
+      bot_id: 'B87654321',
+      ts: '1700000000.641',
+      text: 'deploy finished',
+      bot_profile: { name: 'Deploy Bot' },
+    },
+  };
+  const message = normalizeSlackEvent(payload, 'U12345678', {
+    botMessageAccess: {
+      channels: ['C12345678'],
+      senders: ['B87654321'],
+      unmentionedSenders: ['B87654321'],
+    },
+  });
+  assert.ok(message);
+  applySlackPromptSpeakerName(message, payload.event);
+  assert.equal(message.promptSpeakerName, 'Deploy Bot');
+  assert.equal(Object.hasOwn(message, 'speakerName'), false);
+  assert.equal(Object.hasOwn(message.contextSource(), 'senderName'), false);
+
+  await Promise.all([bridge.accept(message), bridge.waitForIdle()]);
+  assert.deepEqual(prompts, ['Deploy Bot: deploy finished']);
+  assert.deepEqual(sent, ['reply']);
+  assert.equal(authors.length, 1);
+  assert.equal(authors[0].key, `group:${message.conversationId}`);
+  assert.equal(authors[0].author.senderId, 'B87654321');
+  assert.equal(authors[0].author.senderName, undefined,
+    'rememberAuthor must keep the baseline undefined author name');
+  assert.notEqual(authors[0].author.senderName, 'Deploy Bot');
+  assert.equal(Object.hasOwn(authors[0].author, 'promptSpeakerName'), false);
+});
+
+test('Slack unnamed app_mention keeps the baseline prompt without an ID label', async () => {
+  const { bridge, prompts, sent } = speakerBridgeFixture();
+  const payload = {
+    event_id: 'Ev-unnamed-app-mention',
+    team_id: 'T12345678',
+    event: {
+      type: 'app_mention',
+      user: 'U87654321',
+      text: '<@U12345678> run this',
+      ts: '1700000000.611',
+      channel: 'C12345678',
+      event_ts: '1700000000611',
+    },
+  };
+  const message = normalizeSlackEvent(payload, 'U12345678');
+  assert.ok(message);
+  assert.equal(message.kind, 'group');
+  assert.equal(message.addressed, true);
+  assert.equal(Object.hasOwn(message, 'speakerName'), false);
+  assert.equal(Object.hasOwn(message, 'promptSpeakerName'), false);
+  applySlackPromptSpeakerName(message, payload.event);
+  assert.equal(Object.hasOwn(message, 'speakerName'), false);
+  assert.equal(Object.hasOwn(message, 'promptSpeakerName'), false);
+  assert.equal(Object.hasOwn(message.contextSource(), 'senderName'), false);
+  await Promise.all([bridge.accept(message), bridge.waitForIdle()]);
+  assert.deepEqual(prompts, ['run this']);
+  assert.deepEqual(sent, ['reply']);
+});
+
+test('Slack direct messages stay unlabelled even when the event carries a name', async () => {
+  const { bridge, prompts, sent } = speakerBridgeFixture();
+  const payload = {
+    event_id: 'Ev-named-dm',
+    team_id: 'T12345678',
+    event: {
+      type: 'message',
+      channel_type: 'im',
+      channel: 'D12345678',
+      user: 'U87654321',
+      ts: '1700000000.621',
+      text: 'hello in a DM',
+      username: 'DM Name',
+      bot_profile: { name: 'DM Bot' },
+    },
+  };
+  const message = normalizeSlackEvent(payload, 'U12345678');
+  assert.ok(message);
+  assert.equal(message.kind, 'direct');
+  assert.equal(Object.hasOwn(message, 'speakerName'), false);
+  applySlackPromptSpeakerName(message, payload.event);
+  assert.equal(Object.hasOwn(message, 'speakerName'), false);
+  assert.equal(Object.hasOwn(message, 'promptSpeakerName'), false);
+  assert.equal(Object.hasOwn(message.contextSource(), 'senderName'), false);
+  await Promise.all([bridge.accept(message), bridge.waitForIdle()]);
+  assert.deepEqual(prompts, ['hello in a DM']);
+  assert.deepEqual(sent, ['reply']);
+});
+
+test('Slack event speaker names stay out of group history and contextSource', async () => {
+  const payload = {
+    event_id: 'Ev-named-bot-history',
+    team_id: 'T12345678',
+    event: {
+      type: 'message',
+      subtype: 'bot_message',
+      channel_type: 'channel',
+      channel: 'C12345678',
+      bot_id: 'B87654321',
+      ts: '1700000000.631',
+      text: 'deploy finished',
+      bot_profile: { name: 'Deploy Bot' },
+    },
+  };
+  const message = normalizeSlackEvent(payload, 'U12345678', {
+    botMessageAccess: { channels: ['C12345678'], senders: ['B87654321'] },
+  });
+  assert.ok(message);
+  const beforeEntry = groupHistoryEntry('slack', payload, message, { scope: 'T12345678' });
+  const captured = [];
+  const store = {
+    capture: async (entry) => {
+      captured.push(entry);
+      return { groupId: entry.groupId, store: null };
+    },
+  };
+  await captureGroupHistory(store, message, beforeEntry, { logger: { warn() {} } });
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].senderName, undefined);
+  assert.equal(captured[0].messageId, '1700000000.631');
+  assert.equal(Object.hasOwn(message.contextSource(), 'senderName'), false);
+
+  applySlackPromptSpeakerName(message, payload.event);
+  assert.equal(message.promptSpeakerName, 'Deploy Bot');
+  assert.equal(Object.hasOwn(message, 'speakerName'), false);
+  assert.equal(Object.hasOwn(message.contextSource(), 'senderName'), false);
+  const afterEntry = groupHistoryEntry('slack', payload, message, { scope: 'T12345678' });
+  assert.deepEqual(afterEntry, beforeEntry);
+  await captureGroupHistory(store, message, afterEntry, { logger: { warn() {} } });
+  assert.deepEqual(captured[1], captured[0]);
+  assert.equal(captured[1].senderName, undefined);
+});
+
 class FakeSocket {
   #listeners = new Map();
   sent = [];
@@ -1231,6 +1704,77 @@ test('Slack runtime forwards the live access policy provider into its shared bri
     await eventually(() => runtime.status.messagesRejected === 1);
     assert.equal(stateWrites, 1, 'the denial is recorded only for replay suppression');
     assert.deepEqual(socket.sent.at(-1), { envelope_id: 'env-denied' });
+  } finally {
+    await runtime.stop();
+  }
+});
+
+test('Slack runtime applies the live bot message whitelist before the bridge', async () => {
+  let socket;
+  const runtime = new SlackRuntime({
+    config: {
+      botId: 'slack_bot_access',
+      platformId: 'T12345678:U12345678',
+      name: 'DeepSeek Harness',
+    },
+    botToken: BOT_TOKEN,
+    appToken: APP_TOKEN,
+    harness: { ensureRunning: async () => true },
+    state: { hasSeen: () => false, markSeen: async () => {} },
+    botMessageAccess: () => ({
+      channels: ['C12345678'],
+      senders: ['B87654321'],
+    }),
+    createApi: () => ({
+      authTest: async () => ({
+        team_id: 'T12345678',
+        user_id: 'U12345678',
+        bot_id: 'B12345678',
+      }),
+      openConnection: async () => ({ url: 'wss://wss-primary.slack.com/link/?ticket=test' }),
+    }),
+    createWebSocket: () => {
+      socket = new FakeSocket();
+      queueMicrotask(() => socket.emit('message', {
+        data: JSON.stringify({
+          type: 'hello',
+          connection_info: { app_id: 'A12345678' },
+        }),
+      }));
+      return socket;
+    },
+    logger: { warn() {}, error(...args) { assert.fail(args.join(' ')); } },
+  });
+
+  const emit = (eventId, botId) => socket.emit('message', {
+    data: JSON.stringify({
+      envelope_id: `env-${eventId}`,
+      type: 'events_api',
+      payload: {
+        type: 'event_callback',
+        api_app_id: 'A12345678',
+        event_id: eventId,
+        event: {
+          type: 'message',
+          channel_type: 'channel',
+          channel: 'C12345678',
+          bot_id: botId,
+          subtype: 'bot_message',
+          ts: '1700000000.201',
+          text: 'whitelist probe',
+        },
+      },
+    }),
+  });
+
+  try {
+    await runtime.start();
+    emit('Ev-allowed-bot', 'B87654321');
+    await eventually(() => runtime.status.messagesRejected === 1);
+    emit('Ev-unlisted-bot', 'B00000000');
+    emit('Ev-self-bot', 'B12345678');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(runtime.status.messagesRejected, 1);
   } finally {
     await runtime.stop();
   }

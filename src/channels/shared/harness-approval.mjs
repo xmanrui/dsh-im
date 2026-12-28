@@ -67,11 +67,12 @@ export function validHarnessApproval(payload) {
     && (payload.reason === undefined || typeof payload.reason === 'string');
 }
 
-function toolArguments(toolCall) {
+export function toolArguments(toolCall, { compact = false } = {}) {
   const source = toolCall?.arguments;
+  const indent = compact ? 0 : 2;
   if (source !== null && typeof source === 'object') {
     try {
-      return JSON.stringify(source, null, 2);
+      return JSON.stringify(source, null, indent);
     } catch {
       return null;
     }
@@ -81,7 +82,7 @@ function toolArguments(toolCall) {
   // Harness treats an empty tool argument string as an empty object.
   if (!raw) return source === '' ? '{}' : null;
   try {
-    return JSON.stringify(JSON.parse(raw), null, 2);
+    return JSON.stringify(JSON.parse(raw), null, indent);
   } catch {
     return raw;
   }
@@ -182,6 +183,7 @@ export class HarnessApprovalQueue {
     key,
     actor,
     text,
+    cardToken,
     addressed = true,
     hasPendingQuestion = false,
     questionCompletion,
@@ -198,6 +200,16 @@ export class HarnessApprovalQueue {
         await send(value);
       },
     });
+    // Some keyboards post a message instead of a callback. Only the visible
+    // route head owns its token. Consume stale clicks even after a restart so
+    // they cannot answer a question, start a turn or decide a later approval.
+    if (cardToken !== undefined) {
+      if (!pending?.presented || !pending.interactiveCard || pending.cardToken !== cardToken
+        || pending.inactive || pending.resolving || !decision) {
+        return notice(t(APPROVAL_RESOLVED_TEXT), true);
+      }
+      if (hasPendingQuestion) return notice(t(APPROVAL_AFTER_QUESTION_PROMPT));
+    }
     // Match Harness' own interaction precedence: a live ask_user_question
     // outranks sibling approvals. Otherwise a question answer such as "yes"
     // could accidentally authorize a tool call.

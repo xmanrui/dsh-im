@@ -324,6 +324,7 @@ export class DingtalkController {
         clientId: normalizedClientId,
         secretRef: identity.secretRef,
         approvedSenders: previousConfig?.approvedSenders ?? [],
+        ...(previousConfig?.streamingCard === false ? { streamingCard: false } : {}),
       };
       await atConnectionStage('credential.save', () => this.#credentials.set(identity.secretRef, normalizedSecret), 'credential-store');
       try {
@@ -390,9 +391,9 @@ export class DingtalkController {
 
   /** Replaces one bot runtime using its stored credential. */
   async reconnectBot(botId) {
-    const config = this.#configStore.get(botId);
-    if (!config) throw new Error('Unknown DingTalk bot');
     await this.#withBotTransition(botId, async () => {
+      const config = this.#configStore.get(botId);
+      if (!config) throw new Error('Unknown DingTalk bot');
       const clientSecret = await this.#resolveSecret(config.secretRef);
       if (!clientSecret) throw new Error('The DingTalk client secret is missing');
       try {
@@ -493,47 +494,51 @@ export class DingtalkController {
 
   /** Approves one opaque pending-sender request for a bot. */
   async approveSender(botId, requestId) {
-    const config = this.#configStore.get(botId);
-    if (!config) throw new Error('Unknown DingTalk bot');
-    const runtime = this.#runtimes.get(botId);
-    const direct = typeof runtime?.pendingSender === 'function'
-      ? normalizePendingSender(runtime.pendingSender(requestId))
-      : null;
-    const pending = internalPendingSenders(runtimeStatus(runtime));
-    const sender = direct?.requestId === requestId
-      ? direct
-      : pending.find((candidate) => candidate.requestId === requestId);
-    if (!sender) throw new Error('Unknown DingTalk sender approval request');
-    if (config.approvedSenders.some((approved) => approved.staffId === sender.staffId)) {
-      return this.status();
-    }
-    const updated = {
-      ...config,
-      approvedSenders: [
-        ...config.approvedSenders,
+    await this.#updateSenders(botId, (approvedSenders) => {
+      const runtime = this.#runtimes.get(botId);
+      const direct = typeof runtime?.pendingSender === 'function'
+        ? normalizePendingSender(runtime.pendingSender(requestId))
+        : null;
+      const pending = internalPendingSenders(runtimeStatus(runtime));
+      const sender = direct?.requestId === requestId
+        ? direct
+        : pending.find((candidate) => candidate.requestId === requestId);
+      if (!sender) throw new Error('Unknown DingTalk sender approval request');
+      if (approvedSenders.some((approved) => approved.staffId === sender.staffId)) return approvedSenders;
+      return [
+        ...approvedSenders,
         {
           senderKey: deriveDingtalkSenderKey(),
           staffId: sender.staffId,
           displayName: sender.displayName,
           approvedAt: isoNow(this.#clock),
         },
-      ],
-    };
-    await this.#saveAndRestart(config, updated);
+      ];
+    });
     return this.status();
   }
 
   /** Revokes one approved sender by its browser-safe sender key. */
   async revokeSender(botId, senderKey) {
-    const config = this.#configStore.get(botId);
-    if (!config) throw new Error('Unknown DingTalk bot');
-    const index = config.approvedSenders.findIndex(
-      (sender) => sender.senderKey === senderKey,
-    );
-    if (index === -1) throw new Error('Unknown approved DingTalk sender');
-    const approvedSenders = [...config.approvedSenders];
-    approvedSenders.splice(index, 1);
-    await this.#saveAndRestart(config, { ...config, approvedSenders });
+    await this.#updateSenders(botId, (approvedSenders) => {
+      const next = approvedSenders.filter((sender) => sender.senderKey !== senderKey);
+      if (next.length === approvedSenders.length) throw new Error('Unknown approved DingTalk sender');
+      return next;
+    });
+    return this.status();
+  }
+
+  /** Apply to subsequent turns without disconnecting a running conversation. */
+  async updateStreamingCard(botId, streamingCard) {
+    if (typeof streamingCard !== 'boolean') throw new TypeError('streamingCard must be a boolean');
+    await this.#withBotTransition(botId, async () => {
+      const config = this.#configStore.get(botId);
+      if (!config) throw new Error('Unknown DingTalk bot');
+      if ((config.streamingCard !== false) === streamingCard) return;
+      await this.#configStore.save({ ...config, streamingCard });
+      this.#runtimes.get(botId)?.setStreamingCard(streamingCard);
+      this.#touch();
+    });
     return this.status();
   }
 
@@ -559,6 +564,7 @@ export class DingtalkController {
         state,
         connected,
         configured: true,
+        streamingCard: config.streamingCard !== false,
         bot: {
           name: t('钉钉机器人'),
           clientIdMasked: maskDingtalkClientId(config.clientId),
@@ -675,15 +681,16 @@ export class DingtalkController {
 
   async #activateBot(record, { clientId, clientSecret }) {
     const identity = deriveDingtalkBotIdentity(clientId);
-    const previousConfig = this.#configStore.getByClientId(clientId);
-    const previousSecret = await atConnectionStage('credential.read', () => this.#credentials.resolve(identity.secretRef), 'credential-store');
-    const config = {
-      botId: identity.botId,
-      clientId,
-      secretRef: identity.secretRef,
-      approvedSenders: previousConfig?.approvedSenders ?? [],
-    };
     return this.#withBotTransition(identity.botId, async () => {
+      const previousConfig = this.#configStore.getByClientId(clientId);
+      const previousSecret = await atConnectionStage('credential.read', () => this.#credentials.resolve(identity.secretRef), 'credential-store');
+      const config = {
+        botId: identity.botId,
+        clientId,
+        secretRef: identity.secretRef,
+        approvedSenders: previousConfig?.approvedSenders ?? [],
+        ...(previousConfig?.streamingCard === false ? { streamingCard: false } : {}),
+      };
       const rollback = async () => {
         await this.#stopRuntime(identity.botId);
         if (previousConfig) await atConnectionStage('account.save', () => this.#configStore.save(previousConfig), 'account-config').catch(() => undefined);
@@ -730,8 +737,13 @@ export class DingtalkController {
     });
   }
 
-  async #saveAndRestart(previousConfig, nextConfig) {
-    return this.#withBotTransition(previousConfig.botId, async () => {
+  async #updateSenders(botId, update) {
+    return this.#withBotTransition(botId, async () => {
+      const previousConfig = this.#configStore.get(botId);
+      if (!previousConfig) throw new Error('Unknown DingTalk bot');
+      const approvedSenders = update(previousConfig.approvedSenders);
+      if (approvedSenders === previousConfig.approvedSenders) return;
+      const nextConfig = { ...previousConfig, approvedSenders };
       const clientSecret = await this.#resolveSecret(previousConfig.secretRef);
       if (!clientSecret) throw new Error('The DingTalk client secret is missing');
       await atConnectionStage('account.save', () => this.#configStore.save(nextConfig), 'account-config');

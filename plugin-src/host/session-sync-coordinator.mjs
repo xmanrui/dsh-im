@@ -12,6 +12,7 @@ import {
 import { getDeliverySyncSettingsStore } from '../../src/channels/shared/delivery-sync-settings-store.mjs';
 import { deliverSessionSyncMirror } from '../../src/channels/shared/session-sync-registry.mjs';
 import { rootScope } from './root-scope.mjs';
+import { parseFeishuTopicKey } from '../../src/channels/feishu/topic-key.mjs';
 
 /**
  * Where the turn came from, as far as a chat mirror is concerned.
@@ -125,14 +126,20 @@ export function createSessionSyncCoordinator({
 
   // Saved targets keep control of delivery even when all their sync switches
   // are off; an empty sync list must not bypass them through the binding path.
-  const botHasSavedTargets = async (sessionId) => {
+  const bindingPolicy = async (sessionId) => {
     try {
-      const described = await deliveryService.describeConversation(sessionId);
-      if (!described) return false;
+      const described = await deliveryService.describeConversation(sessionId, { includeBotName: false });
+      if (!described) return {};
+      // Feishu's saved user/group targets cannot represent a topic. An
+      // unrelated target on this bot must not suppress a bound topic reply.
+      if (described.channel === 'feishu' && parseFeishuTopicKey(described.conversationKey)) {
+        const { botId, conversationKey } = described;
+        return { expectedTopic: { botId, conversationKey } };
+      }
       const listed = await deliveryService.listTargets(described.botId);
-      return Array.isArray(listed?.targets) && listed.targets.length > 0;
+      return { hasSavedTargets: Array.isArray(listed?.targets) && listed.targets.length > 0 };
     } catch {
-      return false;
+      return {};
     }
   };
 
@@ -182,9 +189,10 @@ export function createSessionSyncCoordinator({
     return results.some((result) => result.status === 'fulfilled');
   };
 
-  // New path: no targets configured, so the address comes from the Session binding.
-  const deliverToBinding = async (sessionId, text, phase, format) => {
-    const attempt = (value) => deliveryService.deliverSessionText(sessionId, text, { format: value });
+  const deliverToBinding = async (sessionId, text, phase, format, expectedTopic) => {
+    const attempt = (value) => deliveryService.deliverSessionText(sessionId, text, {
+      format: value, ...(expectedTopic ? { expectedTopic } : {}),
+    });
     try {
       const result = await attempt(format);
       if (result?.sent === true) return true;
@@ -196,7 +204,8 @@ export function createSessionSyncCoordinator({
       // would otherwise lose the answer entirely, so the same text goes once
       // more as plain. An uncertain send is never repeated — it may already be
       // visible in the chat.
-      if (format === 'plain' || error?.code === 'send-result-unknown' || error?.code === 'cancelled') {
+      if (format === 'plain' || error?.code === 'send-result-unknown' || error?.code === 'cancelled'
+        || (expectedTopic && !error?.formatRejected)) {
         return false;
       }
       try {
@@ -215,10 +224,11 @@ export function createSessionSyncCoordinator({
     // DS Bot bindings can supply sync targets without any saved delivery target,
     // including after rollover when the persisted Session map is still stale.
     const targets = await deliveryService.listSessionSyncTargets?.(sessionId) ?? [];
-    if (targets.length > 0 || await botHasSavedTargets(sessionId)) {
+    const policy = targets.length ? {} : await bindingPolicy(sessionId);
+    if (targets.length > 0 || policy.hasSavedTargets) {
       return deliverToTargets(sessionId, targets, text, phase, format, card ?? {});
     }
-    return deliverToBinding(sessionId, text, phase, format);
+    return deliverToBinding(sessionId, text, phase, format, policy.expectedTopic);
   };
 
   const onUserMessage = async (sessionId, state, event, originHint) => {

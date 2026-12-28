@@ -18,7 +18,7 @@ import {
   FEISHU_BOT_SETTINGS_TABS,
   botSettingsTabsForChannel,
 } from '../plugin-src/client/delivery-settings.js';
-import { en, setImTranslator } from '../plugin-src/client/i18n.js';
+import { en, ru, setImTranslator } from '../plugin-src/client/i18n.js';
 import { FEISHU_ENDPOINTS } from '../plugin-src/client/channels/feishu/api.js';
 import { BotCard as FeishuBotCard } from '../plugin-src/client/channels/feishu/index.js';
 import { AccountCard as WeixinAccountCard } from '../plugin-src/client/channels/weixin/index.js';
@@ -26,6 +26,7 @@ import { AccountCard as DingtalkAccountCard } from '../plugin-src/client/channel
 import { AccountCard as WecomAccountCard } from '../plugin-src/client/channels/wecom/index.js';
 import { AccountCard as QqAccountCard } from '../plugin-src/client/channels/qq/index.js';
 import { SlackAccountCard } from '../plugin-src/client/channels/slack/index.js';
+import { SLACK_ENDPOINTS } from '../plugin-src/client/channels/slack/api.js';
 import { TelegramAccountCard } from '../plugin-src/client/channels/telegram/index.js';
 import { DiscordAccountCard } from '../plugin-src/client/channels/discord/index.js';
 import { WhatsappAccountCard } from '../plugin-src/client/channels/whatsapp/index.js';
@@ -229,7 +230,7 @@ test('robot card settings toggle expands in place and more settings preserves th
   }
 });
 
-test('expanded card more settings opens a bot-scoped page and returns in place', async (t) => {
+async function mountBotSettings(t, overrides = {}) {
   const previousWindow = globalThis.window;
   globalThis.window = {
     setInterval() { return 1; },
@@ -266,6 +267,7 @@ test('expanded card more settings opens a bot-scoped page and returns in place',
           ok: true,
           value: { runningVersion: '4.0.1', canInstall: false },
         }),
+        ...overrides,
       }));
       await flush();
     });
@@ -283,6 +285,11 @@ test('expanded card more settings opens a bot-scoped page and returns in place',
     card.findByProps({ 'aria-label': '更多机器人设置' }).props.onClick();
     await flush();
   });
+  return { renderer, deliveryCalls };
+}
+
+test('expanded card more settings opens a bot-scoped page and returns in place', async (t) => {
+  const { renderer, deliveryCalls } = await mountBotSettings(t);
   const page = renderer.root.findByProps({ className: 'dim-deliveryPage' });
   assert.match(page.props['aria-label'], /微信通知助手/);
   assert.doesNotMatch(textOf(page), /调用标识/);
@@ -735,6 +742,138 @@ test('access settings preserve independent mode drafts and save direct and group
   assert.equal(accessHelpButtons(renderer.root).length, 0);
 });
 
+test('Slack access settings save channel and sender whitelists with the access policy', async (t) => {
+  const calls = [];
+  const slackAccount = {
+    ...connectedAccount,
+    botId: 'slack_1234567890abcdef12345678',
+    botName: 'Slack 通知机器人',
+    botMessageAccess: {
+      channels: ['C0123456789'],
+      senders: ['B0123456789'],
+      unmentionedSenders: ['B0123456789'],
+    },
+  };
+  const renderer = await mount(t, {
+    channel: 'slack',
+    account: slackAccount,
+    rpcCall: async (endpoint) => {
+      assert.equal(endpoint, DELIVERY_ENDPOINTS.list);
+      return { ok: true, value: { targets: [] } };
+    },
+    accessRpcCall: async (endpoint, payload) => {
+      calls.push({ endpoint, payload });
+      if (endpoint === ACCESS_POLICY_ENDPOINT) {
+        return { ok: true, value: { bots: [{ ...slackAccount, accessPolicy: payload.policy }] } };
+      }
+      if (endpoint === SLACK_ENDPOINTS.setBotMessageAccess) {
+        return {
+          ok: true,
+          value: { bots: [{ ...slackAccount, botMessageAccess: payload.access }] },
+        };
+      }
+      throw new Error(`unexpected endpoint ${endpoint}`);
+    },
+    onBack() {},
+  });
+
+  await act(async () => {
+    button(renderer.root, '访问设置').props.onClick();
+    await flush();
+  });
+  assert.equal(
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人消息 Channel 白名单',
+    }).props.value,
+    'C0123456789',
+  );
+  assert.equal(
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人/应用白名单',
+    }).props.value,
+    'B0123456789',
+  );
+  assert.equal(
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人消息免 @ 白名单',
+    }).props.value,
+    'B0123456789',
+  );
+
+  await act(async () => {
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人消息 Channel 白名单',
+    }).props.onChange({ target: { value: 'C0123456789\nC9999999999, C12345678' } });
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人/应用白名单',
+    }).props.onChange({ target: { value: 'B0123456789\nA9999999999' } });
+    renderer.root.findByProps({
+      'aria-label': '群聊 机器人消息免 @ 白名单',
+    }).props.onChange({ target: { value: 'B0123456789\nB0123456789' } });
+    await flush();
+  });
+  await act(async () => {
+    renderer.root.findByProps({ className: 'dim-accessPage' }).props.onSubmit({
+      preventDefault() {},
+    });
+    await flush();
+  });
+
+  const saveCalls = calls.filter((call) => call.endpoint !== SLACK_ENDPOINTS.status);
+  assert.deepEqual(saveCalls.map((call) => call.endpoint), [
+    ACCESS_POLICY_ENDPOINT,
+    SLACK_ENDPOINTS.setBotMessageAccess,
+  ]);
+  assert.deepEqual(saveCalls[1].payload, {
+    botId: slackAccount.botId,
+    access: {
+      channels: ['C0123456789', 'C9999999999', 'C12345678'],
+      senders: ['B0123456789', 'A9999999999'],
+      unmentionedSenders: ['B0123456789'],
+    },
+  });
+  const feedback = renderer.root.findByProps({ className: 'dim-accessFeedback' });
+  assert.equal(feedback.props['data-tone'], 'success');
+  assert.match(textOf(feedback), /访问设置已保存/);
+});
+
+test('Slack validates the no-mention list before saving any access changes', async (t) => {
+  const writes = [];
+  const account = {
+    ...connectedAccount,
+    botId: 'slack_1234567890abcdef12345678',
+    botMessageAccess: { channels: ['C0123456789'], senders: ['B0123456789'] },
+  };
+  const renderer = await mount(t, {
+    channel: 'slack',
+    account,
+    rpcCall: async () => ({ ok: true, value: { targets: [] } }),
+    accessRpcCall: async (endpoint) => {
+      if (endpoint !== SLACK_ENDPOINTS.status) writes.push(endpoint);
+      return { ok: true, value: { bots: [account] } };
+    },
+    onBack() {},
+  });
+  await act(async () => {
+    button(renderer.root, '访问设置').props.onClick();
+    await flush();
+  });
+  const field = (label) => renderer.root.findByProps({ 'aria-label': label });
+  await act(async () => {
+    field('群聊 默认命令权限').props.onChange({ target: { value: 'allow' } });
+    field('群聊 机器人消息免 @ 白名单').props.onChange({ target: { value: 'B9999999999' } });
+  });
+  await act(async () => {
+    renderer.root.findByProps({ className: 'dim-accessPage' }).props.onSubmit({ preventDefault() {} });
+    await flush();
+  });
+  assert.deepEqual(writes, []);
+  const feedback = renderer.root.findByProps({ className: 'dim-accessFeedback' });
+  assert.equal(feedback.props['data-tone'], 'error');
+  assert.match(textOf(feedback), /免 @ 白名单必须包含在机器人白名单内/);
+  assert.equal(field('群聊 默认命令权限').props.value, 'allow');
+});
+
 test('access settings keep a failed atomic save visible as an error', async (t) => {
   const renderer = await mount(t, {
     channel: 'feishu',
@@ -857,6 +996,129 @@ test('each saved target tests only its own botId and targetId and keeps row-loca
   }
 });
 
+test('enabling Session sync links directly to global Delivery without enabling either switch (#554)', async (t) => {
+  let enabled = false;
+  const syncCalls = [];
+  const { renderer } = await mountBotSettings(t, {
+    deliveryRpcCall: async (endpoint, payload) => {
+      if (endpoint === DELIVERY_ENDPOINTS.sessionSync) {
+        enabled = payload.enabled;
+        return { ok: true, value: { enabled, state: 'active' } };
+      }
+      assert.equal(endpoint, DELIVERY_ENDPOINTS.list);
+      return { ok: true, value: { targets: [{
+        targetId: 'self', kind: 'user', route: { toUserId: 'alice' },
+        sessionSync: { enabled, state: enabled ? 'active' : 'off' },
+      }] } };
+    },
+    deliverySyncRpcCall: async (endpoint) => {
+      syncCalls.push(endpoint);
+      return { ok: true, value: { mirrorUserInput: false, deliverModelAnswers: false } };
+    },
+  });
+  await act(async () => button(renderer.root, '投递设置').props.onClick());
+  assert.deepEqual(syncCalls, []);
+  const toggle = renderer.root.findByProps({ 'aria-label': '会话双向同步' });
+  await act(async () => {
+    toggle.props.onChange({ target: { checked: true } });
+    await flush();
+  });
+  assert.equal(toggle.props.checked, true);
+  const notice = renderer.root.findByProps({ className: 'dim-targetSyncNotice' });
+  assert.equal(notice.props.role, 'status');
+  assert.equal(notice.findByType('span').props.id, toggle.props['aria-describedby']);
+  assert.match(textOf(notice), /全局投递已关闭.*镜像 Web 中输入的消息.*投递模型回答/);
+  assert.deepEqual(syncCalls, ['settings.delivery-sync.get']);
+  await act(async () => button(notice, '前往通用设置 → 投递').props.onClick());
+  const tab = renderer.root.findByProps({ id: 'dim-general-settings-tab-delivery' });
+  assert.equal(tab.props['aria-selected'], true);
+  const panel = renderer.root.findByProps({ id: tab.props['aria-controls'] });
+  assert.deepEqual(panel.findAllByType('input').filter((i) => i.props.type === 'checkbox')
+    .map((i) => i.props.checked), [false, false]);
+  assert.ok(button(panel, '保存投递设置'));
+  assert.deepEqual(syncCalls, ['settings.delivery-sync.get', 'settings.delivery-sync.get']);
+});
+
+test('saved QQ targets share one settings read and name only the missing switches (#554)', async (t) => {
+  for (const [input, answer, expected] of [
+    [false, true, '镜像 Web 中输入的消息'],
+    [true, false, '投递模型回答'],
+    [true, true, null],
+  ]) {
+    let reads = 0;
+    const targets = ['active', 'waiting', 'off', 'unavailable'].map((state) => ({
+      targetId: state, kind: 'user', route: { userOpenId: state },
+      sessionSync: { enabled: state !== 'off', state },
+    }));
+    const renderer = await mount(t, {
+      channel: 'qq', account: connectedAccount,
+      rpcCall: async () => ({ ok: true, value: { targets } }),
+      deliverySyncRpcCall: async () => {
+        reads++;
+        return { ok: true, value: { mirrorUserInput: input, deliverModelAnswers: answer } };
+      },
+    });
+    assert.equal(reads, 1);
+    for (const { targetId } of targets) {
+      const row = renderer.root.findByProps({ 'data-target-id': targetId });
+      const notices = row.findAllByProps({ className: 'dim-targetSyncNotice' });
+      if (!expected || ['off', 'unavailable'].includes(targetId)) {
+        assert.equal(notices.length, 0);
+      } else {
+        assert.equal(notices.length, 1);
+        assert.ok(textOf(notices[0]).includes(expected));
+        assert.ok(!textOf(notices[0]).includes(input ? '镜像 Web 中输入的消息' : '投递模型回答'));
+      }
+    }
+  }
+});
+
+test('the sync notice uses the same switch names as the English and Russian Delivery tabs', async (t) => {
+  t.after(() => setImTranslator((key) => key));
+  for (const dictionary of [en, ru]) {
+    setImTranslator((key) => dictionary[key] ?? key);
+    const renderer = await mount(t, {
+      channel: 'qq', account: connectedAccount,
+      rpcCall: async () => ({ ok: true, value: { targets: [{
+        targetId: 'self', kind: 'user', route: { userOpenId: 'alice' },
+        sessionSync: { enabled: true, state: 'active' },
+      }] } }),
+      deliverySyncRpcCall: async () => ({ ok: true, value: { mirrorUserInput: false, deliverModelAnswers: false } }),
+      onOpenDeliverySettings() {},
+    });
+    const notice = renderer.root.findByProps({ className: 'dim-targetSyncNotice' });
+    assert.doesNotMatch(textOf(notice), /\p{Script=Han}/u);
+    for (const key of ['镜像 Web 中输入的消息', '投递模型回答', '前往通用设置 → 投递']) {
+      assert.ok(textOf(notice).includes(dictionary[key]));
+    }
+  }
+});
+
+test('a failed global read leaves the saved target enabled and a stale response cannot replace it (#554)', async (t) => {
+  const pending = deferred();
+  let firstSignal;
+  const renderer = await mount(t, {
+    channel: 'qq', account: connectedAccount,
+    rpcCall: async () => ({ ok: true, value: { targets: [{
+      targetId: 'self', kind: 'user', route: { userOpenId: 'alice' },
+      sessionSync: { enabled: true, state: 'active' },
+    }] } }),
+    deliverySyncRpcCall: async (_endpoint, _payload, signal) => {
+      if (firstSignal) return { ok: false, error: { message: 'offline' } };
+      firstSignal = signal;
+      return pending.promise;
+    },
+  });
+  await act(async () => button(renderer.root, '通用').props.onClick());
+  assert.equal(firstSignal.aborted, true);
+  await act(async () => button(renderer.root, '投递设置').props.onClick());
+  await act(async () => pending.resolve({ ok: true, value: { mirrorUserInput: true, deliverModelAnswers: true } }));
+  const row = renderer.root.findByProps({ 'data-target-id': 'self' });
+  assert.match(textOf(row), /无法读取全局投递设置/);
+  assert.doesNotMatch(textOf(row), /全局投递已关闭|会话同步设置失败/);
+  assert.equal(row.findByProps({ 'aria-label': '会话双向同步' }).props.checked, true);
+});
+
 test('saved private targets toggle Session sync while unavailable targets stay disabled', async (t) => {
   const calls = [];
   let targets = [{
@@ -953,16 +1215,16 @@ test('new target defaults to recent conversations and selection creates an edita
     payload: { botId: 'bot_feishu_01' },
   });
   const picker = renderer.root.findByProps({ 'aria-label': '从已聊过的会话选择' });
-  const suggestionSelect = picker.findByProps({ name: 'suggestion' });
-  const options = suggestionSelect.findAllByType('option');
-  assert.equal(options.length, 4);
-  const existing = options.find((option) => textOf(option).includes('ou_ex'));
+  const nameButtons = picker.findAllByProps({ className: 'dim-targetSuggestionName' });
+  assert.equal(nameButtons.length, 3);
+  const existing = nameButtons.find((option) => textOf(option).includes('ou_ex'));
   assert.equal(existing.props.disabled, true);
   assert.match(textOf(existing), /已添加/);
   assert.doesNotMatch(textOf(picker), /ou_existing_secret_123456|ou_new_secret_123456|oc_group_secret_123456/);
 
-  const groupIndex = options.find((option) => textOf(option).includes('oc_gr')).props.value;
-  await act(async () => { suggestionSelect.props.onChange({ target: { value: groupIndex } }); });
+  await act(async () => {
+    nameButtons.find((option) => textOf(option).includes('oc_gr')).props.onClick();
+  });
   let form = renderer.root.findByType('form');
   const groupTargetId = form.findByProps({ name: 'targetId' }).props.value;
   assert.match(groupTargetId, /^tgt_[0-9a-f]{16}$/);
@@ -994,10 +1256,12 @@ test('new target defaults to recent conversations and selection creates an edita
   assert.match(textOf(renderer.root.findByType('form')), /测试消息已发送，请到目标会话确认。/);
 
   await act(async () => { button(renderer.root, '取消').props.onClick(); });
-  const nextSelect = renderer.root.findByProps({ name: 'suggestion' });
-  const userIndex = nextSelect.findAllByType('option')
-    .find((option) => textOf(option).includes('ou_ne')).props.value;
-  await act(async () => { nextSelect.props.onChange({ target: { value: userIndex } }); });
+  const nextButtons = renderer.root
+    .findByProps({ 'aria-label': '从已聊过的会话选择' })
+    .findAllByProps({ className: 'dim-targetSuggestionName' });
+  await act(async () => {
+    nextButtons.find((option) => textOf(option).includes('ou_ne')).props.onClick();
+  });
   form = renderer.root.findByType('form');
   const userTargetId = form.findByProps({ name: 'targetId' }).props.value;
   assert.match(userTargetId, /^tgt_[0-9a-f]{16}$/);
@@ -1142,13 +1406,10 @@ test('recent conversation names remain platform data in the English UI', async (
     button(renderer.root, 'New target').props.onClick();
     await flush();
   });
-  const select = renderer.root.findByProps({ name: 'suggestion' });
-  assert.match(textOf(select), /飞书项目群/);
-  assert.doesNotMatch(textOf(select), /Feishu项目群/);
-  assert.match(
-    textOf(renderer.root.findByProps({ className: 'dim-targetSuggestions' })),
-    /Choose from conversations/,
-  );
+  const picker = renderer.root.findByProps({ className: 'dim-targetSuggestions' });
+  assert.match(textOf(picker), /飞书项目群/);
+  assert.doesNotMatch(textOf(picker), /Feishu项目群/);
+  assert.match(textOf(picker), /Choose from conversations/);
   const docsLink = renderer.root.findByProps({ className: 'dim-deliveryDocsLink' });
   assert.equal(textOf(docsLink), 'User guide↗');
   assert.equal(
@@ -1833,4 +2094,131 @@ test('the Feishu command panel page reports a single-bot channel instead of copy
     calls.filter((call) => call.endpoint === FEISHU_ENDPOINTS.setSlashPanel).length,
     0,
   );
+});
+
+test('selected conversations are created as targets in one batch with speaker names', async (t) => {
+  const calls = [];
+  let targets = [];
+  const suggestions = [
+    { kind: 'user', route: { openId: 'ou_new_secret_123456' }, context: { speakerName: '发言人一', speakerId: 'ou_new', lastSpokeAt: '2026-01-02T03:04:05.000Z' } },
+    { kind: 'group', route: { chatId: 'oc_group_secret_123456' }, context: { speakerName: '发言人二', speakerId: 'member-two', lastSpokeAt: '2026-01-02T03:04:05.000Z' } },
+  ];
+  const rpcCall = async (endpoint, payload) => {
+    calls.push({ endpoint, payload });
+    if (endpoint === DELIVERY_ENDPOINTS.list) {
+      return { ok: true, value: { targets: structuredClone(targets) } };
+    }
+    if (endpoint === DELIVERY_ENDPOINTS.listSuggestions) {
+      return { ok: true, value: { suggestions: structuredClone(suggestions) } };
+    }
+    if (endpoint === DELIVERY_ENDPOINTS.create) {
+      targets = [...targets, structuredClone(payload.target)];
+      return { ok: true, value: structuredClone(payload.target) };
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`);
+  };
+  const renderer = await mount(t, {
+    channel: 'feishu', account: connectedAccount, rpcCall, onBack() {},
+  });
+
+  await act(async () => {
+    button(renderer.root, '新建目标').props.onClick();
+    await flush();
+  });
+  const picker = renderer.root.findByProps({ 'aria-label': '从已聊过的会话选择' });
+  assert.match(textOf(picker), /发言人一 · \d+ (分钟|小时|天) 前|发言人一 · \d{4}-\d{2}-\d{2}/);
+  const boxes = picker.findAllByProps({ type: 'checkbox' });
+  assert.equal(boxes.length, 2);
+  await act(async () => {
+    boxes[0].props.onChange();
+    boxes[1].props.onChange();
+    await flush();
+  });
+  const create = button(picker, '创建选中目标（2）');
+  await act(async () => {
+    create.props.onClick();
+    await flush();
+  });
+
+  const created = calls.filter((call) => call.endpoint === DELIVERY_ENDPOINTS.create);
+  assert.equal(created.length, 2);
+  assert.deepEqual(created.map((call) => call.payload.target.name), ['发言人一', '发言人二']);
+  assert.deepEqual(created.map((call) => call.payload.target.kind), ['user', 'group']);
+  for (const call of created) assert.match(call.payload.target.targetId, /^tgt_[0-9a-f]{16}$/);
+  assert.match(textOf(picker), /已创建 2 个目标。/);
+  assert.equal(calls.at(-1).endpoint, DELIVERY_ENDPOINTS.list);
+});
+
+test('a suggestion with context prefills the speaker name instead of the masked route', async (t) => {
+  const rpcCall = async (endpoint) => {
+    if (endpoint === DELIVERY_ENDPOINTS.list) return { ok: true, value: { targets: [] } };
+    if (endpoint === DELIVERY_ENDPOINTS.listSuggestions) {
+      return {
+        ok: true,
+        value: {
+          suggestions: [{
+            kind: 'user',
+            route: { openId: 'ou_secret_123456' },
+            context: { speakerName: '张同事', speakerId: 'ou_zhang', lastSpokeAt: '2026-01-02T03:04:05.000Z' },
+          }],
+        },
+      };
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`);
+  };
+  const renderer = await mount(t, {
+    channel: 'feishu', account: connectedAccount, rpcCall, onBack() {},
+  });
+
+  await act(async () => {
+    button(renderer.root, '新建目标').props.onClick();
+    await flush();
+  });
+  const picker = renderer.root.findByProps({ 'aria-label': '从已聊过的会话选择' });
+  assert.doesNotMatch(textOf(picker), /ou_secret_123456/);
+  await act(async () => {
+    picker.findAllByProps({ className: 'dim-targetSuggestionName' })[0].props.onClick();
+  });
+  const form = renderer.root.findByType('form');
+  assert.equal(form.findByProps({ name: 'name' }).props.value, '张同事');
+});
+
+test('a lost batch create response reuses its target ID and reconciles without a duplicate', async (t) => {
+  const stored = new Map();
+  const requests = [];
+  let visible = false;
+  const suggestion = { kind: 'group', route: { chatId: 'oc_lost_receipt' } };
+  const rpcCall = async (endpoint, payload) => {
+    if (endpoint === DELIVERY_ENDPOINTS.list) {
+      return { ok: true, value: { targets: visible ? [...stored.values()] : [] } };
+    }
+    if (endpoint === DELIVERY_ENDPOINTS.listSuggestions) {
+      return { ok: true, value: { suggestions: [suggestion] } };
+    }
+    if (endpoint !== DELIVERY_ENDPOINTS.create) throw new Error(`unexpected endpoint ${endpoint}`);
+    const { target } = payload;
+    requests.push(target.targetId);
+    if (stored.has(target.targetId)) {
+      visible = true;
+      return { ok: false, error: { code: 'target-conflict', message: 'Target already exists' } };
+    }
+    stored.set(target.targetId, structuredClone(target));
+    throw new Error('write committed, response lost');
+  };
+  const renderer = await mount(t, {
+    channel: 'feishu', account: connectedAccount, rpcCall, onBack() {},
+  });
+  await act(async () => { button(renderer.root, '新建目标').props.onClick(); await flush(); });
+  const picker = renderer.root.findByProps({ 'aria-label': '从已聊过的会话选择' });
+  await act(async () => { picker.findByProps({ type: 'checkbox' }).props.onChange(); await flush(); });
+  const submit = () => button(picker, '创建选中目标（1）').props.onClick();
+  await act(async () => { submit(); await flush(); });
+  assert.equal(stored.size, 1);
+  assert.match(textOf(picker), /response lost/);
+  await act(async () => { submit(); await flush(); });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1], requests[0]);
+  assert.equal(stored.size, 1);
+  assert.match(textOf(picker), /已创建 1 个目标。/);
+  assert.equal(picker.findByProps({ type: 'checkbox' }).props.disabled, true);
 });
