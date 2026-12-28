@@ -49,7 +49,7 @@ async function fixture(t, { failSend, sendGate, disabled = false, canExecuteComm
     on(name, fn) { listeners.set(name, fn); return () => listeners.delete(name); },
   };
   const connection = harnessConnection(ctx, { deliveryService: service });
-  const harness = new QqHarnessClient({ ...connection, workspace: dir, autostart: false });
+  const harness = new QqHarnessClient({ ...connection, workspace: dir, autostart: false, interactionReconnectDelayMs: 5 });
   harness.ensureRunning = async () => {};
   harness.sessionExists = async () => true;
   harness.ask = async (_session, text) => { prompts.push(text); return '普通回答'; };
@@ -95,11 +95,11 @@ async function fixture(t, { failSend, sendGate, disabled = false, canExecuteComm
   let offered;
   service.presentSessionSyncQuestion = (...args) => {
     const delivery = offer(...args);
-    offered.resolve({ delivery });
+    offered?.resolve({ delivery });
     return delivery;
   };
   return {
-    sent, prompts, state, logs, policy, service, runtime, harness,
+    sent, prompts, state, logs, policy, service, runtime, harness, listeners, api: connection.apiProxy,
     setDisabled(value) { disabled = value; },
     async ask(questions = [choice], { goal = false } = {}) {
       const native = Promise.withResolvers(), turn = new AbortController();
@@ -123,6 +123,122 @@ async function fixture(t, { failSend, sendGate, disabled = false, canExecuteComm
     },
   };
 }
+
+// Exercise the live ask -> Host -> mux -> QQ path without desktop sync as a fallback.
+async function qqTurn(t) {
+  const f = await fixture(t, { disabled: true });
+  const events = [], session = { id: sessionId, snapshotEvents: () => events };
+  const started = Promise.withResolvers();
+  const append = (type, data) => {
+    const event = { type, seq: events.length, data: { turn: 1, ...data } };
+    events.push(event);
+    f.listeners.get('session/event')(session, event);
+  };
+  delete f.harness.ask;
+  f.harness.rpc = async (method, payload, timeout, options) => {
+    if (method === 'workspace.list') return { archivedSessionIds: [] };
+    if (method === 'session.history') return { events: events.map(event => ({ event })) };
+    assert.equal(method, 'session.prompt');
+    append('turn/start');
+    append('user/message', { source: { rpcId: options.rpcId } });
+    started.resolve();
+    return { accepted: true };
+  };
+  let stream, beforeOpen;
+  const { mux } = f.api.events;
+  f.api.events = { mux(...args) {
+    // Run in the gap after the old subscription has gone and before
+    // the Host takes its pending-question snapshot for the new one.
+    beforeOpen?.();
+    beforeOpen = null;
+    stream = mux(...args);
+    return stream;
+  } };
+  const task = f.send('开始');
+  await Promise.race([started.promise, task.then(() => assert.fail('prompt did not start'))]);
+  await new Promise(setImmediate);
+  return {
+    ...f,
+    async reconnect(duringGap, failures = 0) {
+      const resumed = Promise.withResolvers();
+      beforeOpen = () => {
+        duringGap?.();
+        duringGap = null;
+        if (failures-- > 0) throw new Error('simulated disconnect');
+        setImmediate(resumed.resolve);
+      };
+      stream.close();
+      await resumed.promise;
+    },
+    question(text = choice.question) {
+      const web = Promise.withResolvers();
+      const result = f.listeners.get('user-questions/request')({
+        agent: { session }, questions: [{ ...choice, question: text }],
+      }, () => web.promise);
+      void result.catch(() => {});
+      return { web, result };
+    },
+    async finish() {
+      append('assistant/message', { message: { content: [{ type: 'text', text: '完成' }] } });
+      append('turn/end', { reason: { kind: 'completed' } });
+      await task;
+    },
+  };
+}
+
+test('#755: a question raised during a QQ mux outage is replayed exactly once to the owning turn', { timeout: 5000 }, async t => {
+  const f = await qqTurn(t);
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const journal = t.mock.method(console, 'info', () => {});
+  let q;
+  await f.reconnect(() => { q = f.question(); }, 16);
+  assert.equal(warnings.mock.calls.filter(c => c.arguments.includes('simulated disconnect')).length, 16);
+  assert.equal(f.sent.filter(m => m.text.includes('如何处理')).length, 1);
+  await f.reconnect();
+  assert.equal(f.sent.filter(m => m.text.includes('如何处理')).length, 1);
+  await f.send('1');
+  assert.deepEqual(await q.result, answer);
+  const log = journal.mock.calls.map(c => c.arguments.join(' ')).join('\n');
+  assert.match(log, /question waiting for reconnect.*\n.*stream reconnected.*\n.*question frame/);
+  assert.doesNotMatch(log, /如何处理|静态盘点/);
+  await f.finish();
+});
+
+test('#755: a Web answer missed by the QQ mux cannot block the next question', { timeout: 5000 }, async t => {
+  const f = await qqTurn(t);
+  const first = f.question('旧问题');
+  await new Promise(setImmediate);
+  assert.match(f.sent.at(-1).text, /旧问题/);
+  let next;
+  const reconnect = f.reconnect(() => { next = f.question('新问题'); });
+  first.web.resolve(answer);
+  await first.result;
+  await reconnect;
+  assert.match(f.sent.at(-1).text, /新问题/);
+  await f.send('1');
+  assert.deepEqual(await next.result, answer);
+  await f.finish();
+});
+
+test('#755: Web can answer while the replay is buffered behind the ownership check', { timeout: 5000 }, async t => {
+  const f = await qqTurn(t);
+  const release = Promise.withResolvers();
+  const rpc = f.harness.rpc;
+  let q;
+  await f.reconnect(() => {
+    q = f.question();
+    f.harness.rpc = async (...args) => {
+      if (args[0] === 'session.history') await release.promise;
+      return rpc(...args);
+    };
+  });
+  q.web.resolve(answer);
+  assert.deepEqual(await q.result, answer);
+  release.resolve();
+  await new Promise(setImmediate);
+  assert.equal(f.sent.length, 0);
+  await f.finish();
+});
 
 test('#718: a synced desktop question accepts the QQ label without a new prompt', async t => {
   const f = await fixture(t);

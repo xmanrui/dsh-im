@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- QQ 发起的会话在交互流断开期间收到新提问，重连后会补发仍待回答的问题。网页端已答的旧题不会再挡住下一题。（#755）
+  QQ now receives pending questions raised while the interaction stream was disconnected. Questions answered on the Web during the outage no longer block the next question. (#755)
+
 ## [5.16.1] - 2026-12-27
 
 ### Fixed / 修复
