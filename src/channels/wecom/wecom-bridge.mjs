@@ -437,17 +437,15 @@ function prefetchInboundImages(message, signal, limitsPromise) {
   };
 }
 
-function imageQueueFullMessage(message) {
+function imageDeferredMessage(message, prefetchImages) {
+  let downloads;
   return {
     ...message,
-    images: message.images.map((source) => ({
+    images: message.images.map((source, index) => ({
       ...source,
-      async load() {
-        throw new ImagePromptError(
-          'image-queue-full',
-          `Enterprise WeChat already has ${MAX_PREFETCHED_IMAGES} prefetched images`,
-          t('当前待处理图片较多，请稍后重新发送。'),
-        );
+      async load(options) {
+        if (downloads === undefined) downloads = prefetchImages();
+        return downloads[index].load(options);
       },
     })),
   };
@@ -1246,6 +1244,7 @@ export class WecomHarnessBridge {
     // WeCom image URLs expire after five minutes, while a conversation turn
     // may legally stay queued longer. Start the authenticated SDK download as
     // soon as the validated callback is accepted, then consume it in order.
+    // Messages that miss the prefetch budget download when they are consumed.
     const inboundMessage = prefetchQuotedFiles(this.#inboundMessage(frame), this.#signal);
     const directCount = inboundMessage.images.length;
     const quoteContents = isSharedLocalCommand(inboundMessage.content, {
@@ -1264,7 +1263,9 @@ export class WecomHarnessBridge {
         preparedMessage = prefetchInboundImages(combinedMessage, this.#signal,
           this.#harness.getImageInputLimits?.() ?? imageInputLimits());
       } else {
-        preparedMessage = imageQueueFullMessage(combinedMessage);
+        preparedMessage = imageDeferredMessage(combinedMessage, () =>
+          prefetchInboundImages(combinedMessage, this.#signal,
+            this.#harness.getImageInputLimits?.() ?? imageInputLimits()).images);
       }
     }
     // Keep quoted media separate until local command and interaction routing is done.

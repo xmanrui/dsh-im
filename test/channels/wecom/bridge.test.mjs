@@ -485,6 +485,8 @@ test('Enterprise WeChat applies shared limits and errors to quoted images and re
   for (const failure of ['download', 'empty', 'format', 'size', 'count', 'cancel']) {
     await t.test(failure, async () => {
       const transport = testClient();
+      const blockStarted = deferred();
+      const releaseBlock = deferred();
       let failing = true;
       let downloads = 0;
       let submitted = 0;
@@ -504,7 +506,12 @@ test('Enterprise WeChat applies shared limits and errors to quoted images and re
           }),
           ask: async (_id, content, options) => {
             if (failing && failure === 'cancel') throw Object.assign(new Error('stopped'), { code: 'turn-stopped' });
-            await loadDeferredImages(content, options);
+            content = await loadDeferredImages(content, options);
+            if (content === '阻塞队列') {
+              blockStarted.resolve();
+              await releaseBlock.promise;
+              return 'ok';
+            }
             submitted += 1;
             return 'ok';
           },
@@ -523,7 +530,14 @@ test('Enterprise WeChat applies shared limits and errors to quoted images and re
       assert.equal(downloads, failure === 'count' ? 0 : 4);
       if (failure !== 'cancel') assert.match(transport.streamed.at(-1).content, /错误码：INPUT_INVALID/);
       failing = false;
-      await bridge.accept(frame({ msgid: 'recovery', quote: { msgtype: 'mixed', mixed: { msg_item: images } } }));
+      const blocked = bridge.accept(frame({ msgid: 'recovery-block', text: { content: '阻塞队列' } }));
+      await blockStarted.promise;
+      const recovery = bridge.accept(frame({ msgid: 'recovery', quote: { msgtype: 'mixed', mixed: { msg_item: images } } }));
+      const before = downloads;
+      await eventually(() => downloads === before + 4);
+      assert.equal(submitted, 0, 'recovery images must be prefetched eagerly, which requires the failed batch to have released its reservations');
+      releaseBlock.resolve();
+      await Promise.all([blocked, recovery]);
       assert.equal(submitted, 1, 'all four reservations must be reusable after failure');
     });
   }
@@ -1487,10 +1501,12 @@ for (const quoted of [false, true]) {
   });
 }
 
-test('Enterprise WeChat shares prefetched image capacity between current and quoted images', async () => {
+test('Enterprise WeChat downloads a deferred image message at consume time when prefetch slots free up', async () => {
   const transport = testClient();
   const firstStarted = deferred();
   const releaseFirst = deferred();
+  const secondStarted = deferred();
+  const releaseSecond = deferred();
   const downloads = [];
   const prompts = [];
   transport.client.downloadFile = async (url) => {
@@ -1508,6 +1524,9 @@ test('Enterprise WeChat shares prefetched image capacity between current and quo
         if (prompt === '阻塞队列') {
           firstStarted.resolve();
           await releaseFirst.promise;
+        } else if (prompt === '再次阻塞队列') {
+          secondStarted.resolve();
+          await releaseSecond.promise;
         }
         return 'ok';
       },
@@ -1536,12 +1555,142 @@ test('Enterprise WeChat shares prefetched image capacity between current and quo
   await eventually(() => downloads.length === 4);
   releaseFirst.resolve();
   await Promise.all(pending);
-  assert.equal(downloads.length, 4);
-  assert.equal(prompts.length, 5);
-  assert.equal(transport.streamed.some(({ content }) => (
-    content.includes('当前待处理图片较多，请稍后重新发送。')
-      && /错误码：INPUT_INVALID；参考号：MF-[A-F0-9]{8}$/.test(content)
-  )), true);
+  assert.equal(downloads.length, 5);
+  assert.equal(prompts.length, 6);
+  assert.equal(Array.isArray(prompts[5]), true);
+  assert.equal(prompts[5].some((part) => part.type === 'image'), true);
+  assert.equal(transport.streamed.some(({ content }) => content.includes('INPUT_INVALID')), false);
+  pending.push(bridge.accept(frame({
+    msgid: 'bounded-image-after-release',
+    msgtype: 'image', text: undefined,
+    image: { url: 'https://wecom.example/after-release', aeskey: 'key-after' },
+  })));
+  await eventually(() => downloads.length === 6);
+  await Promise.all(pending);
+  assert.equal(downloads.length, 6);
+  assert.equal(prompts.length, 7);
+  pending.push(bridge.accept(frame({
+    msgid: 'bounded-block-2',
+    text: { content: '再次阻塞队列' },
+  })));
+  await secondStarted.promise;
+  for (let index = 0; index < 4; index += 1) {
+    pending.push(bridge.accept(frame({
+      msgid: `bounded-image-2-${index}`,
+      msgtype: 'image', text: undefined,
+      image: { url: `https://wecom.example/bounded-2-${index}`, aeskey: `key-2-${index}` },
+    })));
+  }
+  await eventually(() => downloads.length === 10);
+  assert.equal(prompts.length, 8);
+  releaseSecond.resolve();
+  await Promise.all(pending);
+  assert.equal(downloads.length, 10);
+  assert.equal(prompts.length, 12);
+});
+
+test('Enterprise WeChat downloads a deferred image message at consume time even when other conversations hold the prefetch slots', async () => {
+  const transport = testClient();
+  const firstStarted = deferred();
+  const releaseFirst = deferred();
+  const downloads = [];
+  const prompts = [];
+  transport.client.downloadFile = async (url) => {
+    downloads.push(url);
+    return { buffer: PNG_1X1 };
+  };
+  const bridge = new WecomHarnessBridge({
+    client: transport.client,
+    generateStreamId: (() => { let index = 0; return () => `occupied-${++index}`; })(),
+    harness: {
+      sessionExists: async () => true,
+      async ask(_sessionId, prompt, options) {
+        prompt = await loadDeferredImages(prompt, options);
+        prompts.push(prompt);
+        if (prompt === '阻塞队列') {
+          firstStarted.resolve();
+          await releaseFirst.promise;
+        }
+        return 'ok';
+      },
+    },
+    state: state(),
+    logger: { error() {}, warn() {} },
+  });
+
+  const pending = [bridge.accept(frame({
+    msgid: 'occupied-start',
+    text: { content: '阻塞队列' },
+  }))];
+  await firstStarted.promise;
+  for (let index = 0; index < 4; index += 1) {
+    pending.push(bridge.accept(frame({
+      msgid: `occupied-image-${index}`,
+      msgtype: 'image', text: undefined,
+      image: { url: `https://wecom.example/occupied-${index}`, aeskey: `key-${index}` },
+    })));
+  }
+  await eventually(() => downloads.length === 4);
+
+  pending.push(bridge.accept(frame({
+    msgid: 'occupied-other',
+    from: { userid: 'member-2' },
+    msgtype: 'image', text: undefined,
+    image: { url: 'https://wecom.example/occupied-other', aeskey: 'key-other' },
+  })));
+  await eventually(() => downloads.length === 5);
+  assert.equal(downloads.includes('https://wecom.example/occupied-other'), true);
+  assert.equal(transport.streamed.some(({ content }) => content.includes('INPUT_INVALID')), false);
+
+  releaseFirst.resolve();
+  await Promise.all(pending);
+  assert.equal(downloads.length, 5);
+  assert.equal(prompts.length, 6);
+  assert.equal(prompts.filter((prompt) => Array.isArray(prompt)
+    && prompt.some((part) => part.type === 'image')).length, 5);
+});
+
+test('Enterprise WeChat downloads a mixed multi-image message at consume time when it exceeds the prefetch budget', async () => {
+  const transport = testClient();
+  const downloads = [];
+  const prompts = [];
+  transport.client.downloadFile = async (url) => {
+    downloads.push(url);
+    return { buffer: PNG_1X1 };
+  };
+  const bridge = new WecomHarnessBridge({
+    client: transport.client,
+    harness: {
+      sessionExists: async () => true,
+      async ask(_sessionId, prompt, options) {
+        prompt = await loadDeferredImages(prompt, options);
+        prompts.push(prompt);
+        return 'ok';
+      },
+    },
+    state: state(),
+  });
+
+  await bridge.accept(frame({
+    msgid: 'mixed-over-budget',
+    msgtype: 'mixed',
+    text: undefined,
+    mixed: { msg_item: [0, 1, 2, 3].map((index) => ({
+      msgtype: 'image',
+      image: { url: `https://wecom.example/mixed-${index}`, aeskey: `mixed-key-${index}` },
+    })) },
+    quote: { msgtype: 'image', image: { url: 'https://wecom.example/mixed-quoted', aeskey: 'quoted-key' } },
+  }));
+
+  await eventually(() => downloads.length === 5);
+  assert.equal(downloads.filter((url) => url === 'https://wecom.example/mixed-0').length, 1);
+  assert.equal(downloads.filter((url) => url === 'https://wecom.example/mixed-1').length, 1);
+  assert.equal(downloads.filter((url) => url === 'https://wecom.example/mixed-2').length, 1);
+  assert.equal(downloads.filter((url) => url === 'https://wecom.example/mixed-3').length, 1);
+  assert.equal(downloads.filter((url) => url === 'https://wecom.example/mixed-quoted').length, 1);
+  assert.equal(Array.isArray(prompts[0]), true);
+  assert.equal(prompts[0].filter((part) => part.type === 'image').length, 5);
+  assert.equal(transport.streamed.some(({ content }) => content.includes('INPUT_INVALID')), false);
 });
 
 test('Enterprise WeChat image references enforce the caller byte limit after SDK decryption', async () => {

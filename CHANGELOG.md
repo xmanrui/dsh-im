@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- 企业微信机器人对入队时未能立即预取的图片消息，会在轮到处理时自动补下载；单条消息携带多张图片（图文混排或引用）时不再因预取名额不足被整条拒绝。
+  When a WeCom image message cannot be prefetched immediately on arrival, the bot downloads its images when the message is processed. Messages carrying several images (mixed text-and-image or quoted) are no longer rejected as a whole when prefetch slots are scarce.
+
 ## [5.16.1] - 2026-12-27
 
 ### Fixed / 修复
