@@ -604,7 +604,7 @@ export function apply(ctx) {
   const deliveryRpcCall = (endpoint, payload, signal) =>
     managementRpc(ctx.connection, DELIVERY_RPC_CHANNEL, endpoint, payload, signal);
   const globalSettingsRpcCall = (endpoint, payload, signal) =>
-    managementRpc(ctx.connection, ['status', 'retryStorage', 'install', 'probe', 'migrate', 'attach'].includes(endpoint)
+    managementRpc(ctx.connection, ['status', 'retryStorage', 'install', 'inspect', 'probe', 'migrate', 'attach'].includes(endpoint)
       ? '/dsh-im-storage' : Object.values(SIDEBAR_SETTINGS_ENDPOINTS).includes(endpoint)
       ? SIDEBAR_SETTINGS_RPC_CHANNEL : GLOBAL_SETTINGS_RPC_CHANNEL, endpoint, payload, signal);
   const deliverySyncRpcCall = (endpoint, payload, signal) =>

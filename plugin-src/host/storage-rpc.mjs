@@ -70,6 +70,13 @@ export async function startStorage(ctx, options, { storageEnv: env = process.env
   }
   async function run(method, payload) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) invalid();
+    if (method === 'probe' && Object.keys(payload).length === 0) {
+      if (!config || !source || phase !== 'ready') invalid();
+      await source.migration.read('migration.json').then(raw => {
+        if (!raw) throw Error('STORAGE_INCOMPLETE');
+      });
+      return { connected: true };
+    }
     if (method === 'install' || method === 'retryStorage') {
       if (Object.keys(payload).length) invalid();
       if (method === 'install') {
@@ -83,17 +90,23 @@ export async function startStorage(ctx, options, { storageEnv: env = process.env
       }
       return snapshot();
     }
-    if (!['probe', 'migrate', 'attach'].includes(method) || Object.keys(payload).length !== 2 || !payload.config || !payload.credentials) invalid();
+    if (!['inspect', 'probe', 'migrate', 'attach'].includes(method) || Object.keys(payload).length !== 2 || !payload.config || !payload.credentials) invalid();
     const args = { root, runtime, config: payload.config, credentials: payload.credentials };
     if (method === 'probe') {
       await testConnection(args);
       return { connected: true };
     }
     if (deployed) throw Error('STORAGE_DEPLOYED');
-    if (!source && method !== 'attach') throw Error('STORAGE_FROZEN');
     const target = await openStorage(args);
     const { provider, bucket, endpoint, region, prefix } = args.config;
     const destination = JSON.stringify([provider, bucket, new URL(endpoint).origin, region, prefix]);
+    if (method === 'inspect') {
+      if (phase === 'ready' && config && config.bucket === bucket && config.prefix === prefix &&
+          new URL(config.endpoint).origin === new URL(endpoint).origin) return { kind: 'current' };
+      const { inspectTarget } = await import('./storage-migration.mjs');
+      return inspectTarget(source, target, destination);
+    }
+    if (!source && method !== 'attach') throw Error('STORAGE_FROZEN');
     await switchStorage({ source, gate, target, destination, attach: method === 'attach', async activate() {
       const ref = `DSH_IM_STORAGE_${randomUUID().replaceAll('-', '')}`;
       const tmp = join(dir, `${ref}.tmp`);
@@ -109,7 +122,8 @@ export async function startStorage(ctx, options, { storageEnv: env = process.env
     } });
     source = target;
     config = args.config;
-    phase = 'restart';
+    phase = method === 'migrate' && phase === 'ready' ? 'ready' : 'restart';
+    lastWrite = null;
     lastError = failedFile = null;
     return snapshot();
   }

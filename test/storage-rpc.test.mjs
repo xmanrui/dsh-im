@@ -54,6 +54,15 @@ async function fixture(t) {
   return { root, boot, objects, secrets, runtime, installs: () => installs };
 }
 
+test('saved probe is bound to Host target after restart', async t => {
+  const { boot } = await fixture(t);
+  const initial = await boot();
+  assert.equal((await initial.call('migrate', { config, credentials })).ok, true);
+  const { call } = await boot();
+  assert.deepEqual(await call('probe'), { ok: true, value: { connected: true } });
+  assert.equal((await call('probe', { config: { ...config, bucket: 'other' } })).ok, false);
+});
+
 test('COS activation stores a DSH identifier and restarts after offline reference repair', async t => {
   const { root, boot, secrets } = await fixture(t);
   const { call } = await boot();
@@ -101,6 +110,8 @@ test('Host migrates, writes through the same gate, restarts, attaches and reject
   const migrated = await call('migrate', { config, credentials });
   assert.equal(migrated.ok, true, migrated.error?.code);
   assert.equal(migrated.value.mode, 'remote');
+  assert.equal(migrated.value.phase, 'ready');
+  assert.equal((await call('probe')).value.connected, true);
   assert.equal(await storage.read(key), original);
   await storage.write(key, '{"sessions":{}}');
   assert.equal(await readFile(join(root, 'integrations', key), 'utf8'), original);
@@ -108,7 +119,7 @@ test('Host migrates, writes through the same gate, restarts, attaches and reject
   assert.equal(await (await boot()).storage.read(key), '{"sessions":{}}');
   const second = await boot(join(root, 'other'));
   assert.equal((await second.call('migrate', { config, credentials })).ok, false);
-  assert.equal((await second.call('attach', { config, credentials })).ok, true);
+  assert.equal((await second.call('attach', { config, credentials })).value.phase, 'restart');
   const env = { DSH_IM_STORAGE_CONFIG: JSON.stringify(config), DSH_IM_STORAGE_ACCESS_KEY_ID: credentials.accessKeyId, DSH_IM_STORAGE_SECRET_ACCESS_KEY: credentials.secretAccessKey };
   assert.equal(await (await boot(join(root, 'deployment'), env)).storage.read(key), '{"sessions":{}}');
   const marker = 'tenant/.migration/migration.json';

@@ -41,20 +41,35 @@ test('storage tab detects only, installs explicitly and supports repair', async 
   await ui.click('修复 OpenDAL');
   assert.deepEqual(calls.slice(1), [['install', {}], ['install', {}]]);
 });
-for (const method of ['migrate', 'attach']) test(`storage ${method} requires confirmation and fresh secrets`, async t => {
+test('saved target uses a masked summary and a parameterless probe', async t => {
+  const calls = [];
+  const ui = await mount(t, async (method, payload) => {
+    calls.push([method, payload]);
+    return { ok: true, value: method === 'probe' ? { connected: true } : {
+      ...local, mode: 'remote', phase: 'ready', config, runtime: { ...local.runtime, ready: true } } };
+  });
+  assert.doesNotMatch(ui.text(), /password/);
+  assert.match(ui.text(), /••••/);
+  await ui.click('测试连接');
+  assert.deepEqual(calls[1], ['probe', {}]);
+  await ui.click('更换凭据');
+  assert.match(ui.text(), /password/);
+  await ui.click('取消');
+  assert.doesNotMatch(ui.text(), /password/);
+});
+for (const method of ['migrate', 'attach']) test(`storage ${method} reuses the tested draft`, async t => {
   const calls = [];
   const ui = await mount(t, async (action, payload) => {
     calls.push([action, payload]);
     if (action === 'status') return { ok: true, value: { ...local, runtime: { ...local.runtime, ready: true } } };
-    if (action === 'probe') return { ok: true, value: { connected: true } };
+    if (action === 'inspect') return { ok: true, value: { kind: method === 'attach' ? 'existing' : 'empty', documents: 2 } };
     return { ok: false, error: { code: 'STORAGE_BUSY', message: 'synthetic-secret' } };
   });
   await ui.fill();
-  await ui.click('测试连接');
-  assert.equal(ui.nodes.secretAccessKey.value, '');
-  assert.deepEqual(calls[1], ['probe', { config, credentials }]);
-  await ui.fill();
-  await ui.click(method === 'attach' ? '接入已有目标' : '迁移到远程');
+  await ui.click('检测目标存储');
+  assert.deepEqual(calls[1], ['inspect', { config, credentials }]);
+  assert.doesNotMatch(ui.text(), method === 'attach' ? /迁移当前数据/ : /使用已有数据/);
+  await ui.click(method === 'attach' ? '使用已有数据' : '迁移当前数据');
   assert.equal(calls.length, 2);
   await ui.click(method === 'attach' ? '确认接入' : '确认迁移');
   assert.deepEqual(calls[2], [method, { config, credentials }]);

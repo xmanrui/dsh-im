@@ -18,7 +18,20 @@ async function fixture(t) {
   const api = await import('../plugin-src/host/storage-migration.mjs');
   const gate = api.storageGate(source);
   let active = source;
-  const run = (overrides = {}) => api.switchStorage({ source, target, gate, activate: async s => { active = s; }, ...overrides });
+  const run = async (overrides = {}) => {
+    await api.switchStorage({ source, target, gate, activate: async s => { active = s; }, ...overrides });
+    if (!overrides.attach) return;
+    const before = await active.read(a);
+    const oldStorage = gate.storage;
+    await assert.rejects(oldStorage.write(a, '{"sessions":{"chat":"stale"}}'), /STORAGE_FROZEN/);
+    await assert.rejects(oldStorage.delete(a), /STORAGE_FROZEN/);
+    assert.equal(await active.read(a), before);
+    // Subsequent checks exercise the new Host after restart, not the stale instance.
+    const restarted = api.storageGate(active, { requireMarker: true });
+    Object.assign(gate, restarted);
+    assert.equal(await gate.storage.read(a), before);
+    await assert.rejects(oldStorage.delete(a), /STORAGE_FROZEN/);
+  };
   return { root, source, target, gate, run, active: () => active };
 }
 

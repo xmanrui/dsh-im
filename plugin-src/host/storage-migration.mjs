@@ -29,17 +29,21 @@ export function storageGate(initial, { requireMarker = false } = {}) {
       write: (key, text) => mutate(key, text),
       delete: key => mutate(key, null),
     },
-    async switchTo(target, job) {
+    async switchTo(target, job, { freezeUntilRestart = false } = {}) {
       if (frozen) throw Error('STORAGE_FROZEN');
       frozen = true;
+      let committed = false;
       try {
         const results = await Promise.allSettled([...pending]);
         const failure = results.find(r => r.status === 'rejected');
         if (failure) throw failure.reason;
         await job(current);
-        current = target;
-        requireMarker = true;
-      } finally { frozen = false; }
+        if (!freezeUntilRestart) {
+          current = target;
+          requireMarker = true;
+        }
+        committed = true;
+      } finally { frozen = committed && freezeUntilRestart; }
     },
   };
 }
@@ -126,6 +130,7 @@ async function verify(target, state) {
     }
   }
   if (exact && keys.length !== state.files.length) throw Object.assign(Error('STORAGE_VERIFY_FAILED'), { file: state.files[keys.length]?.key });
+  return keys.length;
 }
 
 export async function checkTarget(target) {
@@ -133,6 +138,38 @@ export async function checkTarget(target) {
   if (state.phase !== 'complete') throw Error('STORAGE_INCOMPLETE');
   await verify(target, state);
   if (state.version === 2) await record(target, { ...state, version: 3 });
+}
+
+export async function inspectTarget(source, target, destination) {
+  const raw = await target.migration.read(marker);
+  if (raw === null) {
+    if ((await target.inventory()).length) return { kind: 'unknown' };
+    return { kind: source ? 'empty' : 'offline' };
+  }
+  try {
+    const state = decode(raw, 'STORAGE_CONFLICT');
+    if (state.phase === 'complete') {
+      const documents = await verify(target, state);
+      return { kind: 'existing', documents };
+    }
+    if (state.phase !== 'copying' || !source || !/^[a-f0-9-]{36}$/.test(state.id) ||
+        state.destination !== digest(destination) || await source.migration.read(`outgoing-${state.id}.json`) !== raw) {
+      return { kind: 'incomplete' };
+    }
+    const existing = await target.list();
+    if (!await inventory(target, existing, false)) return { kind: 'incomplete' };
+    const keys = (await source.list()).sort();
+    if (keys.length !== state.files.length || existing.some(key => !keys.includes(key))) return { kind: 'incomplete' };
+    for (const [i, key] of keys.entries()) {
+      const text = sharedText(key, await source.read(key));
+      if (state.files[i]?.key !== key || state.files[i].hash !== digest(text) ||
+          (existing.includes(key) && await target.read(key) !== text)) return { kind: 'incomplete' };
+    }
+    return { kind: 'resume' };
+  } catch (error) {
+    if (error.message === 'STORAGE_CONFLICT') return { kind: 'unknown' };
+    throw error;
+  }
 }
 
 async function copy(source, target, destination) {
@@ -181,5 +218,5 @@ export function switchStorage({ source, target, destination = '', gate, activate
       catch (failure) { throw new AggregateError([error, failure], 'STORAGE_ROLLBACK_FAILED'); }
       throw error;
     }
-  });
+  }, { freezeUntilRestart: attach });
 }
