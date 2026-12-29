@@ -189,11 +189,27 @@ Host 可通过 `qq.voice.enabled` 和 `qq.voice.maxSeconds`（1 至 60 的整数
 
 ## 可选文档存储（实验性）
 
-默认使用本地存储。在「通用设置 → 文档存储」安装 OpenDAL 0.50.0，填写服务端点、地域、桶和独占前缀，测试连接后重新输入凭据。暂停业务，首次使用空前缀选择迁移；恢复已完成迁移的前缀选择接入。切换后重启 Host。同一前缀仅支持一个活动 Host。
+默认使用本地存储，无需安装 OpenDAL。需要跨主机保留飞书会话绑定时，在「IM 机器人 → 通用设置 → 文档存储」安装 OpenDAL 0.50.0。每个前缀只允许一个活动 Host，切换前先暂停消息处理。填写服务商、端点、地域、桶、独占前缀和凭据，点击「检测目标存储」。检测只读取目标，不验证写权限。已保存的凭据由 Host 管理，测试当前连接无需重新输入。
 
-当前主要接入飞书的配置、工作区映射、群 Session 绑定和去重。不要依赖此功能迁移其他渠道。Session 正文、工作区文件、凭据和群历史数据库需另行保留。更换设备时仍需配置凭据和工作区路径。
+| 检测结果 | 操作和生效时间 |
+| --- | --- |
+| 空前缀 | 「迁移当前数据」复制并校验文档，保留原数据，成功后立即生效。 |
+| 已有有效数据 | 「使用已有数据」不复制或合并当前数据。保存后旧实例拒绝写入和删除，重启 Host 后再恢复业务。 |
+| 迁移中断 | 仅当源端记录、当前文档和已复制内容一致时继续迁移。 |
+| 未识别的文件 | 改用独立空前缀，不要清空原目录。 |
 
-容器可用 `DSH_IM_OPENDAL_DIR` 指向含 `node_modules/opendal` 的预装目录。使用已完成迁移的目标时，可注入 `DSH_IM_STORAGE_CONFIG`（包含 `provider`、`endpoint`、`region`、`bucket`、`prefix` 的 JSON），另行注入 `DSH_IM_STORAGE_ACCESS_KEY_ID` 和 `DSH_IM_STORAGE_SECRET_ACCESS_KEY`。请勿将密钥写入配置 JSON。
+远程存储保留飞书配置、工作区映射、私聊和群聊的 Session ID 绑定及消息去重记录。**恢复 Session ID 不会恢复对话正文**。迁移设备时还要持久化 `DSH_HOME`、工作区文件和群历史数据库，确认凭据和工作区路径可用。其他渠道未完整接入。
+
+容器可用 `DSH_IM_OPENDAL_DIR` 指向含 `node_modules/opendal` 的预装目录。对于已完成迁移的目标，以下是 `DSH_IM_STORAGE_CONFIG` 的示例值（按实际部署选一行，替换桶名、地域和地址）：
+
+```jsonl
+{"provider":"oss","endpoint":"https://oss-cn-shanghai.aliyuncs.com","region":"cn-shanghai","bucket":"example-im","prefix":"prod"}
+{"provider":"cos","endpoint":"https://cos.ap-shanghai.myqcloud.com","region":"ap-shanghai","bucket":"example-im-1234567890","prefix":"prod"}
+{"provider":"s3","endpoint":"https://s3.us-east-1.amazonaws.com","region":"us-east-1","bucket":"example-im","prefix":"prod"}
+{"provider":"minio","endpoint":"http://minio:9000","region":"us-east-1","bucket":"example-im","prefix":"prod"}
+```
+
+Docker 可用 `-e DSH_IM_STORAGE_CONFIG -e DSH_IM_STORAGE_ACCESS_KEY_ID -e DSH_IM_STORAGE_SECRET_ACCESS_KEY` 传入已设置的环境变量，并将卷挂载到 `DSH_HOME`。Kubernetes 使用单副本、`Recreate` 更新策略、PVC 和 `secretKeyRef` 注入凭据。密钥不要写入配置 JSON。环境注入的配置在界面中只读，修改后重新部署。
 
 启动校验失败时渠道暂停，管理页仍可刷新状态、重试存储连接或接入另一个已完成的目标。状态等待 5 秒，连接测试和频道刷新等待 15 秒，初始化等待 30 秒。超时不表示写入已取消，请先刷新状态，等待操作结束，避免重复提交。重试成功后重启 Host。
 
