@@ -80,6 +80,7 @@ for (const channel of ['wecom', 'weixin', 'feishu', 'dingtalk', 'qq', 'slack', '
     assert.equal(runtimes[0].harness.currentBusyMessageMode(), 'queue');
     const provider = runtimes[0].contextEnhancement;
     assert.equal(provider.botId, botIds[0]);
+    if (channel === 'qq') await provider.refresh();
     assert.equal(provider.getSettings(), DEFAULT_CONTEXT_ENHANCEMENT_CONFIG);
     assert.equal(captureContextEnhancement(provider, 'direct'), null);
     const generation = workspaces.generationFor(botIds[0]);

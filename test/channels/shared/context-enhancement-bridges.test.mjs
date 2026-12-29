@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 
@@ -16,6 +19,7 @@ import { WeixinHarnessBridge } from '../../../src/channels/weixin/weixin-bridge.
 import { WhatsappHarnessBridge } from '../../../src/channels/whatsapp/whatsapp-bridge.mjs';
 import { normalizeWhatsappMessage } from '../../../src/channels/whatsapp/whatsapp-runtime.mjs';
 import { CONTEXT_ENHANCEMENT_FIELDS } from '../../../src/channels/shared/context-enhancement.mjs';
+import { BotWorkspaceStore } from '../../../src/channels/shared/bot-workspace-store.mjs';
 
 const CHANNELS = ['wecom', 'weixin', 'feishu', 'dingtalk', 'qq', 'slack', 'telegram', 'discord', 'whatsapp'];
 const TEXT_BRIDGES = { slack: SlackHarnessBridge, telegram: TelegramHarnessBridge,
@@ -44,6 +48,44 @@ function settings(overrides = {}) {
 function provider(channel, config) {
   return { botId: `${channel}_internal`, getSettings: () => config };
 }
+
+test('qq: external guidance changes apply to the next message without resetting the workspace', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'qq-guidance-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'workspaces.json');
+  const replace = async config => {
+    await writeFile(file + '.new', JSON.stringify({
+      version: 1, workspaces: { bot: dir }, contextEnhancement: { bot: config },
+    }));
+    await rename(file + '.new', file);
+  };
+  await replace(settings({ guidance: 'first-guidance' }));
+  const store = await new BotWorkspaceStore(file, { defaultWorkspace: dir }).load();
+  const generation = store.generationFor('bot');
+  const getSettings = () => store.contextEnhancementFor('bot');
+  const current = fixture('qq', { contextEnhancement: {
+    botId: 'bot', getSettings, refresh: () => store.refreshContextEnhancement('bot'),
+  } });
+  const send = async (id, guidance) => {
+    await current.bridge.accept(current.event(id, 'test'));
+    assert.ok(textOf(current.prompts.at(-1)).includes(guidance), guidance);
+  };
+  await send(1, 'first-guidance');
+  await replace(settings({ guidance: 'other-guidance' }));
+  await send(2, 'other-guidance');
+  const snapshot = getSettings();
+  await send(3, 'other-guidance');
+  assert.equal(getSettings(), snapshot);
+  await replace({ direct: { enabled: true } });
+  await send(4, 'other-guidance');
+  await writeFile(file, '{');
+  await send(5, 'other-guidance');
+  await replace(settings({ guidance: 'external' }));
+  await Promise.all([store.refreshContextEnhancement('bot'), store.setContextEnhancement('bot', settings({ guidance: 'from-ui' }))]);
+  await send(6, 'from-ui');
+  assert.equal(store.generationFor('bot'), generation);
+  assert.equal(current.sessions.size, 1);
+});
 
 function deferred() {
   let resolve;

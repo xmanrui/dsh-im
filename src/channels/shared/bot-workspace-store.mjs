@@ -515,6 +515,7 @@ export class BotWorkspaceStore {
   #busyMessageModes = Object.create(null);
   #replyContents = Object.create(null);
   #contextEnhancement = {};
+  #enhancementStamp;
   #deliveryTargets = Object.create(null);
   #dsBotBindings = Object.create(null);
   #accessPolicies = Object.create(null);
@@ -543,6 +544,7 @@ export class BotWorkspaceStore {
   }
 
   async load() {
+    this.#enhancementStamp = undefined;
     try {
       const normalized = normalizeDocument(JSON.parse(await readFile(this.#path, 'utf8')));
       this.#version = normalized.version;
@@ -775,6 +777,31 @@ export class BotWorkspaceStore {
     return this.has(id) && Object.hasOwn(this.#contextEnhancement, id)
       ? this.#contextEnhancement[id]
       : DEFAULT_CONTEXT_ENHANCEMENT_CONFIG;
+  }
+
+  // Serialize with settings saves. A full load() would also reset session generations.
+  refreshContextEnhancement(botId) {
+    return this.#enqueue(botIdOf(botId), async () => {
+      try {
+        const { ino, size, mtimeNs, ctimeNs } = await stat(this.#path, { bigint: true });
+        const stamp = `${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+        if (stamp === this.#enhancementStamp) return;
+        const contents = await readFile(this.#path, 'utf8');
+        this.#enhancementStamp = stamp;
+        const document = JSON.parse(contents);
+        const { contextEnhancement, workspaces } = normalizeDocument(document);
+        const section = document.contextEnhancement;
+        if (section !== undefined && (!section || typeof section !== 'object' || Array.isArray(section))) return;
+        for (const id of Object.keys(this.#workspaces)) {
+          if (workspaces[id] !== this.#workspaces[id]) continue;
+          const config = contextEnhancement[id];
+          if (config === undefined) delete this.#contextEnhancement[id];
+          else if (config !== DEFAULT_CONTEXT_ENHANCEMENT_CONFIG) this.#contextEnhancement[id] = config;
+        }
+      } catch {
+        // A missing or partially written external file must not interrupt delivery.
+      }
+    });
   }
 
   accessPolicyFor(botId) {
