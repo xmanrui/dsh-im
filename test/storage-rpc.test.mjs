@@ -51,8 +51,30 @@ async function fixture(t) {
     }
     return { storage, call };
   }
-  return { root, boot, objects, runtime, installs: () => installs };
+  return { root, boot, objects, secrets, runtime, installs: () => installs };
 }
+
+test('COS activation stores a DSH identifier and restarts after offline reference repair', async t => {
+  const { root, boot, secrets } = await fixture(t);
+  const { call } = await boot();
+  assert.equal((await call('migrate', { config: { ...config, provider: 'cos' }, credentials })).ok, true);
+  const file = join(root, 'integrations/dsh-im/storage.json');
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  assert.match(saved.ref, /^[A-Za-z_][A-Za-z0-9_]*$/);
+  assert.match(saved.ref, /^DSH_IM_STORAGE_[0-9a-f]{32}$/);
+  assert.equal(saved.ref.length, 47);
+  assert.equal(secrets.get(saved.ref), JSON.stringify(credentials));
+  assert.equal((await (await boot()).call('status')).value.mode, 'remote');
+  const { writeFile } = await import('node:fs/promises');
+  const legacy = saved.ref.slice(15).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, 'dsh-im-storage-$1-$2-$3-$4-$5');
+  await writeFile(file, JSON.stringify({ ...saved, ref: legacy }));
+  assert.equal((await (await boot()).call('status')).value.mode, 'remote');
+  for (const ref of [[saved.ref], 'DSH_IM_STORAGE_CONFIG', saved.ref.slice(1), legacy.replace('-', '_')]) {
+    secrets.set(String(ref), JSON.stringify(credentials));
+    await writeFile(file, JSON.stringify({ ...saved, ref }));
+    await assert.rejects(boot(), /STORAGE_CONFIG_INVALID/);
+  }
+});
 
 test('Host storage authority, explicit install, probe cleanup and validation', async t => {
   const f = await fixture(t);

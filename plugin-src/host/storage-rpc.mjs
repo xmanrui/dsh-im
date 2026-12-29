@@ -32,7 +32,13 @@ export async function startStorage(ctx, options, { storageEnv: env = process.env
     });
     if (deployed || raw !== null) {
       const saved = deployed ? { config: parse(env.DSH_IM_STORAGE_CONFIG) } : parse(raw);
-      if (!saved?.config || (!deployed && !/^dsh-im-storage-[a-f0-9-]{36}$/.test(saved.ref))) invalid();
+      if (!saved?.config) invalid();
+      if (!deployed) {
+        if (typeof saved.ref !== 'string') invalid();
+        const legacy = /^dsh-im-storage-([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.exec(saved.ref);
+        if (legacy) saved.ref = `DSH_IM_STORAGE_${legacy[1].replaceAll('-', '')}`;
+        if (!/^DSH_IM_STORAGE_[a-f0-9]{32}$/.test(saved.ref)) invalid();
+      }
       config = saved.config;
       const credentials = deployed ? { accessKeyId: env.DSH_IM_STORAGE_ACCESS_KEY_ID,
         secretAccessKey: env.DSH_IM_STORAGE_SECRET_ACCESS_KEY } : parse((await ctx.credentials.resolve(saved.ref))?.value);
@@ -63,7 +69,7 @@ export async function startStorage(ctx, options, { storageEnv: env = process.env
     const { provider, bucket, endpoint, region, prefix } = args.config;
     const destination = JSON.stringify([provider, bucket, new URL(endpoint).origin, region, prefix]);
     await switchStorage({ source, gate, target, destination, attach: method === 'attach', async activate() {
-      const ref = `dsh-im-storage-${randomUUID()}`;
+      const ref = `DSH_IM_STORAGE_${randomUUID().replaceAll('-', '')}`;
       const tmp = join(dir, `${ref}.tmp`);
       await mkdir(dir, { recursive: true, mode: 0o700 });
       try {
