@@ -6,6 +6,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+## [5.16.2] - 2026-12-29
+
 ### Fixed / 修复
 
 - QQ 发起的会话在交互流断开期间收到新提问，重连后会补发仍待回答的问题。网页端已答的旧题不会再挡住下一题。（#755）
@@ -2477,7 +2479,8 @@ Thanks to [@Dong09](https://github.com/Dong09) for the Matrix conversation-conte
 - 改进 npm 发布包结构，保留 CLI 入口并避免安装脚本拦截。
   Improved npm package contents to preserve the CLI entry point and avoid install-script blocking.
 
-[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.16.1...HEAD
+[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.16.2...HEAD
+[5.16.2]: https://github.com/xmanrui/dsh-im/compare/v5.16.1...v5.16.2
 [5.16.1]: https://github.com/xmanrui/dsh-im/compare/v5.16.0...v5.16.1
 [5.16.0]: https://github.com/xmanrui/dsh-im/compare/v5.15.0...v5.16.0
 [5.15.0]: https://github.com/xmanrui/dsh-im/compare/v5.14.1...v5.15.0
