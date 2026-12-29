@@ -621,6 +621,28 @@ test('extractInboundMessage exposes every file embedded in a Feishu post as a la
   ]);
 });
 
+test('a Feishu post keeps top-level files with its text and ignores folders and invalid keys', () => {
+  const message = extractInboundMessage({
+    message: {
+      message_type: 'post',
+      content: JSON.stringify({
+        content: [[{ tag: 'text', text: 'Check these' }]],
+        content_v2: [[{ tag: 'text', text: 'Alternate copy' }]],
+        files: [
+          { file_key: 'doc', file_name: 'report.docx' },
+          { file_key: 'folder', is_folder: true },
+          { file_key: '  ' },
+          null,
+          { file_key: 'photo', file_name: 'photo.jpg' },
+        ],
+      }),
+    },
+  }, {});
+  assert.equal(message.content, 'Check these');
+  assert.deepEqual(message.images, []);
+  assert.deepEqual(message.files.map((file) => file.name), ['report.docx', 'photo.jpg']);
+});
+
 test('Feishu reply reference exposes post files without downloading them during lookup', async () => {
   let resourceDownloads = 0;
   const event = {
@@ -640,9 +662,14 @@ test('Feishu reply reference exposes post files without downloading them during 
           chat_id: 'oc_same',
           msg_type: 'post',
           body: { content: JSON.stringify({
-            content: [
+            content: [],
+            content_v2: [
               [{ tag: 'text', text: '参考资料' }],
               [{ tag: 'file', file_key: 'quoted_file', file_name: 'quoted.pdf' }],
+            ],
+            files: [
+              { file_key: 'quoted_file' },
+              { file_key: 'extra', file_name: 'extra.txt' },
             ],
           }) },
         }],
@@ -656,8 +683,11 @@ test('Feishu reply reference exposes post files without downloading them during 
 
   const reply = await extractInboundMessage(event, client).replyTo.load();
   assert.equal(reply.content, '参考资料');
-  assert.deepEqual(reply.attachments, [{ kind: 'file', name: 'quoted.pdf' }]);
-  assert.deepEqual(reply.files.map((file) => file.name), ['quoted.pdf']);
+  assert.deepEqual(reply.attachments, [
+    { kind: 'file', name: 'quoted.pdf' },
+    { kind: 'file', name: 'extra.txt' },
+  ]);
+  assert.deepEqual(reply.files.map((file) => file.name), ['quoted.pdf', 'extra.txt']);
   assert.equal(resourceDownloads, 0);
 });
 
