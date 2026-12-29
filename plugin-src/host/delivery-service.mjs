@@ -4,7 +4,7 @@ import { deliverySuggestionFromConversationKey } from './delivery-suggestions.mj
 import { parseFeishuTopicKey } from '../../src/channels/feishu/topic-key.mjs';
 import { COMPETITIVE_APPROVAL_CHANNELS } from '../../src/channels/shared/harness-approval.mjs';
 import { t } from '../../src/channels/shared/i18n.mjs';
-import { parseConversationKey } from '../../src/channels/shared/conversation/describe.mjs';
+import { AMBIGUOUS_SESSION, parseConversationKey } from '../../src/channels/shared/conversation/describe.mjs';
 
 const BOT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const TARGET_ID_PATTERN = /^[A-Za-z0-9._:@-]{1,128}$/;
@@ -554,25 +554,34 @@ export class DeliveryService {
    * Describe the conversation a session belongs to, or null when no channel
    * owns it. Skip the optional display name for a local-only lookup.
    * @param {string} sessionId harness session id
-   * @param {{includeBotName?: boolean}} [options]
+   * @param {{includeBotName?: boolean, requireUnique?: boolean}} [options]
    */
   async describeConversation(sessionId, options) {
     if (typeof sessionId !== 'string' || sessionId === '') return null;
+    let found = null;
     for (const { adapter } of this.#adapters.values()) {
       if (typeof adapter.describeConversationBySession !== 'function') continue;
       try {
         const described = await adapter.describeConversationBySession(sessionId, options);
-        if (described) return described;
+        if (!described) continue;
+        if (found || described === AMBIGUOUS_SESSION) return AMBIGUOUS_SESSION;
+        found = described;
+        if (!options?.requireUnique) break;
       } catch {
         // A channel that cannot answer must not hide the others.
         continue;
       }
     }
-    return null;
+    return found;
+  }
+
+  async isSessionShared(sessionId) {
+    return await this.describeConversation(sessionId, {
+      includeBotName: false, requireUnique: true,
+    }) === AMBIGUOUS_SESSION;
   }
 
   /**
-
    * The same lookup, answered from memory only: no await, no network. A session
    * whose channel has not loaded its state yet answers null — which is exactly the
    * truth a synchronous prompt assembly can act on.
@@ -643,7 +652,7 @@ export class DeliveryService {
    * @param {string} sessionId harness session id
    * @param {string} text message body
    * @param {{format?: 'plain'|'markdown', signal?: AbortSignal, expectedTopic?: {botId:string, conversationKey:string}}} [options]
-   * @returns {Promise<{sent: true} | {sent: false, reason: 'unbound'|'unroutable'}>}
+   * @returns {Promise<{sent: true} | {sent: false, reason: 'unbound'|'unroutable'|'ambiguous'}>}
    */
   async deliverSessionText(sessionId, text, { format = 'plain', signal, expectedTopic } = {}) {
     if (typeof sessionId !== 'string' || !sessionId
@@ -652,9 +661,13 @@ export class DeliveryService {
       throw deliveryError('bad-request', 'Invalid Session delivery');
     }
     cancellation(signal);
-    const described = await this.describeConversation(sessionId, { includeBotName: false })
+    const described = await this.describeConversation(sessionId, { includeBotName: false, requireUnique: true })
       ?? await this.describeViaDsBot(sessionId);
     cancellation(signal);
+    if (described === AMBIGUOUS_SESSION) {
+      this.#warnUndelivered(sessionId, 'ambiguous', null);
+      return { sent: false, reason: 'ambiguous' };
+    }
     // A retry after a card rejection must never follow a rebound Session
     // into the parent chat, another topic or a different account.
     if (!described || (expectedTopic && (described.channel !== 'feishu'

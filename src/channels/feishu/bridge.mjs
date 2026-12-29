@@ -1,4 +1,5 @@
 import { captureGroupHistory } from '../shared/group-history.mjs';
+import { sessionConversationKey } from '../shared/conversation/describe.mjs';
 import { BusyMessageDispatcher, canAutomaticallySteer } from '../shared/busy-message-dispatcher.mjs';
 import { isPermissionCommand, runPermissionCommand } from '../shared/permission-command.mjs';
 import { randomUUID } from 'node:crypto';
@@ -41,6 +42,7 @@ import { HarnessApprovalQueue } from '../shared/harness-approval.mjs';
 import { accumulateFinalAssistantText, AssistantTextAccumulator, textFromHarnessContent } from '../shared/harness-client.mjs';
 import { guardAssistantText } from '../shared/assistant-text-guard.mjs';
 import { registerSessionSyncMirror } from '../shared/session-sync-registry.mjs';
+import { ImTurnOrigins, isToolJobCompletion } from '../shared/im-turn-origin.mjs';
 import { extractCompletedTurnAnswer } from '../shared/deferred-delivery.mjs';
 import {
   BatchInputManager,
@@ -70,6 +72,7 @@ import {
   parseSessionListArgument,
   resolveSessionListWorkspace,
   runWorkspaceCommand,
+  sessionBindingHint,
   workspacePathSnapshot,
 } from '../shared/workspace-command.mjs';
 import { askInWorkspaceSession } from '../shared/workspace-session.mjs';
@@ -630,10 +633,6 @@ function ensureStatus(status) {
   status.lastMessageError ??= null;
 }
 
-function isToolJobCompletion(source) {
-  return source?.kind === 'tool-jobs' && source.form === 'notice';
-}
-
 export class FeishuHarnessBridge {
   #client;
   #channel;
@@ -757,6 +756,8 @@ export class FeishuHarnessBridge {
   #sessionSyncIdleTimers = new Map();
   /** Conversation keys with an IM ask in flight (set BEFORE the turn starts). */
   #imTurnKeys = new Set();
+  #imOrigins = new ImTurnOrigins();
+  #routeOwner = Symbol('feishu');
   /** Where each conversation posts: { chatId, replyToMessageId } (last inbound). */
   #conversationRoutes = new Map();
   /** Goal rounds currently rendering into a bound conversation, by key. */
@@ -3402,7 +3403,7 @@ export class FeishuHarnessBridge {
       const title = String(bound?.title ?? '').replace(/\s+/gu, ' ').trim() || t('暂无标题');
       await this.#send(chatId, [
         t('已绑定会话「{title}」\nID：{id}', { title, id: bound?.sessionId ?? sessionId }),
-        t('发送 /history 查看最近对话。'),
+        await sessionBindingHint(this.#harness, bound?.sessionId ?? sessionId),
       ].join('\n'), { replyTo });
       await this.#sendMenuCard(key, chatId, { updateMessageId, replyTo });
     } catch (error) {
@@ -4568,21 +4569,46 @@ export class FeishuHarnessBridge {
   }
 
   async #feedSessionSyncTurn(sessionId, event, imOwned = false) {
-    if (this.#signal?.aborted || imOwned) return;
+    if (this.#signal?.aborted) return;
     const type = event.type;
+    // turn/start may precede both private Host framing and the IM rpcId.
+    // Do not open a mirror (or its history recovery timer) before that input.
+    if (type === 'turn/start' && Number.isSafeInteger(event.data?.turn)) {
+      this.#sessionSyncCurrentTurns.set(sessionId, event.data.turn);
+      return;
+    }
+    const turn = Number.isSafeInteger(event.data?.turn)
+      ? event.data.turn : this.#sessionSyncCurrentTurns.get(sessionId);
+    if (!Number.isSafeInteger(turn)) return;
+    if (type === 'turn/end' && this.#sessionSyncCurrentTurns.get(sessionId) === turn) {
+      this.#sessionSyncCurrentTurns.delete(sessionId);
+    }
+    const source = event.data?.source;
+    if (type === 'user/message' && (source?.kind === 'runtime-context' || source?.form === 'snapshot'
+      || source?.form === 'catalog' || (source?.form === 'notice' && !isToolJobCompletion(source)))) return;
     // Retain recent receipts for coordinator callbacks that lag the event mux.
     for (const [key, prior] of this.#sessionSyncTurns) {
       if (prior.finishedAt && Date.now() - prior.finishedAt > 300_000) this.#sessionSyncTurns.delete(key);
     }
-    let turn = event.data?.turn;
-    if (!Number.isSafeInteger(turn)) turn = this.#sessionSyncCurrentTurns.get(sessionId);
-    if (!Number.isSafeInteger(turn)) return;
     const key = this.#mirrorKey(sessionId, turn);
     let mirror = this.#sessionSyncTurns.get(key);
+    if (imOwned) {
+      // An earlier Web input or an unrecognized job can precede the IM input.
+      // Retire its mirror so idle recovery cannot send the combined answer.
+      if (mirror && !mirror.finishedAt) {
+        mirror.finishedAt = Date.now();
+        clearTimeout(this.#sessionSyncIdleTimers.get(key));
+        this.#sessionSyncIdleTimers.delete(key);
+        if (this.#stepCards.get(key)?.messageId) await this.#finishStepCard(key, { stopped: true });
+        else this.#stepCards.delete(key);
+        await this.#clearMirrorRecovery(key);
+      }
+      return;
+    }
     if (!mirror) {
       const started = this.#goalTurnStarts.get(sessionId);
       if (started?.turn === turn && started.background) return;
-      if (!['turn/start', 'user/message', 'assistant/message', 'tool/call'].includes(type)) return;
+      if (!['user/message', 'assistant/message', 'tool/call'].includes(type)) return;
       const targets = await this.#sessionSyncTargetsFor(sessionId);
       const target = (Array.isArray(targets) ? targets : []).find((item) => item.botId === this.#botId);
       if (!target?.openId || !target?.targetId || this.#signal?.aborted) return;
@@ -4607,8 +4633,7 @@ export class FeishuHarnessBridge {
     this.#scheduleMirrorCheck(key, () => this.#checkMirror(mirror));
     const openId = mirror.target.openId;
     if (type === 'user/message' && event.surfaceOp === 'append') {
-      const source = event.data?.source;
-      if (isToolJobCompletion(source) || source?.kind === 'runtime-context' || source?.form === 'snapshot') return;
+      if (isToolJobCompletion(source)) return;
       // Goal rounds carry a `<goal_round>` driver prompt: announce the round
       // instead of echoing that machine text into the chat.
       const text = source?.kind === 'goal'
@@ -4664,7 +4689,7 @@ export class FeishuHarnessBridge {
    * previous IM ask is still sealing its card, so an `#isImTurn` snapshot taken
    * then is stale and used to drop the whole round.
    */
-  async #feedGoalRoundTurn(sessionId, event) {
+  async #feedGoalRoundTurn(sessionId, event, origin) {
     if (this.#signal?.aborted) return;
     const type = event.type;
     const started = this.#goalTurnStarts.get(sessionId);
@@ -4688,6 +4713,10 @@ export class FeishuHarnessBridge {
       const turn = this.#goalRoundTurn(sessionId, event);
       const matchingStart = started && started.turn === turn && event.seq > started.seq;
       if (backgroundNotice) {
+        if (matchingStart && started.background && origin?.mixed) {
+          this.#releaseGoalRounds(sessionId);
+          return;
+        }
         // Harness uses the same notice for wakeups and injections. Only the
         // first substantive input of the first step can open a delivery.
         if (event.surfaceOp !== 'append' || !matchingStart || started.ended
@@ -4704,7 +4733,7 @@ export class FeishuHarnessBridge {
         }
       }
       if (!Number.isSafeInteger(turn) || this.#goalRoundsFor(sessionId, turn).length > 0) return;
-      await this.#openGoalRounds(sessionId, turn, source.round, { background: backgroundNotice });
+      await this.#openGoalRound(sessionId, turn, source.round, { background: backgroundNotice, origin });
       return;
     }
     if (type !== 'tool/call' && type !== 'assistant/message' && type !== 'turn/end') return;
@@ -4812,62 +4841,69 @@ export class FeishuHarnessBridge {
     return rounds;
   }
 
-  async #openGoalRounds(sessionId, turn, roundNumber, { background = false } = {}) {
+  async #openGoalRound(sessionId, turn, roundNumber, { background = false, origin } = {}) {
+    // A known job belongs to its submitting bridge and topic even if another
+    // chat sharing the Session spoke later.
+    if (origin && origin.route?.owner !== this.#routeOwner) return;
+    const key = origin ? origin.route.key : await this.#soleConversationFor(sessionId);
+    if (!key || this.#state.sessionFor?.(key) !== sessionId) return;
+    const route = origin?.route ?? this.#conversationRoutes.get(key);
+    if (!route) return;
     const mirror = background ? this.#sessionSyncTurns.get(this.#mirrorKey(sessionId, turn)) : null;
     const syncedOpenIds = background
       ? new Set(mirror?.target?.openId ? [mirror.target.openId] : [])
       : await this.#sessionSyncOpenIds(sessionId);
-    for (const [key, route] of this.#conversationRoutes) {
-      // Only this session's own conversations take part. A key bound to some
-      // other session is not "rebound" from here — it is another session's
-      // card, and its round keeps running until that session says otherwise.
-      if (this.#state.sessionFor?.(key) !== sessionId) continue;
-      const existing = this.#goalRounds.get(key);
-      if (existing && existing.turn !== turn) {
-        // The previous round never reported turn/end (dropped event, crashed
-        // Host): it cannot be updated any more, so close it instead of
-        // letting it block this round.
-        await this.#sealGoalRound(existing, existing.background ? 'superseded' : 'completed');
-      }
-      if (this.#isSyncedDmKey(key, syncedOpenIds)) continue;
-      if (this.#goalRounds.has(key)) continue;
-      if (background) {
-        this.#goalRounds.set(key, {
-          key, sessionId, turn, background, lastSeq: -1,
-          assistant: new AssistantTextAccumulator(),
-        });
-        continue;
-      }
-      // The previous IM turn's ask may still be sealing its card: the goal
-      // driver starts the next round in the same tick as turn/end. Let the
-      // ask finish with its card instead of replacing it mid-delivery.
-      for (let waited = 0; waited < 60
-        && !this.#signal?.aborted
-        && this.#state.sessionFor?.(key) === sessionId
-        && (this.#imTurnKeys.has(key) || this.#stepCards.has(key)); waited += 1) {
-        await this.#stepPushClock.delay(50);
-      }
-      // Waiting can outlive the binding or connection. Never seal the new
-      // session's card or publish the old session's round into its chat.
-      if (this.#signal?.aborted || this.#state.sessionFor?.(key) !== sessionId) continue;
-      // A card left open by an abnormal exit is sealed before the new round
-      // reuses the conversation's card slot.
-      if (this.#stepCards.has(key)) await this.#finishStepCard(key);
-      if (this.#signal?.aborted || this.#state.sessionFor?.(key) !== sessionId) continue;
-      this.#goalRounds.set(key, {
-        key,
-        sessionId,
-        turn,
-        chatId: route.chatId,
-        replyToMessageId: route.replyToMessageId,
-        assistant: new AssistantTextAccumulator(),
-        pendingStep: null,
-        lastSeq: -1,
-        finished: false,
-      });
-      await this.#appendStepCardUpdate(key, route.chatId, route.replyToMessageId,
-        { kind: 'message', text: goalRoundLabel(roundNumber) }, { billable: false });
+    if (this.#signal?.aborted || this.#state.sessionFor?.(key) !== sessionId) return;
+    const existing = this.#goalRounds.get(key);
+    if (existing && existing.turn !== turn) {
+      // A missed turn/end must not leave a stale round in the card slot.
+      await this.#sealGoalRound(existing, existing.background ? 'superseded' : 'completed');
     }
+    if (this.#isSyncedDmKey(key, syncedOpenIds) || this.#goalRounds.has(key)) return;
+    if (background) {
+      this.#goalRounds.set(key, {
+        key, sessionId, turn, background, route, lastSeq: -1,
+        assistant: new AssistantTextAccumulator(),
+      });
+      return;
+    }
+    // The goal driver can start the next round in the same tick as turn/end.
+    // Give the preceding IM ask time to finish sealing its card.
+    for (let waited = 0; waited < 60
+      && !this.#signal?.aborted
+      && this.#state.sessionFor?.(key) === sessionId
+      && (this.#imTurnKeys.has(key) || this.#stepCards.has(key)); waited += 1) {
+      await this.#stepPushClock.delay(50);
+    }
+    // Waiting can outlive the binding or connection. Never seal the new
+    // session's card or publish the old session's round into its chat.
+    if (this.#signal?.aborted || this.#state.sessionFor?.(key) !== sessionId) return;
+    if (this.#stepCards.has(key)) await this.#finishStepCard(key);
+    if (this.#signal?.aborted || this.#state.sessionFor?.(key) !== sessionId) return;
+    this.#goalRounds.set(key, {
+      key,
+      sessionId,
+      turn,
+      chatId: route.chatId,
+      replyToMessageId: route.replyToMessageId,
+      assistant: new AssistantTextAccumulator(),
+      pendingStep: null,
+      lastSeq: -1,
+      finished: false,
+    });
+    await this.#appendStepCardUpdate(key, route.chatId, route.replyToMessageId,
+      { kind: 'message', text: goalRoundLabel(roundNumber) }, { billable: false });
+  }
+
+  async #soleConversationFor(sessionId) {
+    if (await this.#harness.isSessionShared?.(sessionId)) return null;
+    // The in-memory route cache may contain just one of several persisted
+    // bindings after a restart, so check the complete Session map when present.
+    const sessions = this.#state.snapshot?.()?.sessions ?? Object.fromEntries(
+      Array.from(this.#conversationRoutes.keys(), key => [key, this.#state.sessionFor?.(key)]),
+    );
+    const key = sessionConversationKey(sessions, sessionId);
+    return typeof key === 'string' ? key : null;
   }
 
   /**
@@ -4926,15 +4962,16 @@ export class FeishuHarnessBridge {
 
   async #deliverToolJobResult(round) {
     const text = round.assistant.text.trim();
-    const route = this.#conversationRoutes.get(round.key);
+    const { route } = round;
     const thread = isTopicKey(round.key);
     if (!text || !route || (thread && !route.replyToMessageId)) return;
+    if (route.owner !== this.#routeOwner && await this.#soleConversationFor(round.sessionId) !== round.key) return;
     const card = { blocks: [], answerStart: null };
     this.#writeStepCardAnswer(card, text);
     const chunks = splitStepStreamCardBlocks(card.blocks, undefined, undefined, this.#stepCardPanels);
     for (const blocks of chunks) {
       if (this.#signal?.aborted || this.#state.sessionFor?.(round.key) !== round.sessionId
-        || this.#conversationRoutes.get(round.key) !== route) return;
+        || this.#conversationRoutes.get(round.key)?.chatId !== route.chatId) return;
       try {
         await this.#sendCard(route.chatId, stepStreamCard(blocks, {
           status: 'completed', stepCardPanels: this.#stepCardPanels,
@@ -4957,11 +4994,14 @@ export class FeishuHarnessBridge {
 
     // Session-sync mirror: turns opened OUTSIDE the IM (DSH Web / CLI) are
     // rendered into the synced DM with the same #stepCards ladder as IM
-    // turns. The mirror consumes EVERY event type (turn/start opens the
-    // card, tool/call and assistant/message feed it, turn/end seals it);
+    // turns. The mirror waits for input before opening the card;
     // IM-opened turns are skipped — they already own their card via the ask
     // callbacks. turn/end ALSO continues below for watch completions.
-    const imOwned = this.#isImTurn(sessionId);
+    const source = event.data?.source;
+    const input = event.type === 'user/message' && source?.kind === 'user' && source.form !== 'notice'
+      ? this.#harness.imInputOrigin?.(sessionId, source.rpcId) : null;
+    const origin = this.#imOrigins.observe(sessionId, event, input);
+    const imOwned = Boolean(origin) || this.#isImTurn(sessionId);
     if (this.#sessionSyncTargetsFor) {
       void this.#queueEventTask(sessionId, () => this.#feedSessionSyncTurn(sessionId, event, imOwned));
     }
@@ -4969,7 +5009,7 @@ export class FeishuHarnessBridge {
     // no inbound message behind it, so it renders into the bound conversation
     // through this bridge instead of an ask callback. Same event ladder.
     if (this.#goalRounds.size > 0 || this.#hasConversationFor(sessionId)) {
-      void this.#queueEventTask(sessionId, () => this.#feedGoalRoundTurn(sessionId, event));
+      void this.#queueEventTask(sessionId, () => this.#feedGoalRoundTurn(sessionId, event, origin));
     }
     if (event.type !== 'turn/end') return;
     // Record before consulting state: /watch may still be resolving its target
@@ -5111,6 +5151,10 @@ export class FeishuHarnessBridge {
 
   #interactionAskOptions(event, key, files, images) {
     return {
+      imReplyRoute: {
+        owner: this.#routeOwner, key,
+        chatId: event.message.chat_id, replyToMessageId: event.message.message_id,
+      },
       groupHistory: event.groupHistory,
       timeoutMs: this.#replyTimeoutMs,
       signal: this.#signal,

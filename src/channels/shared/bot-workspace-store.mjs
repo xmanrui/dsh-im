@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { ensurePresetWorkspace } from './preset-workspaces.mjs';
+import { AMBIGUOUS_SESSION, sessionConversationKey } from './conversation/describe.mjs';
 import { t } from './i18n.mjs';
 import { normalizeBusyMessageMode, validateBusyMessageMode } from './message-mode.mjs';
 import { isDefaultReplyContent, normalizeReplyContent, validateReplyContent } from './reply-content.mjs';
@@ -1945,7 +1946,7 @@ export function observeBotWorkspaceRemovals(
 
 export function createBotWorkspaceScope(
   harness,
-  { botId, workspaces, state, agentPresetCatalog, dsBot } = {},
+  { botId, workspaces, state, agentPresetCatalog, dsBot, isSessionShared } = {},
 ) {
   if (!harness || !workspaces || !state) throw new TypeError('harness, workspaces, and state are required');
   const incarnation = workspaces.incarnationFor(botId);
@@ -2166,6 +2167,13 @@ export function createBotWorkspaceScope(
       }
       if (property === 'currentBusyMessageMode') {
         return () => isCurrentScope() ? workspaces.busyMessageModeFor(botId) : 'queue';
+      }
+      if (property === 'isSessionShared') {
+        return async sessionId => {
+          const sessions = state.snapshot?.()?.sessions;
+          return sessionConversationKey(sessions, sessionId) === AMBIGUOUS_SESSION
+            || await isSessionShared?.(sessionId) === true;
+        };
       }
       if (property === 'currentReplyContent') {
         return () => (isCurrentScope()
