@@ -1713,7 +1713,7 @@ test('QQ never echoes the final answer back as a plain progress line', async () 
   assert.equal(markdown[0].markdown.content, '**最终答案**\n\n这是完整回答。');
 });
 
-test('QQ shares the progress interval across tools and steps without echoing the final answer', async (t) => {
+test('QQ paces tools and steps on separate intervals without echoing the final answer', async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const fixture = stateFixture([['c2c:owner-openid', 'session-progress-final-step']]);
@@ -1744,8 +1744,8 @@ test('QQ shares the progress interval across tools and steps without echoing the
 
   await bridge.accept(message({ messageId: 'qq-progress-final-step' }));
 
-  // 步骤正文在工具调用到来时就释放并占住共享节流窗口，同窗口的工具通知被让掉。
-  assert.deepEqual(sent, ['我先看看配置文件在哪。']);
+  // 步骤正文和工具通知各有各的节流窗口：同一时刻两条都能出，互不挤占。
+  assert.deepEqual(sent, ['我先看看配置文件在哪。', '🔧 正在执行：bash']);
   assert.equal(markdown.length, 1);
   assert.equal(markdown[0].markdown.content, '我先看看配置文件在哪。\n\n配置在 ~/.config 里。');
 });
@@ -1771,7 +1771,7 @@ test('QQ releases a step text as soon as the next step only calls tools', async 
         assert.deepEqual(sent, []);
         // 下一步只有工具调用、没有正文：正文在这里就要放出，不能攒到回合结束。
         await onUpdate({ type: 'tool', name: 'bash' });
-        assert.deepEqual(sent, ['我先看看配置文件在哪。']);
+        assert.deepEqual(sent, ['我先看看配置文件在哪。', '🔧 正在执行：bash']);
         await onUpdate({ type: 'tool', name: 'read' });
         return '最终答案';
       },
@@ -1781,7 +1781,7 @@ test('QQ releases a step text as soon as the next step only calls tools', async 
 
   await bridge.accept(message({ messageId: 'qq-progress-release' }));
 
-  assert.deepEqual(sent, ['我先看看配置文件在哪。']);
+  assert.deepEqual(sent, ['我先看看配置文件在哪。', '🔧 正在执行：bash']);
   assert.equal(markdown.length, 1);
   assert.equal(markdown[0].markdown.content, '最终答案');
 });

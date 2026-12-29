@@ -594,8 +594,10 @@ export class QqHarnessBridge {
   #batchInputs = new BatchInputManager();
   #menus = new QqMenuStore();
   #menuTasks = new Map();
-  // Last progress notice per conversation key; see #pushProgress.
+  // Last progress notice per conversation key, one pacing clock for tool
+  // notices and one for the model's per-step text; see #pushProgress.
   #toolProgressSentAt = new Map();
+  #stepProgressSentAt = new Map();
 
   constructor({
     bot,
@@ -1345,16 +1347,19 @@ export class QqHarnessBridge {
    * Push one progress line to the chat while the turn is still running.
    *
    * Both sources share this path: a tool call (rendered as a short notice) and
-   * the model's own per-step text. They share one rate limit per conversation.
+   * the model's own per-step text. Each keeps its own rate limit per
+   * conversation, so a step's text never swallows the tool notice that follows
+   * it — the two were separate settings already.
    * A failed notice must never prevent delivery of the final answer.
    */
-  async #pushProgress(target, key, text) {
+  async #pushProgress(target, key, text, kind = 'tool') {
     // The user can turn progress off while the last step is still buffered.
     if (!this.#state.includesToolProgressNotices?.()) return;
+    const sentAt = kind === 'step' ? this.#stepProgressSentAt : this.#toolProgressSentAt;
     const now = Date.now();
-    const last = this.#toolProgressSentAt.get(key) ?? 0;
+    const last = sentAt.get(key) ?? 0;
     if (now - last < QQ_TOOL_PROGRESS_MIN_INTERVAL_MS) return;
-    this.#toolProgressSentAt.set(key, now);
+    sentAt.set(key, now);
     const line = text.replace(/[\r\n]+/gu, ' ').trim().slice(0, QQ_PROGRESS_TEXT_MAX_CHARS);
     if (!line) return;
     try {
@@ -1632,7 +1637,7 @@ export class QqHarnessBridge {
                 // (a step that only calls tools would leave it held until the
                 // final answer, which arrives at turn end).
                 if (heldStepText !== null) {
-                  void this.#pushProgress(target, key, heldStepText);
+                  void this.#pushProgress(target, key, heldStepText, 'step');
                   heldStepText = null;
                 }
                 const label = nonEmptyString(update.name) ?? t('工具');
@@ -1642,7 +1647,7 @@ export class QqHarnessBridge {
               // Hold the newest one so the final Markdown answer is sent only once.
               if (update.type === 'assistant-message') {
                 if (heldStepText !== null) {
-                  void this.#pushProgress(target, key, heldStepText);
+                  void this.#pushProgress(target, key, heldStepText, 'step');
                 }
                 heldStepText = nonEmptyString(update.text) ?? null;
               }
@@ -1660,7 +1665,7 @@ export class QqHarnessBridge {
         }));
         // Only release the last step if there is no final text to deliver.
         if (!nonEmptyString(answer) && heldStepText !== null) {
-          void this.#pushProgress(target, key, heldStepText);
+          void this.#pushProgress(target, key, heldStepText, 'step');
         }
         if (batchSubmission) {
           this.#batchInputs.complete(key, batchSubmission.token);
