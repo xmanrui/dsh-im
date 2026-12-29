@@ -8437,6 +8437,112 @@ test('legacy watches establish a baseline without replaying old completions', as
   assert.equal(state.watchEntry('p2p:ou_owner', 'legacy-session').lastSeq, 20);
 });
 
+test('a bound conversation does not receive a completion card for its own IM turn', async () => {
+  const { state } = await watchStoreFixture([['p2p:ou_owner', 'bound-session']]);
+  await state.setWatch('p2p:ou_owner', {
+    sessionId: 'bound-session', title: 'Bound', chatId: 'oc_chat', lastSeq: 9,
+  });
+  await state.setWatch('p2p:ou_other', {
+    sessionId: 'bound-session', title: 'Bound', chatId: 'oc_other', lastSeq: 9,
+  });
+  const askStarted = deferred();
+  const askRelease = deferred();
+  const harness = watchHarness();
+  harness.sessionExists = async () => true;
+  harness.ask = async () => {
+    askStarted.resolve();
+    return askRelease.promise;
+  };
+  const completionCards = [];
+  const bridge = new FeishuHarnessBridge({
+    client: cardClient(async ({ chatId, msgType, content }) => {
+      if (msgType === 'interactive') completionCards.push({ chatId, content });
+    }),
+    channel: {},
+    harness,
+    state,
+    status: bridgeStatus(),
+    allowedSenderOpenIds: new Set(['ou_owner']),
+  });
+  await eventually(() => harness._listeners.length === 1);
+
+  const turn = bridge.accept(event('om_bound_ask', 'hello', { senderOpenId: 'ou_owner' }));
+  await askStarted.promise;
+  harness._listeners[0].onSessionEvent({
+    sessionId: 'bound-session',
+    event: {
+      type: 'turn/end',
+      seq: 10,
+      time: Date.now(),
+      data: { turn: 1, reason: { kind: 'completed' } },
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  askRelease.resolve('done');
+  await turn;
+  await bridge.waitForIdle();
+
+  assert.equal(
+    completionCards.filter(({ chatId }) => chatId === 'oc_chat').length,
+    0,
+    'the bound conversation that asked must not receive a completion card',
+  );
+  assert.equal(
+    completionCards.filter(({ chatId }) => chatId === 'oc_other').length,
+    1,
+    'another watching conversation still receives the completion card',
+  );
+  assert.equal(
+    state.watchEntry('p2p:ou_owner', 'bound-session').lastSeq,
+    10,
+    'the suppressed completion must still advance the watch watermark',
+  );
+  assert.equal(state.watchEntry('p2p:ou_other', 'bound-session').lastSeq, 10);
+});
+
+test('a registered IM origin suppresses the completion card after its ask has finished', async () => {
+  const { state } = await watchStoreFixture();
+  await state.setWatch('p2p:ou_owner', {
+    sessionId: 'origin-session', title: 'Origin', chatId: 'oc_chat', lastSeq: 9,
+  });
+  await state.setWatch('p2p:ou_other', {
+    sessionId: 'origin-session', title: 'Origin', chatId: 'oc_other', lastSeq: 9,
+  });
+  const harness = watchHarness();
+  harness.imInputOrigin = (sessionId, rpcId) => (rpcId === 'origin-rpc'
+    ? { sessionId, route: { owner: Symbol('test'), key: 'p2p:ou_owner' } }
+    : null);
+  const completionCards = [];
+  const bridge = new FeishuHarnessBridge({
+    client: cardClient(async ({ chatId, msgType }) => {
+      if (msgType === 'interactive') completionCards.push(chatId);
+    }),
+    channel: {},
+    harness,
+    state,
+    status: bridgeStatus(),
+    allowedSenderOpenIds: new Set(['ou_owner']),
+  });
+  await eventually(() => harness._listeners.length === 1);
+
+  const emit = (event) => harness._listeners[0].onSessionEvent({
+    sessionId: 'origin-session', event,
+  });
+  emit({ type: 'turn/start', seq: 9, data: { turn: 2 } });
+  emit({
+    type: 'user/message',
+    seq: 10,
+    surfaceOp: 'append',
+    data: { source: { kind: 'user', rpcId: 'origin-rpc' }, content: [] },
+  });
+  emit({ type: 'turn/end', seq: 11, data: { turn: 2, reason: { kind: 'completed' } } });
+  await bridge.waitForIdle();
+
+  assert.deepEqual(completionCards, ['oc_other']);
+  assert.equal(state.watchEntry('p2p:ou_owner', 'origin-session').lastSeq, 11);
+  assert.equal(state.watchEntry('p2p:ou_other', 'origin-session').lastSeq, 11);
+});
+
 test('runtime abort stops the old event watcher before a new bridge starts', async () => {
   const firstHarness = watchHarness();
   const firstController = new AbortController();
