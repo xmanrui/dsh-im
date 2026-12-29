@@ -1627,6 +1627,14 @@ export class QqHarnessBridge {
               }
               if (message.kind === 'group') return;
               if (update.type === 'tool') {
+                // A tool call means the held text was only intermediate; release
+                // it now instead of waiting for the next step's assistant text
+                // (a step that only calls tools would leave it held until the
+                // final answer, which arrives at turn end).
+                if (heldStepText !== null) {
+                  void this.#pushProgress(target, key, heldStepText);
+                  heldStepText = null;
+                }
                 const label = nonEmptyString(update.name) ?? t('工具');
                 void this.#pushProgress(target, key, t('🔧 正在执行：{name}', { name: label }));
               }

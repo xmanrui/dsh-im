@@ -8,6 +8,9 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- QQ 私聊开启进度通知后，步骤正文在下一步的工具调用到来时就作为进度发出，不再拖到回合结束与最终答案一起到；同一步里正文与工具通知共用节流窗口时由正文优先。
+  QQ private chats with progress notices on now send a step's text as soon as the next step calls a tool, instead of holding it until the turn ends; within a shared progress window the step text takes precedence over the tool notice.
+
 - QQ 发起的会话在交互流断开期间收到新提问，重连后会补发仍待回答的问题。网页端已答的旧题不会再挡住下一题。（#755）
   QQ now receives pending questions raised while the interaction stream was disconnected. Questions answered on the Web during the outage no longer block the next question. (#755)
 

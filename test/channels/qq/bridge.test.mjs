@@ -1744,9 +1744,46 @@ test('QQ shares the progress interval across tools and steps without echoing the
 
   await bridge.accept(message({ messageId: 'qq-progress-final-step' }));
 
-  assert.deepEqual(sent, ['🔧 正在执行：bash', '我先看看配置文件在哪。']);
+  // 步骤正文在工具调用到来时就释放并占住共享节流窗口，同窗口的工具通知被让掉。
+  assert.deepEqual(sent, ['我先看看配置文件在哪。']);
   assert.equal(markdown.length, 1);
   assert.equal(markdown[0].markdown.content, '我先看看配置文件在哪。\n\n配置在 ~/.config 里。');
+});
+
+test('QQ releases a step text as soon as the next step only calls tools', async () => {
+  const fixture = stateFixture([['c2c:owner-openid', 'session-progress-release']]);
+  await fixture.state.setToolProgressNotices(true);
+  const sent = [];
+  const markdown = [];
+  const bridge = new QqHarnessBridge({
+    bot: {
+      sendText: async (_target, text) => sent.push(text),
+      send: async (options) => {
+        markdown.push(options);
+        return { message: { id: 'qq-release-markdown' } };
+      },
+    },
+    ownerUserOpenid: 'owner-openid',
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, { onUpdate }) => {
+        await onUpdate({ type: 'assistant-message', step: 0, text: '我先看看配置文件在哪。' });
+        assert.deepEqual(sent, []);
+        // 下一步只有工具调用、没有正文：正文在这里就要放出，不能攒到回合结束。
+        await onUpdate({ type: 'tool', name: 'bash' });
+        assert.deepEqual(sent, ['我先看看配置文件在哪。']);
+        await onUpdate({ type: 'tool', name: 'read' });
+        return '最终答案';
+      },
+    },
+    state: fixture.state,
+  });
+
+  await bridge.accept(message({ messageId: 'qq-progress-release' }));
+
+  assert.deepEqual(sent, ['我先看看配置文件在哪。']);
+  assert.equal(markdown.length, 1);
+  assert.equal(markdown[0].markdown.content, '最终答案');
 });
 
 test('QQ passes a normal-length per-step line through and only trims a runaway one', async () => {
