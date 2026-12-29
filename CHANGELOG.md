@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- Agent Mail 现在能识别不带尖括号的 Message-ID，避免漏投邮件和反复读取同一封邮件。发出的回复也使用统一格式，方便后续来信接续原会话。（#773）
+  Agent Mail now accepts Message-IDs without angle brackets, preventing skipped deliveries and repeated downloads. Sent replies use the same ID format so follow-ups can rejoin the original thread. (#773)
+
 ## [5.16.2] - 2026-12-29
 
 ### Fixed / 修复
