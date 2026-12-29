@@ -1,4 +1,5 @@
 import { createConnectionDiagnostics, atConnectionStage } from '../shared/connection-error.mjs';
+import { AMBIGUOUS_SESSION, sessionConversationKey } from '../shared/conversation/describe.mjs';
 import { readExternalHistory } from './history-reader.mjs';
 import { isFeishuMessageId, parseFeishuTopicKey } from './topic-key.mjs';
 import { randomUUID } from 'node:crypto';
@@ -827,8 +828,12 @@ export class FeishuRuntime {
         if (!stillBound()) return null;
         anchor = rootMessageId ?? await this.#threadAnchor(conversationKey, topic, requestSignal);
         requestSignal.throwIfAborted();
-        // Recheck after the optional lookup and any queued bot transition.
-        if (!anchor || !stillBound()) return null;
+        // The anchor lookup may have overlapped a new binding on the same
+        // Session. The original key alone no longer proves a unique recipient.
+        if (!anchor || !stillBound() || await this.#harness.isSessionShared?.(sessionId)) return null;
+        requestSignal.throwIfAborted();
+        if (!stillBound() || sessionConversationKey(this.#state.snapshot?.()?.sessions, sessionId)
+          === AMBIGUOUS_SESSION) return null;
         dispatched = true;
         return this.#client.im.v1.message.reply({
           path: { message_id: anchor },

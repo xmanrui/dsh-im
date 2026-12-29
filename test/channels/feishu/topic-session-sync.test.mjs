@@ -107,6 +107,24 @@ test('Feishu managed topics follow the Session without becoming reusable or inte
   assert.deepEqual(f.reads, []);
 });
 
+for (const keys of [[dm, native], [native, dm]]) {
+  test(`implicit sync never guesses a shared Session's topic (${keys[0]} first)`, async t => {
+    const f = await fixture(t, { mirror: true });
+    for (const key of keys) await f.state.setSession(key, 'shared');
+    await f.state.setThreadAnchor(native, 'om_group');
+    await f.turn('shared', { kind: 'user' });
+    await f.turn('shared', { kind: 'tool-jobs', form: 'notice' });
+    assert.deepEqual(f.replies, []);
+    assert.deepEqual(f.creates, []);
+    assert.deepEqual(f.reads, []);
+    assert.doesNotMatch(f.warnings.join(' '), /input|answer/);
+
+    await f.state.clearSession(dm);
+    await f.turn('shared', { kind: 'user' });
+    assert.deepEqual(f.replies.map(r => r.path.message_id), ['om_group', 'om_group']);
+  });
+}
+
 test('a first Session reply registers the new managed thread for subsequent inbound messages', async t => {
   const f = await fixture(t);
   await f.state.setSession(dm, 'dm');
@@ -222,6 +240,19 @@ test('Feishu rechecks the binding after an asynchronous thread lookup', async t 
     return { code: 0, data: { items: [{ chat_id: 'oc_chat', thread_id: 'omt_topic', message_id: 'om_root' }] } };
   };
   assert.deepEqual(await f.service.deliverSessionText('old', 'late'), { sent: false, reason: 'unbound' });
+  assert.deepEqual(f.replies, []);
+  assert.deepEqual(f.creates, []);
+});
+
+test('an implicit topic reply rechecks uniqueness after resolving its thread', async t => {
+  const f = await fixture(t);
+  await f.state.setSession(native, 'old');
+  f.message.list = async () => {
+    await f.state.setSession(dm, 'old');
+    return { code: 0, data: { items: [{ chat_id: 'oc_chat', thread_id: 'omt_topic', message_id: 'om_root' }] } };
+  };
+  const result = await f.service.deliverSessionText('old', 'late');
+  assert.equal(result.sent, false);
   assert.deepEqual(f.replies, []);
   assert.deepEqual(f.creates, []);
 });

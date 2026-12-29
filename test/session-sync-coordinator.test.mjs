@@ -98,7 +98,7 @@ function hostContext() {
  * Register one messenger prompt id the way a channel does: by asking the
  * harness. Only the registry interaction matters here, not the reply.
  */
-async function messengerPrompt(sessionId) {
+async function messengerPrompt(sessionId, options = {}) {
   let admit;
   const admitted = new Promise((resolve) => { admit = resolve; });
   let promptRpcId = null;
@@ -116,11 +116,57 @@ async function messengerPrompt(sessionId) {
     if (method === 'session.cancel') return {};
     throw new Error(`Unexpected RPC ${method}`);
   };
-  const asking = client.ask(sessionId, 'hello', { timeoutMs: 20 });
+  const asking = client.ask(sessionId, 'hello', { timeoutMs: 20, ...options });
   asking.catch(() => {});
   await admitted;
-  return { sessionId, rpcId: promptRpcId, asking };
+  return { sessionId, rpcId: promptRpcId, asking, client };
 }
+
+test('a queued IM prompt still owns its late turn after the caller times out', async () => {
+  const prompt = await messengerPrompt('session-queued');
+  await assert.rejects(prompt.asking, { code: 'harness-reply-timeout' });
+  const sends = [];
+  const ctx = hostContext();
+  const installed = installSessionSyncCoordinator(ctx, deliveryService(sends), {
+    inputScope: IM_SCOPE, loadSettings: settings({ mirrorUserInput: true }),
+  });
+  for (const event of [turnStart(), userMessage('delayed', { kind: 'user', rpcId: prompt.rpcId }),
+    assistantMessage(1, 'deferred result'), turnEnd()]) ctx.emit({ id: prompt.sessionId }, event);
+  await installed.whenIdle();
+  assert.deepEqual(sends, []);
+  installed.close();
+});
+
+test('a Feishu background wakeup belongs to the original IM ask, even with explicit sync targets', async () => {
+  const imReplyRoute = { owner: Symbol(), key: 'group:oc_group:thread:omt_topic' };
+  const prompt = await messengerPrompt('session-jobs', { imReplyRoute });
+  assert.equal(prompt.client.imInputOrigin(prompt.sessionId, prompt.rpcId).route, imReplyRoute);
+  assert.equal(prompt.client.imInputOrigin('unrelated', prompt.rpcId), null);
+  const input = userMessage('ask', { kind: 'user', rpcId: prompt.rpcId });
+  assert.equal(isImOwnedInput({}, input, prompt.sessionId), false);
+  assert.equal(isImOwnedInput(IM_SCOPE, input, 'unrelated'), false);
+  const sends = [];
+  const ctx = hostContext();
+  const installed = installSessionSyncCoordinator(ctx, {
+    ...deliveryService(sends),
+    listSessionSyncTargets: async () => [{ channel: 'feishu', botId: 'other', targetId: 'private' }],
+    sendSessionSyncText: async (_bot, _target, session, text) => sends.push([session, text]),
+  }, { inputScope: IM_SCOPE, loadSettings: settings({ mirrorUserInput: true }) });
+  const wakeup = userMessage('background job bash-123 (bash: test) finished', { kind: 'tool-jobs', form: 'notice' });
+  const run = (id, events) => events.forEach(event => ctx.emit({ id }, event));
+  run(prompt.sessionId, [
+    turnStart(), input,
+    { type: 'tool/call', data: { turn: 1, callId: 'call-1' } },
+    { type: 'job/registered', data: { jobId: 'bash-123', toolCall: { callId: 'call-1' } } },
+    assistantMessage(1, 'started'), turnEnd(),
+    turnStart(2), wakeup, assistantMessage(1, 'private job answer', 2), turnEnd('completed', 2),
+  ]);
+  run('unrelated', [turnStart(), wakeup, assistantMessage(1, 'unrelated result'), turnEnd()]);
+  await installed.whenIdle();
+  assert.deepEqual(sends, [['unrelated', 'unrelated result']]);
+  installed.close();
+  await prompt.asking.catch(() => {});
+});
 
 test('classifyTurnInput splits IM, Web, and internal turns by their first input', () => {
   assert.equal(classifyTurnInput({ kind: 'user', rpcId: 'x' }, { imOwned: true }), 'im');

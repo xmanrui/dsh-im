@@ -31,6 +31,23 @@
 
 const SEP = ':';
 
+// Distinguish an ambiguous Session from an unbound one: only an unbound
+// Session may fall through to another channel or a rolled-over DS Bot.
+export const AMBIGUOUS_SESSION = Symbol('ambiguous Session binding');
+
+/** Resolving a recipient requires a unique binding. Identity lookups may opt out. */
+export function sessionConversationKey(sessions, sessionId, { requireUnique = true } = {}) {
+  if (!sessions || typeof sessions !== 'object' || Array.isArray(sessions) || !sessionId) return null;
+  let found = null;
+  for (const key of Object.keys(sessions)) {
+    if (sessions[key] !== sessionId) continue;
+    if (found !== null) return AMBIGUOUS_SESSION;
+    found = key;
+    if (!requireUnique) break;
+  }
+  return found;
+}
+
 /** Everything before the first separator is the scope. */
 function scopeOf(key) {
   const index = key.indexOf(SEP);

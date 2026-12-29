@@ -1,9 +1,10 @@
 import {
   accumulateFinalAssistantText,
   AssistantTextAccumulator,
-  isDshImInputOrigin,
+  dshImInputOrigin,
   textFromHarnessContent,
 } from '../../src/channels/shared/harness-client.mjs';
+import { ImTurnOrigins, isToolJobCompletion } from '../../src/channels/shared/im-turn-origin.mjs';
 import {
   DEFAULT_DELIVERY_SYNC_SETTINGS,
   normalizeDeliverySyncSettings,
@@ -54,6 +55,8 @@ function sessionIdOf(session) {
  * id and never turns the same messenger turn into a mirrored one.
  */
 export function classifyTurnInput(source, { imOwned = false } = {}) {
+  // A verified job wakeup is already delivered by its initiating IM route.
+  if (imOwned && isToolJobCompletion(source)) return 'im';
   // A notice is Host framing whatever its kind says; `subagent-settled` and
   // future notice kinds must never be echoed as if the reader had typed them.
   if (source?.form === 'notice') return 'internal';
@@ -366,17 +369,21 @@ export function createSessionSyncCoordinator({
  * it stays able to consume it, and every later reader of the same event sees
  * the same answer instead of a turn that changes its origin between handlers.
  */
-export function isImOwnedInput(scope, event) {
+function registeredImInput(scope, event, sessionId) {
   const source = event?.data?.source;
-  if (source?.kind !== 'user' || typeof source.rpcId !== 'string' || !source.rpcId) return false;
-  return isDshImInputOrigin(scope, source.rpcId);
+  if (source?.kind !== 'user' || source.form === 'notice') return null;
+  return dshImInputOrigin(scope, sessionId, source.rpcId);
+}
+
+export function isImOwnedInput(scope, event, sessionId) {
+  return registeredImInput(scope, event, sessionId) !== null;
 }
 
 export function installSessionSyncCoordinator(ctx, deliveryService, {
   logger = console,
   inputScope = rootScope(ctx),
   loadSettings = null,
-  imInputOwnership = isImOwnedInput,
+  imInputOwnership = registeredImInput,
   config = {},
 } = {}) {
   if (typeof ctx?.on !== 'function') {
@@ -390,16 +397,15 @@ export function installSessionSyncCoordinator(ctx, deliveryService, {
     logger,
     loadSettings: readSettings,
   });
+  const origins = new ImTurnOrigins();
   const disposeEvent = ctx.on('session/event', (session, event) => {
     const sessionId = sessionIdOf(session);
-    if (!sessionId) return;
-    // Only messenger ownership is decided here, synchronously and without
-    // claiming the id; the coordinator classifies the rest of the turn, and a
-    // message's origin is read from that same message, never from the turn.
-    const origin = event?.type === 'user/message' && imInputOwnership(inputScope, event)
-      ? 'im'
-      : 'other';
-    void coordinator.enqueue(sessionId, event, origin);
+    if (!sessionId || !event) return;
+    // Capture ownership before asynchronous delivery. A job that wakes up
+    // later inherits the original registered route, even after other asks.
+    const input = event.type === 'user/message' ? imInputOwnership(inputScope, event, sessionId) : null;
+    const origin = origins.observe(sessionId, event, input);
+    void coordinator.enqueue(sessionId, event, origin ? 'im' : 'other');
   }, { global: true });
   let disposed = false;
   const close = () => {

@@ -13,6 +13,7 @@ import {
 import { ConversationStateStore } from '../src/channels/shared/conversation-state-store.mjs';
 import { runCompactCommand } from '../src/channels/shared/compact-command.mjs';
 import { runControlCommand } from '../src/channels/shared/control-command.mjs';
+import { runWorkspaceCommand } from '../src/channels/shared/workspace-command.mjs';
 import { runModelCommand } from '../src/channels/shared/model-command.mjs';
 import {
   askInWorkspaceSession,
@@ -198,6 +199,21 @@ test('switching one conversation preserves another conversation bound to the sam
   });
   assert.deepEqual(created, []);
   assert.deepEqual(asked, [{ sessionId: 'session-existing', workspace: workspaceA }]);
+});
+
+test('binding a shared Session warns about history without naming the other conversation', async t => {
+  const { scope } = await fixture(t);
+  const bind = key => runWorkspaceCommand('/session session-existing', scope.harness, key);
+  const privateKey = 'p2p:ou_other:managed:om_private';
+  const groupKey = 'group:oc_group:thread:omt_topic';
+  assert.doesNotMatch((await bind(privateKey)).message, /共享/);
+  const result = await bind(groupKey);
+  assert.match(result.message, /共享.*历史/);
+  assert.match(result.message, /\/new/);
+  assert.doesNotMatch(result.message, /ou_other|om_private/);
+  await scope.state.clearSession(groupKey);
+  assert.equal(scope.state.sessionFor(privateKey), 'session-existing');
+  assert.doesNotMatch((await bind(privateKey)).message, /共享/);
 });
 
 test('shared Session controls stay usable when the most recently bound conversation switches away', async (t) => {

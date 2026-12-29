@@ -8,7 +8,9 @@ import {
   privateDeliverySuggestionFromConversationKey,
   resolveConversationKey,
 } from './delivery-suggestions.mjs';
-import { parseConversationKey } from '../../src/channels/shared/conversation/describe.mjs';
+import {
+  AMBIGUOUS_SESSION, parseConversationKey, sessionConversationKey,
+} from '../../src/channels/shared/conversation/describe.mjs';
 import { withSessionBindingLock } from '../../src/channels/shared/session-binding-lock.mjs';
 import { dsBotError } from './ds-bot-client.mjs';
 
@@ -222,12 +224,10 @@ export function sessionSyncTarget(channel, workspaces, configured) {
 }
 
 /** Describe the conversation of one channel's state that owns `sessionId`. */
-function describeFromState(state, sessionId, channel) {
-  const sessions = stateSessions(state);
-  if (!sessions) return null;
-  const conversationKey = Object.keys(sessions).find((key) => sessions[key] === sessionId);
-  if (!conversationKey) return null;
-  const snapshot = typeof state.snapshot === 'function' ? state.snapshot() : null;
+function describeFromState(state, sessionId, channel, requireUnique = false) {
+  const snapshot = state?.snapshot?.();
+  const conversationKey = sessionConversationKey(snapshot?.sessions, sessionId, { requireUnique });
+  if (!conversationKey || conversationKey === AMBIGUOUS_SESSION) return conversationKey || null;
   const authors = snapshot?.authors && typeof snapshot.authors === 'object'
     && !Array.isArray(snapshot.authors) ? snapshot.authors : null;
   const parsed = parseConversationKey(conversationKey, { channel });
@@ -254,24 +254,22 @@ function botIdsOfChannel(workspaces) {
 }
 
 /** The bot and the conversation binding that own `sessionId`, awaiting each state. */
-async function findBySession(workspaces, stateOf, sessionId, channel) {
+async function findBySession(workspaces, stateOf, sessionId, channel, requireUnique) {
   if (typeof sessionId !== 'string' || sessionId === '') return null;
+  let found = null;
   for (const botId of botIdsOfChannel(workspaces)) {
-    let state;
+    let binding;
     try {
-      state = await stateOf(botId);
+      binding = describeFromState(await stateOf(botId), sessionId, channel, requireUnique);
     } catch {
       continue;
     }
-    let binding = null;
-    try {
-      binding = describeFromState(state, sessionId, channel);
-    } catch {
-      continue;
-    }
-    if (binding !== null) return { botId, binding };
+    if (!binding) continue;
+    if (found || binding === AMBIGUOUS_SESSION) return AMBIGUOUS_SESSION;
+    found = { botId, binding };
+    if (!requireUnique) break;
   }
-  return null;
+  return found;
 }
 
 /**
@@ -486,9 +484,9 @@ export function createDeliveryAdapter({
      * Sync delivery only needs the saved binding. Skip the optional account
      * lookup there so that routing never has to authenticate for a display name.
      */
-    async describeConversationBySession(sessionId, { includeBotName = true } = {}) {
-      const found = await findBySession(workspaces, stateFor, sessionId, channel);
-      if (found === null) return null;
+    async describeConversationBySession(sessionId, { includeBotName = true, requireUnique = false } = {}) {
+      const found = await findBySession(workspaces, stateFor, sessionId, channel, requireUnique);
+      if (!found || found === AMBIGUOUS_SESSION) return found;
       const { botId, binding } = found;
       let botName = null;
       try {

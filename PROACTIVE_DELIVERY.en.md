@@ -91,11 +91,13 @@ If your bot has saved delivery targets, turn on **Two-way Session sync** for the
 
 A service injection never decides where the turn came from: the context snapshot the Host prepends, a schedule reminder or an internal notice is only "one message of this turn", never proof that a service started it. The answer is delivered as a service turn only when no message of the turn came from the reader (the Web GUI or this chat); as soon as one message came from this chat, the chat answers for itself and the sync delivers nothing at all.
 
-Bots without saved targets can deliver to the chat currently bound to the Session. The global switches still apply. Only eligible private chats receive synced approvals and questions. Channels with an explicit remote `harnessBaseUrl` do not support current-Host Session sync.
+Bots without saved targets can deliver to a Session's sole binding. If several chats share a Session and the initiating chat is unknown, the plugin skips delivery through the binding. Explicit sync targets still follow their settings for Web and service messages. Only eligible private chats receive synced approvals and questions. Channels with an explicit remote `harnessBaseUrl` do not support current-Host Session sync.
 
 ### Feishu topics
 
-Enable **Deliver model answers** to send final answers to the Feishu topic bound to the Session. This covers bot-managed topics in groups and direct chats, as well as native group threads. **Mirror messages typed in the Web UI** sends Web input to the same topic. Topics need no saved target. The destinations available for manual delivery, synced approvals and questions stay unchanged.
+A group thread and a direct chat topic can share a Session. The bot replies in the topic where you asked. It uses the background job's submission record to return results to that topic even if another chat has since asked a question. If the original topic switched Sessions, the plugin won't redirect the result to another chat still bound to the old Session. All topics sharing a Session share its model context. Send `/new` in a topic to give it separate history.
+
+When the Session is bound to a single Feishu topic, enable **Deliver model answers** to send final answers there. This covers bot-managed topics in groups and direct chats, as well as native group threads. **Mirror messages typed in the Web UI** sends Web input to the same topic. Topics need no saved target. The destinations available for manual delivery, synced approvals and questions stay unchanged.
 
 Older bindings may store only a native thread ID. The plugin looks up and verifies a reply anchor inside that thread. If it lacks read access or cannot verify the thread, it skips delivery and keeps the message out of the main chat. Sending the bot a message in the original thread lets it record the anchor. A timeout or an uncertain send result never triggers an automatic retry.
 
