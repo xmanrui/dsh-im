@@ -485,6 +485,7 @@ export class WeixinHarnessBridge {
             item_list: [{ type: 1, text_item: { text: result.prompt } }],
           }, messageId, key, { batchSubmission: result });
         }
+        this.#replyOutbox.refresh(sender, contextToken);
         return this.#finishBatchResult(
           message,
           messageId,
@@ -505,6 +506,7 @@ export class WeixinHarnessBridge {
           ? runModelCommand
           : (isPresetCommand(commandText) ? runPresetCommand : null));
     if (commandRunner) {
+      this.#replyOutbox.refresh(sender, contextToken);
       let task;
       task = this.#processFastCommand(
         message,
@@ -548,6 +550,7 @@ export class WeixinHarnessBridge {
       send: (text) => this.#send(sender, text, contextToken, runId),
     });
     if (approval) {
+      this.#replyOutbox.refresh(sender, contextToken);
       let task;
       task = approval.process(async () => {
           if (this.#state.hasSeen(messageId)) return false;
@@ -567,6 +570,7 @@ export class WeixinHarnessBridge {
       return this.#enqueueMessage(message, messageId, key);
     }
     if (pending) {
+      this.#replyOutbox.refresh(sender, contextToken);
       if (canClaimInteractionReply(message, pending)) {
         pending.claimedReplyMessageId = messageId;
       }
@@ -1233,7 +1237,9 @@ export class WeixinHarnessBridge {
       return this.#approvals.handleRequested(interaction, {
         key,
         actor,
-        send: (text) => this.#send(actor, text, contextToken, runId),
+        send: (text) => this.#send(
+          actor, text, this.#replyOutbox.contextToken(actor) ?? contextToken, runId,
+        ),
       });
     }
     if (interaction?.kind !== 'question') return;
@@ -1330,7 +1336,7 @@ export class WeixinHarnessBridge {
     const presentation = this.#send(
       pending.actor,
       harnessQuestionText(question, pending.index, pending.questions.length),
-      pending.contextToken,
+      this.#replyOutbox.contextToken(pending.actor) ?? pending.contextToken,
       pending.runId,
     ).then(() => {
       pending.needsPresentation = false;
