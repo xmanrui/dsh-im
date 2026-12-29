@@ -627,7 +627,9 @@ export function activeHarnessInteractionOwner(scope, sessionId, entries = []) {
   return [...owners].filter((ownership) => (
     ownership.active
     && !ownership.completed
-    && typeof ownership.reconnect === 'function'
+    // reconnect belongs to one mux connection. A live ask still owns its
+    // questions between connections, when the Host must queue them for replay.
+    && ownership.interactionSignal?.aborted === false
   )).sort((left, right) => left.order - right.order)[0] ?? null;
 }
 
@@ -1761,7 +1763,12 @@ export class HarnessClient {
           onInteraction,
           onResolved,
           onSessionEvent,
-          onOpen,
+          onOpen: () => {
+            if (attempts > 1) {
+              console.info('[dsh-im] Harness interaction stream reconnected:', this.#logPrefix, JSON.stringify({ sessionId, attempts }));
+            }
+            onOpen?.();
+          },
           ownership,
         });
       } catch (error) {
@@ -1991,7 +1998,8 @@ export class HarnessClient {
     const claim = this.#interactionClaims.get(claimKey);
     if (claim && this.#interactionOwnerships.get(sessionId)?.has(claim.ownership)) return claim;
 
-    const owners = [...(this.#interactionOwnerships.get(sessionId) ?? [])];
+    const owners = [...(this.#interactionOwnerships.get(sessionId) ?? [])]
+      .filter(owner => owner.interactionSignal?.aborted === false);
     const active = owners
       .filter((ownership) => ownership.active)
       .sort((left, right) => left.order - right.order);
@@ -2204,6 +2212,7 @@ export class HarnessClient {
           turn: null,
           openTurn: null,
           lastSeq: baselineSeq,
+          interactionSignal: onInteraction ? interactionSignal : null,
           reconnect: null,
           order: -1,
           competitiveApprovals: this.#competitiveApprovals,
@@ -2547,6 +2556,17 @@ export class HarnessClient {
     const handleOpen = (closeStream) => {
       close = closeStream;
       if (ownership) ownership.reconnect = close;
+      // The in-process Host replays open questions, but a resolution broadcast
+      // while disconnected is gone. Retire stale claims before replay starts.
+      if (ownership && typeof this.#apiProxy?.hasPendingQuestion === 'function') {
+        for (const [key, claim] of this.#interactionClaims) {
+          if (claim.ownership !== ownership || !key.startsWith('question:')) continue;
+          const questionRpcId = key.slice('question:'.length);
+          if (!this.#apiProxy.hasPendingQuestion(sessionId, questionRpcId)) {
+            processEnvelope({ payload: { type: 'question/resolved', sessionId, questionRpcId, outcome: 'cancelled' } });
+          }
+        }
+      }
       try {
         onOpen?.();
       } catch (error) {
@@ -2601,6 +2621,9 @@ export class HarnessClient {
             ? this.#interactionClaims.get(claimKey)?.recovered === true
             : false,
           ...(toolCall ? { toolCall } : {}),
+          ...(kind === 'question' && typeof this.#apiProxy?.hasPendingQuestion === 'function' ? {
+            isPending: () => this.#apiProxy.hasPendingQuestion(sessionId, interactionId),
+          } : {}),
           ...(kind === 'approval' && payload.competitive === true ? {
             withdraw: () => this.respondInteraction(envelope.rpcId, {
               ok: false, error: { code: 'unavailable', message: 'IM cannot answer this approval', details: {} },
@@ -2645,6 +2668,9 @@ export class HarnessClient {
           throw new Error('invalid server-request envelope');
         }
         if (payload.sessionId !== sessionId) return;
+        if (payload.type === 'question/requested') {
+          console.info('[dsh-im] Harness question frame:', this.#logPrefix, JSON.stringify({ sessionId, interactionId: envelope.rpcId }));
+        }
         if (!ownershipReady) bufferedEnvelopes.push(envelope);
         else processEnvelope(envelope);
       } catch (error) {

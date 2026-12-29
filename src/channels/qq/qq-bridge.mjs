@@ -2064,6 +2064,8 @@ export class QqHarnessBridge {
     });
     for (let attempt = 1; attempt <= QUESTION_RETRY_DELAYS_MS.length + 1; attempt++) {
       if (signal.aborted || this.#signal?.aborted || (pending.sync && !await pending.sync.valid())) return;
+      // Web may have answered while the frame was buffered or QQ was offline.
+      if (pending.interaction.isPending?.() === false) return this.#handleInteractionResolved(pending);
       const context = { interactionId, question: index + 1, attempt };
       let receipt;
       try {

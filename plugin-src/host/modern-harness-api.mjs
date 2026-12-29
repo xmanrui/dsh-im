@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { activeHarnessInteractionOwner, clearModelCatalogCache, hasActiveHarnessInteractionOwner, harnessToolCallFromEvent, HarnessInteractionError } from '../../src/channels/shared/harness-client.mjs';
+import { activeHarnessInteractionOwner, clearModelCatalogCache, harnessToolCallFromEvent, HarnessInteractionError } from '../../src/channels/shared/harness-client.mjs';
 import { extractConnectionEvidence } from '../../src/channels/shared/connection-error.mjs';
 import { latestTurnEvents } from '../../src/channels/shared/session-log.mjs';
 import { harnessPeer } from './harness-peer.mjs';
@@ -542,21 +542,10 @@ class ModernHarnessApi {
     for (const subscription of this.#mux) subscription.push(frame);
   }
 
-  #claimableAgent(agent) {
-    const session = agent?.session;
-    const sessionId = session?.id ?? agent?.id;
-    const events = interactionEvents(session);
-    if (typeof sessionId !== 'string' || !events) return null;
-    return hasActiveHarnessInteractionOwner(
-      this.#scope,
-      sessionId,
-      events,
-    ) ? { sessionId, events } : null;
-  }
-
-  // A prompt sent to a Session waiting on another client cannot answer its
-  // question. Expose only that fact locally, never the question or its RPC id.
-  hasPendingQuestion(sessionId) {
+  // Query a whole Session for the prompt guard, or a particular claim on
+  // reconnect. Never return another client's question or its RPC id.
+  hasPendingQuestion(sessionId, rpcId) {
+    if (rpcId !== undefined) return this.#pendingQuestions.get(rpcId)?.sessionId === sessionId;
     for (const pending of this.#pendingQuestions.values()) {
       if (pending.sessionId === sessionId) return true;
     }
@@ -575,8 +564,10 @@ class ModernHarnessApi {
   }
 
   #requestQuestion(request, next) {
-    const owner = this.#claimableAgent(request?.agent);
-    const sessionId = owner?.sessionId ?? request?.agent?.session?.id ?? request?.agent?.id;
+    const session = request?.agent?.session;
+    const sessionId = session?.id ?? request?.agent?.id;
+    const events = interactionEvents(session);
+    const owner = events && activeHarnessInteractionOwner(this.#scope, sessionId, events);
     if (typeof sessionId !== 'string'
       || (!owner && typeof this.#deliveryService?.presentSessionSyncQuestion !== 'function')) return next();
     const turnSignal = request.signal;
@@ -613,6 +604,11 @@ class ModernHarnessApi {
     // whoever happened to be looking at that Session with a card they could not
     // answer. Racing keeps both surfaces usable: the first answer wins.
     const im = this.#askThroughIm(request, { sessionId }, { broadcast: Boolean(owner) });
+    if (owner && !owner.reconnect) {
+      console.info('[dsh-im] Harness question waiting for reconnect:', JSON.stringify({
+        sessionId, interactionId: im.interaction.interactionId,
+      }));
+    }
     let imAvailable = true;
     let nativeError;
     const withdraw = () => {

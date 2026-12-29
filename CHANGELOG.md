@@ -11,6 +11,13 @@ This file records the notable changes in each dsh-im release. Its format follows
 - 企业微信机器人对入队时未能立即预取的图片消息，会在轮到处理时自动补下载；单条消息携带多张图片（图文混排或引用）时不再因预取名额不足被整条拒绝。
   When a WeCom image message cannot be prefetched immediately on arrival, the bot downloads its images when the message is processed. Messages carrying several images (mixed text-and-image or quoted) are no longer rejected as a whole when prefetch slots are scarce.
 
+## [5.16.2] - 2026-12-29
+
+### Fixed / 修复
+
+- QQ 发起的会话在交互流断开期间收到新提问，重连后会补发仍待回答的问题。网页端已答的旧题不会再挡住下一题。（#755）
+  QQ now receives pending questions raised while the interaction stream was disconnected. Questions answered on the Web during the outage no longer block the next question. (#755)
+
 ## [5.16.1] - 2026-12-27
 
 ### Fixed / 修复
@@ -2477,7 +2484,8 @@ Thanks to [@Dong09](https://github.com/Dong09) for the Matrix conversation-conte
 - 改进 npm 发布包结构，保留 CLI 入口并避免安装脚本拦截。
   Improved npm package contents to preserve the CLI entry point and avoid install-script blocking.
 
-[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.16.1...HEAD
+[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.16.2...HEAD
+[5.16.2]: https://github.com/xmanrui/dsh-im/compare/v5.16.1...v5.16.2
 [5.16.1]: https://github.com/xmanrui/dsh-im/compare/v5.16.0...v5.16.1
 [5.16.0]: https://github.com/xmanrui/dsh-im/compare/v5.15.0...v5.16.0
 [5.15.0]: https://github.com/xmanrui/dsh-im/compare/v5.14.1...v5.15.0
