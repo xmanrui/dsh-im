@@ -225,8 +225,15 @@ export function createImHostPlugin(internals = {}) {
       logger.error?.('[dsh-im] failed to activate injected-context pairing; prompts keep the inline prefix', error);
     }
     const { startStorage } = await import('./storage-rpc.mjs');
-    const documentStorage = await startStorage(ctx, config, internals);
-    const storageConfig = { ...config, documentStorage };
+    const starting = startStorage(ctx, config, internals);
+    let documentStorage;
+    const guarded = async (method, ...args) => {
+      if (!documentStorage) throw Error('STORAGE_UNAVAILABLE');
+      return documentStorage[method](...args);
+    };
+    const storageConfig = { ...config, documentStorage: {
+      read: key => guarded('read', key), list: prefix => guarded('list', prefix),
+    } };
     if (ctx?.connection?.fetch) {
       if (hostLanguage) {
         try {
@@ -262,6 +269,8 @@ export function createImHostPlugin(internals = {}) {
         logger.error?.('[dsh-im] failed to activate channel list; continuing with channels', error);
       }
     }
+    documentStorage = await starting;
+    if (!documentStorage) return;
     const failures = [];
     // Each channel mounts its management RPC before awaiting initialization.
     // Start them together so a slow channel cannot leave later routes absent.

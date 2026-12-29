@@ -155,9 +155,17 @@ test('complete marker is verified before reload; attach detects lost and changed
     assert.equal(await gate.storage.read(b), await source.read(b));
   } });
   const text = await target.read(a);
+  const stable = await marker();
+  assert.equal(JSON.parse(stable).version, 3);
+  await target.migration.write('migration.json', JSON.stringify({ ...JSON.parse(stable), version: 2 }));
   await target.delete(a);
   await assert.rejects(run({ attach: true }), /VERIFY/);
   await target.write(a, text + ' ');
+  await assert.rejects(run({ attach: true }), /VERIFY/);
+  await target.write(a, text);
+  await run({ attach: true });
+  assert.equal(await marker(), stable);
+  await target.write(a, '{');
   await assert.rejects(run({ attach: true }), /VERIFY/);
   await target.write(a, text);
   await gate.storage.write(a, '{"sessions":{"chat":"next"}}');

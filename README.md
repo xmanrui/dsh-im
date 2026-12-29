@@ -195,6 +195,10 @@ Host 可通过 `qq.voice.enabled` 和 `qq.voice.maxSeconds`（1 至 60 的整数
 
 容器可用 `DSH_IM_OPENDAL_DIR` 指向含 `node_modules/opendal` 的预装目录。使用已完成迁移的目标时，可注入 `DSH_IM_STORAGE_CONFIG`（包含 `provider`、`endpoint`、`region`、`bucket`、`prefix` 的 JSON），另行注入 `DSH_IM_STORAGE_ACCESS_KEY_ID` 和 `DSH_IM_STORAGE_SECRET_ACCESS_KEY`。请勿将密钥写入配置 JSON。
 
+启动校验失败时渠道暂停，管理页仍可刷新状态、重试存储连接或接入另一个已完成的目标。状态等待 5 秒，连接测试和频道刷新等待 15 秒，初始化等待 30 秒。超时不表示写入已取消，请先刷新状态，等待操作结束，避免重复提交。重试成功后重启 Host。
+
+升级前暂停写入并备份整个前缀。旧版 v2 完成清单逐文件核对哈希，一致后自动升级为 v3，不可直接降级。若校验失败，按提示的文件核对对象版本，在独立前缀恢复同一时间点的业务文件和清单，校验后明确接入；不要手改清单或覆盖原前缀。v3 的完成标记保留迁移时的清单，正常业务写入和删除不再重写它。启动和接入仍检查标记、对象范围和文档结构，但无法借历史哈希识别后续合法格式的篡改或删除。
+
 ## AI Office Connector
 
 [查看 AI Office Connector 说明](docs/AI-Office-Connector.md)

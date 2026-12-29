@@ -113,7 +113,18 @@ class ChannelListPage extends React.Component {
   rpc(method, payload, signal) {
     const call = this.props.channelListRpcCall || ((endpoint, body, rpcSignal) =>
       callManagementRpc(this.props.ctx.connection, CHANNEL_LIST_RPC_CHANNEL, endpoint, body, rpcSignal));
-    return call(method, payload, signal);
+    const request = new AbortController();
+    const forward = () => request.abort();
+    signal.addEventListener('abort', forward, { once: true });
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(Error('STORAGE_TIMEOUT'));
+        request.abort();
+      }, 15000);
+    });
+    return Promise.race([new Promise(resolve => resolve(call(method, payload, request.signal))), timeout])
+      .finally(() => { clearTimeout(timer); signal.removeEventListener('abort', forward); });
   }
 
   async reload() {

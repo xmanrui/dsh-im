@@ -71,7 +71,7 @@ async function record(storage, state, name = marker) {
 function decode(raw, error) {
   try {
     const state = JSON.parse(raw);
-    if (state?.version === 2 && typeof state.id === 'string' && state.id && Array.isArray(state.files)
+    if ([2, 3].includes(state?.version) && typeof state.id === 'string' && state.id && Array.isArray(state.files)
       && state.manifest === digest(JSON.stringify(state.files))) return state;
   } catch {}
   throw Error(error);
@@ -85,17 +85,12 @@ function withFiles(state, files) {
 async function updateDocument(storage, key, text, requireMarker) {
   const raw = await storage.migration?.read(marker);
   const state = raw == null && !requireMarker ? null : decode(raw, 'STORAGE_INCOMPLETE');
-  if (state && state.phase !== 'complete') throw Error('STORAGE_INCOMPLETE');
+  if (state && (state.phase !== 'complete' || state.version !== 3)) throw Error('STORAGE_INCOMPLETE');
   if (text === null) await storage.delete(key);
   else {
     if (state) text = sharedText(key, text);
     await storage.write(key, text);
   }
-  if (!state) return;
-  if (await storage.read(key) !== text) throw Error('STORAGE_VERIFY_FAILED');
-  const files = state.files.filter(f => f.key !== key);
-  if (text !== null) files.push({ key, hash: digest(text) });
-  await record(storage, withFiles(state, files));
 }
 
 async function inventory(target, keys, complete) {
@@ -116,19 +111,28 @@ async function inventory(target, keys, complete) {
 
 async function verify(target, state) {
   const keys = (await target.list()).sort();
-  if (!await inventory(target, keys, true) || keys.length !== state.files.length) throw Error('STORAGE_VERIFY_FAILED');
+  if (!await inventory(target, keys, true)) throw Error('STORAGE_VERIFY_FAILED');
+  const exact = state.version === 2;
   for (const [i, key] of keys.entries()) {
     const text = await target.read(key);
     const file = state.files[i];
-    if (text === null || file?.key !== key || file.hash !== digest(text)) throw Error('STORAGE_VERIFY_FAILED');
-    if (sharedText(key, text) !== text) throw Error('STORAGE_PRIVATE_FIELD');
+    if (text === null || (exact && (file?.key !== key || file.hash !== digest(text)))) {
+      throw Object.assign(Error('STORAGE_VERIFY_FAILED'), { file: key });
+    }
+    try {
+      if (sharedText(key, text) !== text) throw Error('STORAGE_PRIVATE_FIELD');
+    } catch (error) {
+      throw Object.assign(Error(error.message === 'STORAGE_PRIVATE_FIELD' ? error.message : 'STORAGE_VERIFY_FAILED'), { file: key });
+    }
   }
+  if (exact && keys.length !== state.files.length) throw Object.assign(Error('STORAGE_VERIFY_FAILED'), { file: state.files[keys.length]?.key });
 }
 
 export async function checkTarget(target) {
   const state = decode(await target.migration.read(marker), 'STORAGE_INCOMPLETE');
   if (state.phase !== 'complete') throw Error('STORAGE_INCOMPLETE');
   await verify(target, state);
+  if (state.version === 2) await record(target, { ...state, version: 3 });
 }
 
 async function copy(source, target, destination) {
@@ -160,7 +164,7 @@ async function copy(source, target, destination) {
     if (await target.read(key) !== text) throw Error('STORAGE_VERIFY_FAILED');
   }
   await verify(target, state);
-  await record(target, { ...state, phase: 'complete' });
+  await record(target, { ...state, version: 3, phase: 'complete' });
 }
 
 export function switchStorage({ source, target, destination = '', gate, activate, rollback, attach = false }) {

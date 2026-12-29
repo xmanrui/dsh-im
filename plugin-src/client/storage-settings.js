@@ -31,8 +31,13 @@ export function StorageSettings({ rpcCall }) {
     setConfirm(null);
     setError(null);
     setNotice(null);
+    let timer;
     try {
-      const result = await rpcCall(method, payload, method === 'status' ? controller.signal : undefined);
+      const limit = { status: 5000, probe: 15000, retryStorage: 30000 }[method] ?? 120000;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject({ code: 'STORAGE_TIMEOUT' }), limit);
+      });
+      const result = await Promise.race([rpcCall(method, payload, method === 'status' ? controller.signal : undefined), timeout]);
       if (controller.signal.aborted) return;
       if (result?.ok !== true) throw result?.error;
       const value = result.value;
@@ -49,15 +54,19 @@ export function StorageSettings({ rpcCall }) {
         if (typeof value.config?.[name] !== 'string') throw Error();
         return [name, value.config[name]];
       })) : null;
-      setStatus(previous => ({ config, deployed: value.deployed, runtime: switching ? previous.runtime : value.runtime }));
+      const { phase, lastError, lastWrite, failedFile } = value;
+      setStatus(previous => ({ config, phase, lastError, lastWrite, failedFile, locked: method === 'status' && value.busy,
+        deployed: value.deployed, runtime: switching ? previous.runtime : value.runtime }));
       if (config) setDraft(config);
-      if (switching) setNotice('已切换，请重启 Host 后再恢复业务。');
+      if (switching || phase === 'restart') setNotice('已切换，请重启 Host 后再恢复业务。');
     } catch (cause) {
       if (!controller.signal.aborted) {
-        setError(errors.get(cause?.rpcError?.code ?? cause?.code) ?? '操作失败，请检查配置和权限并刷新状态。');
+        const code = cause?.rpcError?.code ?? cause?.code;
+        setError(code === 'STORAGE_TIMEOUT' ? '请求超时，请刷新状态，勿重复提交。' : errors.get(code) ?? '操作失败，请检查配置和权限并刷新状态。');
         if (method !== 'probe') setStatus(null);
       }
     } finally {
+      clearTimeout(timer);
       if (active.current === controller) {
         active.current = null;
         setBusy(false);
@@ -96,13 +105,18 @@ export function StorageSettings({ rpcCall }) {
   const runtime = status?.runtime;
   return h('section', { className: 'dim-globalSection', 'aria-busy': busy },
     h('h3', null, '文档存储'),
-    status && h('p', null, status.config ? Object.values(status.config).join(' · ') : '当前使用本地存储。'),
+    status?.phase === 'failed' && h('p', { role: 'alert' }, '存储启动失败，业务已暂停。'),
+    status?.locked && h('p', null, '存储忙，请稍后刷新状态。'),
+    status?.lastError && h('p', null, errors.get(status.lastError) ?? '操作失败，请检查配置和权限并刷新状态。', ' ', status.lastError, ' ', status.failedFile),
+    status?.lastWrite && h('p', null, '最近成功写入', ' ', status.lastWrite),
+    status && status.phase !== 'failed' && !status.locked && h('p', null, status.config ? Object.values(status.config).join(' · ') : '当前使用本地存储。'),
     runtime && h('p', null, runtime.ready ? 'OpenDAL 0.50.0 已就绪。' : 'OpenDAL 0.50.0 不可用。'),
     runtime?.preinstalled && h('p', null, '预装目录只读，请在部署环境修复。'),
     status?.deployed && h('p', null, '配置由部署环境注入，只读。'),
     h('div', { className: 'dim-imageSettingsActions' }, button('刷新状态', () => run('status')),
-      runtime && !runtime.preinstalled && !status.deployed && button(runtime.ready ? '修复 OpenDAL' : '安装 OpenDAL', () => run('install'))),
-    runtime?.ready && !status.deployed && h(React.Fragment, null,
+      status?.phase === 'failed' && !status.locked && button('重试存储连接', () => run('retryStorage')),
+      runtime && !status.locked && !runtime.preinstalled && !status.deployed && button(runtime.ready ? '修复 OpenDAL' : '安装 OpenDAL', () => run('install'))),
+    runtime?.ready && !status.locked && !status.deployed && h(React.Fragment, null,
       h('p', null, '仅支持单活。切换前请暂停业务，每次提交后需重新输入凭据。'),
       h('div', { className: 'dim-imageSettingsFields' }, ...Object.entries(fields).map(([name, label]) => field(name, label)),
         field('accessKeyId', 'Access Key ID / SecretId', key), field('secretAccessKey', 'Secret Access Key / SecretKey', secret)),

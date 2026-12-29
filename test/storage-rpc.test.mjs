@@ -72,7 +72,9 @@ test('COS activation stores a DSH identifier and restarts after offline referenc
   for (const ref of [[saved.ref], 'DSH_IM_STORAGE_CONFIG', saved.ref.slice(1), legacy.replace('-', '_')]) {
     secrets.set(String(ref), JSON.stringify(credentials));
     await writeFile(file, JSON.stringify({ ...saved, ref }));
-    await assert.rejects(boot(), /STORAGE_CONFIG_INVALID/);
+    const failed = await boot();
+    assert.equal(failed.storage, undefined);
+    assert.equal((await failed.call('status')).value.lastError, 'STORAGE_CONFIG_INVALID');
   }
 });
 
@@ -109,9 +111,22 @@ test('Host migrates, writes through the same gate, restarts, attaches and reject
   assert.equal((await second.call('attach', { config, credentials })).ok, true);
   const env = { DSH_IM_STORAGE_CONFIG: JSON.stringify(config), DSH_IM_STORAGE_ACCESS_KEY_ID: credentials.accessKeyId, DSH_IM_STORAGE_SECRET_ACCESS_KEY: credentials.secretAccessKey };
   assert.equal(await (await boot(join(root, 'deployment'), env)).storage.read(key), '{"sessions":{}}');
-  objects.delete('tenant/.migration/migration.json');
-  await assert.rejects(boot(), /STORAGE_INCOMPLETE/);
+  const marker = 'tenant/.migration/migration.json';
+  const saved = objects.get(marker);
+  objects.delete(marker);
+  const broken = await boot();
+  assert.equal(broken.storage, undefined);
+  assert.equal((await broken.call('status')).value.lastError, 'STORAGE_INCOMPLETE');
+  assert.equal((await broken.call('migrate', { config, credentials })).error.code, 'STORAGE_FROZEN');
   await assert.rejects(storage.delete(key), /INCOMPLETE/);
+  assert.ok((await call('status')).value.lastWrite);
+  objects.set(marker, saved);
+  const load = runtime.load;
   runtime.load = async () => { throw Error('synthetic-secret'); };
-  await assert.rejects(boot(), /STORAGE_UNAVAILABLE/);
+  const offline = await boot();
+  assert.equal(offline.storage, undefined);
+  assert.equal((await offline.call('status')).value.lastError, 'STORAGE_UNAVAILABLE');
+  runtime.load = load;
+  assert.equal((await offline.call('retryStorage')).value.phase, 'restart');
+  assert.equal(await (await boot()).storage.read(key), '{"sessions":{}}');
 });

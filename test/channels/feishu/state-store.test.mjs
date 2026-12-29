@@ -44,9 +44,10 @@ test('StateStore resumes writes after a rename failure and persists queued chang
 
   const reloaded = await new StateStore(path).load();
   assert.equal(reloaded.sessionFor('group:one'), 'session-after');
-  assert.deepEqual(reloaded.snapshot().seenMessageIds, [
-    'message-failed', 'message-after', 'message-last',
-  ]);
+  assert.deepEqual(reloaded.snapshot().seenMessageIds, ['message-after', 'message-last']);
+  assert.equal(store.hasSeen('message-failed'), false);
+  await store.markSeen('message-failed');
+  assert.equal((await new StateStore(path).load()).hasSeen('message-failed'), true);
 });
 
 test('StateStore persists managed-topic roots (thread_id → root message)', async () => {
