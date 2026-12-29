@@ -1392,7 +1392,7 @@ test('bridge hands a native Feishu file source to the current Harness turn', asy
   assert.deepEqual(sent, ['文件已收到']);
 });
 
-test('bridge hands every file embedded in a Feishu post to the current Harness turn', async () => {
+test('bridge hands inline and top-level Feishu post files to the same Harness turn once', async () => {
   const fixture = stateFixture([['p2p:ou_user', 'session-post-file']]);
   const payloads = {
     file_post_first: Buffer.from('first-post-file'),
@@ -1443,8 +1443,11 @@ test('bridge hands every file embedded in a Feishu post to the current Harness t
         [{ tag: 'text', text: '基本实验试剂参考：' }],
         [
           { tag: 'file', file_key: 'file_post_first', file_name: 'first.pdf' },
-          { tag: 'file', file_key: 'file_post_second', file_name: 'second.pdf' },
         ],
+      ],
+      files: [
+        { file_key: 'file_post_first', file_name: 'first.pdf' },
+        { file_key: 'file_post_second', file_name: 'second.pdf' },
       ],
     }),
   }));

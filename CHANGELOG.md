@@ -8,6 +8,8 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- 飞书富文本消息及其引用现在会保留附件栏中的文件。正文和附件栏重复出现的同一文件只下载一次，以文件形式添加的图片也会保留。（#777）
+  Feishu rich text messages and quoted replies now retain files from the attachment list, including pictures attached as files. A file also listed inline is downloaded only once. (#777)
 - Agent Mail 现在能识别不带尖括号的 Message-ID，避免漏投邮件和反复读取同一封邮件。发出的回复也使用统一格式，方便后续来信接续原会话。（#773）
   Agent Mail now accepts Message-IDs without angle brackets, preventing skipped deliveries and repeated downloads. Sent replies use the same ID format so follow-ups can rejoin the original thread. (#773)
 
