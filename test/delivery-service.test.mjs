@@ -44,6 +44,28 @@ function memoryAdapter({ channel = 'telegram', botId = 'bot_one' } = {}) {
   };
 }
 
+test('implicit Session delivery checks all bots and channels without changing identity lookup', async () => {
+  const sends = [];
+  const service = createDeliveryService({ logger: { warn() {} } });
+  const register = (channel, bots) => service.registerAdapter(createDeliveryAdapter({
+    channel,
+    workspaces: { listBotIds: () => Object.keys(bots), has: id => Object.hasOwn(bots, id) },
+    stateFor: async id => ({ snapshot: () => ({ sessions: bots[id] }) }),
+    coreController: { sendProactiveText: (...args) => sends.push(args) },
+  }));
+  const bots = { a: { 'direct:123': 'shared' }, b: { 'direct:456': 'shared' } };
+  register('telegram', bots);
+  assert.equal((await service.describeConversation('shared')).botId, 'a');
+  assert.deepEqual(await service.deliverSessionText('shared', 'private'), { sent: false, reason: 'ambiguous' });
+  delete bots.b;
+  const unregister = register('feishu', { c: { 'p2p:ou_owner:managed:om_dm': 'shared' } });
+  assert.deepEqual(await service.deliverSessionText('shared', 'private'), { sent: false, reason: 'ambiguous' });
+  assert.deepEqual(sends, []);
+  unregister();
+  assert.deepEqual(await service.deliverSessionText('shared', 'ok'), { sent: true });
+  assert.equal(sends.length, 1);
+});
+
 test('DeliveryService shares target CRUD and sending through one adapter', async () => {
   const service = createDeliveryService();
   const adapter = memoryAdapter();

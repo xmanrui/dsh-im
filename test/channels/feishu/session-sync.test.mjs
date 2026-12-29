@@ -477,6 +477,53 @@ test('a resumed mirror retries from its snapshot when final card delivery fails'
   assert.ok([...recovered.visible.values()].some(content => content.includes('complete answer')));
 });
 
+test('another bot sharing the Session does not mirror IM prompts, framing, tools or answers', async t => {
+  const f = await fixture(t, { sync: false });
+  f.harness.imInputOrigin = (sessionId, rpcId) => sessionId === 'session' && rpcId === 'other-bot'
+    ? { route: { owner: Symbol(), key: 'group:oc_group:thread:omt_topic' } } : null;
+  f.raw(start());
+  f.raw({ ...user(), seq: 101, data: {
+    source: { kind: 'plugin:dsh-im', form: 'notice' }, content: 'private quote',
+  } });
+  f.raw({ ...user(), seq: 102, data: { ...user().data, source: { kind: 'user', rpcId: 'other-bot' } } });
+  f.raw({ type: 'tool/call', seq: 103, data: { turn: 1, name: 'bash', arguments: '{}' } });
+  f.raw({ ...answer('private'), seq: 104 });
+  f.raw({ ...end(), seq: 105 });
+  await f.drain();
+  assert.deepEqual(f.creates, []);
+  assert.equal(f.mirrors.size, 0);
+
+  for (const event of [start(2), user(2), answer('from Web', 2), end(2)]) f.raw(event);
+  await f.drain();
+  assert.equal(f.creates.length, 1);
+  assert.match([...f.visible.values()].join(''), /from Web/);
+});
+
+test('a mixed job wakeup cannot leak through a previously opened mirror history timer', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await fixture(t, { sync: false });
+  const route = { owner: Symbol(), key: 'group:oc_group:thread:omt_topic' };
+  f.harness.imInputOrigin = (_sessionId, rpcId) => rpcId === 'registered' ? { route } : null;
+  const job = (seq, jobId) => ({ ...user(2), seq, data: {
+    source: { kind: 'tool-jobs', form: 'notice', jobId },
+  } });
+  const wakeup = [start(2), job(201, 'web'), job(202, 'im'),
+    { ...answer('combined job output', 2), seq: 203 }, { ...end(2), seq: 204 }];
+  f.history(wakeup);
+  for (const event of [
+    start(), { ...user(), data: { source: { kind: 'user', rpcId: 'registered' } } },
+    { type: 'tool/call', seq: 102, data: { turn: 1, callId: 'call-1' } },
+    { type: 'job/registered', seq: 103, data: { jobId: 'im', toolCall: { callId: 'call-1' } } },
+    { ...end(), seq: 104 }, ...wakeup,
+  ]) f.raw(event);
+  await f.drain();
+  t.mock.timers.tick(30000);
+  await f.drain();
+  assert.equal(f.historyCalls.length, 0);
+  assert.deepEqual(f.creates, []);
+  assert.equal(f.mirrors.size, 0);
+});
+
 test('default IM reply captures ownership before queued events and never mirrors', async t => {
   const f = await fixture(t);
   f.harness.ask = async () => {

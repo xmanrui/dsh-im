@@ -621,6 +621,68 @@ test('extractInboundMessage exposes every file embedded in a Feishu post as a la
   ]);
 });
 
+test('a Feishu post keeps both top-level attachments as files, including a JPG', async () => {
+  const calls = [];
+  const client = { im: { v1: { messageResource: { get: async (request) => {
+    calls.push(request);
+    return { getReadableStream: () => Readable.from([request.path.file_key]) };
+  } } } } };
+  const message = extractInboundMessage({ message: {
+    message_id: 'om_with_files',
+    message_type: 'post',
+    content: JSON.stringify({
+      content: [[{ tag: 'text', text: '请检查附件' }]],
+      content_v2: [[{ tag: 'text', text: '不要重复' }]],
+      files: [
+        { file_key: ' file_doc ', file_name: ' report.docx ', is_folder: false },
+        { file_key: 'file_photo', file_name: 'photo.jpg' },
+        { file_key: 'file_doc', file_name: 'duplicate.docx' },
+        { file_key: 'folder', file_name: 'folder', is_folder: true },
+        null, { file_key: ' ' }, { file_key: 123 }, { file_name: 'no-key.pdf' },
+      ],
+    }),
+  } }, client);
+  assert.equal(message.content, '请检查附件');
+  assert.deepEqual(message.images, []);
+  assert.deepEqual(message.files.map(file => file.name), ['report.docx', 'photo.jpg']);
+  assert.deepEqual(calls, []);
+  for (const file of message.files) (await file.load()).stream.destroy();
+  assert.deepEqual(calls, ['file_doc', 'file_photo'].map(file_key => ({
+    path: { message_id: 'om_with_files', file_key }, params: { type: 'file' },
+  })));
+});
+
+test('a Feishu post falls back to content_v2 and merges its inline files in order', () => {
+  for (const content of [undefined, [], null, 'invalid']) {
+    const message = extractInboundMessage({ message: {
+      message_type: 'post', mentions: [{ key: '@_bot' }],
+      content: {
+        title: '标题', content,
+        content_v2: [
+          [{ tag: 'text', text: '@_bot 说明' }, { tag: 'img', image_key: 'image' }],
+          [{ tag: 'file', file_key: 'inline', file_name: 'a.pdf' },
+            { tag: 'file', file_key: 'inline' }, { tag: 'file', file_key: 'b' }],
+        ],
+        files: [
+          { file_key: 'inline', file_name: 'duplicate.pdf' },
+          { file_key: 'b', file_name: 'b.pdf' },
+          { file_key: 'unnamed' },
+        ],
+      },
+    } }, {});
+    assert.equal(message.content, '标题\n说明');
+    assert.equal(message.images.length, 1);
+    assert.deepEqual(message.files.map(file => file.name), ['a.pdf', 'b.pdf', 'file']);
+  }
+});
+
+test('attachment-only posts ignore folders and malformed file lists', () => {
+  const post = files => extractInboundMessage({ message: { message_type: 'post', content: { files } } }, {});
+  assert.deepEqual(post([{ file_key: 'doc', file_name: '文档.pdf' }]).files.map(f => f.name), ['文档.pdf']);
+  assert.deepEqual(post([{ file_key: 'dir', is_folder: true }]).files, []);
+  assert.deepEqual(post({ file_key: 'not-an-array' }).files, []);
+});
+
 test('Feishu reply reference exposes post files without downloading them during lookup', async () => {
   let resourceDownloads = 0;
   const event = {
@@ -644,6 +706,11 @@ test('Feishu reply reference exposes post files without downloading them during 
               [{ tag: 'text', text: '参考资料' }],
               [{ tag: 'file', file_key: 'quoted_file', file_name: 'quoted.pdf' }],
             ],
+            files: [
+              { file_key: 'quoted_file' },
+              { file_key: 'extra', file_name: 'extra.docx' },
+              { file_key: 'folder', is_folder: true },
+            ],
           }) },
         }],
       },
@@ -656,8 +723,10 @@ test('Feishu reply reference exposes post files without downloading them during 
 
   const reply = await extractInboundMessage(event, client).replyTo.load();
   assert.equal(reply.content, '参考资料');
-  assert.deepEqual(reply.attachments, [{ kind: 'file', name: 'quoted.pdf' }]);
-  assert.deepEqual(reply.files.map((file) => file.name), ['quoted.pdf']);
+  assert.deepEqual(reply.attachments, [
+    { kind: 'file', name: 'quoted.pdf' }, { kind: 'file', name: 'extra.docx' },
+  ]);
+  assert.deepEqual(reply.files.map((file) => file.name), ['quoted.pdf', 'extra.docx']);
   assert.equal(resourceDownloads, 0);
 });
 
