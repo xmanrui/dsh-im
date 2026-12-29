@@ -8,6 +8,9 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- 飞书上传较大的普通文件和 MP4 时使用保留原文件名的流，避免 multipart 文件字段缺少名称导致上传失败。（#719、#763）
+  Large Feishu files and MP4 uploads use named streams to avoid missing multipart filenames. (#719, #763)
+
 - 微信审批、交互问答和快捷命令及时更新有效回复额度，避免连续审批后提示丢失；重复、缺失和过时的上下文不会重新增加额度。（#772、#774）
   Weixin renews the reply budget for valid interactive replies and commands, preventing missing approval prompts without crediting repeated, missing or stale contexts. (#772, #774)
 - QQ 私聊开启进度通知后，步骤正文在下一步的工具调用到来时就作为进度发出，不再拖到回合结束与最终答案一起到；步骤正文与工具通知各自独立节流，互不挤占。（#769）
