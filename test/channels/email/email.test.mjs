@@ -1196,6 +1196,19 @@ test('the agent mailbox lists, reads and threads through the CLI', async () => {
     'the body came from a per-message read');
 });
 
+test('AgentMail wraps only a single bare RFC Message-ID', async () => {
+  const { normalizeAgentMailMessage } = await import(
+    '../../../src/channels/email/transports/agent-mail.mjs'
+  );
+  const parse = (id) => normalizeAgentMailMessage({ message_id: 'msg_1', rfc_message_id: id });
+  assert.equal(parse('  mis_123@example.com ').messageId, '<mis_123@example.com>');
+  assert.equal(parse(' <mis_123@example.com> ').messageId, '<mis_123@example.com>');
+  assert.equal(parse(undefined).messageId, '');
+  for (const id of ['', 'msg_1', 'a@x b@y', 'a@x,b@y', 'a@@x', '<a@x']) {
+    assert.equal(parse(id).messageId, id);
+  }
+});
+
 test('an Agent mailbox reply with References joins the existing conversation', async () => {
   const { normalizeAgentMailMessage } = await import(
     '../../../src/channels/email/transports/agent-mail.mjs'
@@ -1270,7 +1283,7 @@ test('a reply reports the sent Message-ID so the next reply can resolve the thre
     { ok: true, data: { confirmation_required: true, confirmation_token: 'ct_1', summary: 'send?' } },
     { document: { ok: true, data: { queued: true } },
       stderr: 'tip: agently-cli message +read --id msg_9\n' },
-    { ok: true, data: { message_id: 'msg_9', rfc_message_id: '<sent@x>' } },
+    { ok: true, data: { message_id: 'msg_9', rfc_message_id: 'sent@x' } },
   ]);
   const transport = createAgentMailTransportForTests({
     config: { address: 'bot@agent.qq.com' }, runCliImpl: cli.impl,
@@ -2101,6 +2114,27 @@ async function waitFor(predicate, describe, { tries = 200, stepMs = 10 } = {}) {
   }
   assert.fail(describe());
 }
+
+test('a bare AgentMail Message-ID advances the cursor and survives re-listing', async (t) => {
+  const { normalizeAgentMailMessage } = await import(
+    '../../../src/channels/email/transports/agent-mail.mjs'
+  );
+  const message = normalizeAgentMailMessage({
+    message_id: 'msg_1', rfc_message_id: 'mis_123@example.com', body: 'hello',
+    from: { email: 'a@x.com' }, to: [{ email: 'b@y.com' }], subject: 'First',
+  });
+  let polls = 0;
+  const { runtime, asks, state } = await startDeliveryRuntime(t, {
+    mailbox: async () => { polls += 1; return [message]; },
+  });
+  await runtime.start();
+  await waitFor(
+    () => polls >= 2 && state.hasSeen('<mis_123@example.com>') && asks.length > 0,
+    () => 'the re-listed AgentMail message never reached the Harness',
+  );
+  assert.equal(state.cursor(), 'msg_1');
+  assert.equal(asks.length, 1);
+});
 
 test('a normal mail reaches the Harness exactly once', async (t) => {
   // The poll loop stopped awaiting `accept` so a parked turn cannot stall the
