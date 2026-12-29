@@ -7,6 +7,7 @@ const flush = async () => { for (let i = 0; i < 8; i++) await tick(); };
 
 const TOPIC = 'group:chat-1:thread:thread-1';
 const DM = 'p2p:ou_owner';
+const MANAGED = 'p2p:ou_owner:managed:om_private';
 const SESSION = 'session';
 const OTHER_SESSION = 'session-2';
 
@@ -55,6 +56,8 @@ async function fixture(t, {
   const bindings = new Map(keys.map(([key, , , sessionId]) => [key, sessionId ?? SESSION]));
   const state = {
     sessionFor: key => bindings.get(key),
+    snapshot: () => ({ sessions: Object.fromEntries(bindings) }),
+    topicRootFor: id => id === 'omt_private' ? { chatId: 'oc_dm', rootMessageId: 'om_private' } : null,
     hasSeen: () => false,
     markSeen: async () => {},
     keysWatching: () => [],
@@ -149,6 +152,111 @@ const contextSnapshot = (seq = 102) => ({
     source: { kind: 'runtime-context' },
     content: [{ type: 'text', text: 'private injected context' }],
   },
+});
+
+test('background jobs keep their initiating topic across interleaved asks on one Session', async t => {
+  const f = await fixture(t, { keys: [[MANAGED, 'oc_dm', 'om_dm'], [TOPIC, 'chat-1', 'om_group']] });
+  const origins = new Map();
+  let turn = 0;
+  let seq = 0;
+  const emit = event => f.emit({ ...event, seq: ++seq });
+  f.harness.imInputOrigin = (sessionId, rpcId) => sessionId === SESSION ? origins.get(rpcId) : null;
+  f.harness.ask = async (_sessionId, _text, options) => {
+    const current = ++turn;
+    const rpcId = 'rpc-' + current;
+    const callId = 'call-' + current;
+    origins.set(rpcId, { route: options.imReplyRoute });
+    emit(start(current));
+    emit({ type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user', rpcId } } });
+    emit({ type: 'tool/call', data: { turn: current, callId, name: 'bash' } });
+    emit({ type: 'job/registered', data: { jobId: 'bash-' + current, toolCall: { callId } } });
+    emit(end(current));
+    return 'started';
+  };
+  for (const [chat_type, chat_id, thread_id, message_id] of [
+    ['group', 'chat-1', 'thread-1', 'om_g'],
+    ['p2p', 'oc_dm', 'omt_private', 'om_p'],
+  ]) {
+    await f.bridge.accept({
+      sender: { sender_type: 'user', sender_id: { open_id: 'ou_owner' } },
+      message: { message_id, chat_type, chat_id, thread_id, message_type: 'text',
+        content: JSON.stringify({ text: 'start' }) },
+    });
+    await f.drain();
+  }
+  assert.equal(turn, 2);
+  const before = f.replies.length;
+  // A newer message from the same topic must not replace the question anchor.
+  f.bridge.rememberConversationRoute(TOPIC, { chatId: 'chat-1', replyToMessageId: 'om_new' });
+  for (const job of [1, 2]) {
+    const current = ++turn;
+    emit(start(current));
+    emit(stepStart(0, 1, current));
+    emit({ ...notice(), data: { ...notice().data, content: [
+      { type: 'text', text: 'background job bash-' + job + ' (bash: test) finished' },
+    ] } });
+    emit(answer('finished job ' + job, current));
+    emit(end(current));
+  }
+  await f.drain();
+  const replies = f.replies.slice(before);
+  assert.deepEqual(replies.map(r => [r.path.message_id, r.data.reply_in_thread]), [
+    ['om_g', true], ['om_p', true],
+  ]);
+  assert.match(replies[0].data.content, /finished job 1/);
+  assert.match(replies[1].data.content, /finished job 2/);
+
+  // A single synthesized answer may contain results from both origins. It
+  // cannot safely be attributed to the first notice alone.
+  emit(start(++turn));
+  emit(stepStart(0, 1, turn));
+  for (const jobId of ['bash-1', 'bash-2']) {
+    emit({ ...notice(), data: { source: { ...notice().data.source, jobId } } });
+  }
+  emit(answer('combined', turn));
+  emit(end(turn));
+  await f.drain();
+  assert.equal(f.replies.length, before + 2);
+
+  // Switching the initiating topic must not redirect a known job to the
+  // remaining binding just because that one would now be unique.
+  f.bind(TOPIC, OTHER_SESSION);
+  emit(start(++turn));
+  emit(stepStart(0, 1, turn));
+  emit({ ...notice(), data: { source: { ...notice().data.source, jobId: 'bash-1' } } });
+  emit(answer('late group output', turn));
+  emit(end(turn));
+  await f.drain();
+  assert.equal(f.replies.length, before + 2);
+});
+
+test('adding a second binding before an unidentified job ends invalidates implicit delivery', async t => {
+  const f = await fixture(t);
+  for (const event of [start(), stepStart(), notice()]) f.emit(event);
+  await f.drain();
+  f.bind(MANAGED, SESSION);
+  f.emit(answer('unattributed'));
+  f.emit(end());
+  await f.drain();
+  assert.equal(f.replies.length, 0);
+  assert.equal(f.creates.length, 0);
+});
+
+test('unknown wakeups cannot go to the only warm chat when another bot owns a binding', async t => {
+  const f = await fixture(t);
+  f.harness.isSessionShared = async id => id === SESSION;
+  for (const event of [start(), stepStart(), notice(), answer('private job'), end()]) f.emit(event);
+  await f.drain();
+  assert.equal(f.replies.length, 0);
+});
+
+test('a continuation without an identified origin cannot broadcast to a shared Session', async t => {
+  const f = await fixture(t, { keys: [[MANAGED, 'oc_dm', 'om_dm'], [TOPIC, 'chat-1', 'om_group']] });
+  for (const event of [start(), stepStart(), notice(), answer('private job'), end(),
+    start(5, 199), goal(1, 200), answer('private goal', 5, 202), end(5, 203)]) f.emit(event);
+  await f.drain();
+  assert.equal(f.replies.length, 0);
+  assert.equal(f.creates.length, 0);
 });
 
 test('a tool-jobs wakeup delivers its final answer once, in the original topic', async t => {

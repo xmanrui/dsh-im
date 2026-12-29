@@ -2039,6 +2039,7 @@ test('bind confirmations from card actions are threaded to the card message', as
     harness: {
       ensureRunning: async () => true,
       bindWorkspaceSession: async (key, sessionId) => ({ sessionId, title: 'Test Session' }),
+      isSessionShared: async sessionId => sessionId === 'session-1',
     },
     state: {
       hasSeen: (id) => seen.has(id),
@@ -2064,6 +2065,7 @@ test('bind confirmations from card actions are threaded to the card message', as
     () => replied.some(({ to, text }) => to === menuCardMessageId && text?.includes('已绑定会话')),
     'the bind confirmation must be threaded to the card message',
   );
+  assert.match(replied.find(item => item.text?.includes('已绑定会话')).text, /共享.*历史.*\/new/);
   assert.equal(
     created.some(({ text }) => text?.includes('已绑定会话')),
     false,

@@ -718,6 +718,18 @@ function sessionTitleCandidatesMessage(keyword, matches, header = SESSION_TITLE_
   return lines.join('\n');
 }
 
+/** Binding confirmations never name the other participants or their chats. */
+export async function sessionBindingHint(harness, sessionId) {
+  try {
+    if (await harness.isSessionShared?.(sessionId)) {
+      return t('此会话与其他聊天共享历史记录。要单独开始，请在当前聊天发送 /new，其他聊天不受影响。');
+    }
+  } catch {
+    // A hint lookup must not turn a committed binding into a failed command.
+  }
+  return t('发送 /history 查看最近对话。');
+}
+
 async function runSessionBindCommand(command, harness, conversationKey) {
   const match = SESSION_BIND_COMMAND.exec(command);
   let sessionId = match?.[1];
@@ -846,7 +858,7 @@ async function runSessionBindCommand(command, harness, conversationKey) {
       t('标题：{title}', { title }),
       `ID：${boundSessionId}`,
       t('归档：{archived}', { archived: bound?.archived === true ? t('是') : t('否') }),
-      t('发送 /history 查看最近对话。'),
+      await sessionBindingHint(harness, boundSessionId),
     ].join('\n');
     return commandResult(message, splitWorkspaceCommandMessage(message));
   } catch (error) {
