@@ -8,6 +8,14 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- 飞书上传较大的普通文件和 MP4 时使用保留原文件名的流，避免 multipart 文件字段缺少名称导致上传失败。（#719、#763）
+  Large Feishu files and MP4 uploads use named streams to avoid missing multipart filenames. (#719, #763)
+
+- 微信审批、交互问答和快捷命令及时更新有效回复额度，避免连续审批后提示丢失；重复、缺失和过时的上下文不会重新增加额度。（#772、#774）
+  Weixin renews the reply budget for valid interactive replies and commands, preventing missing approval prompts without crediting repeated, missing or stale contexts. (#772, #774)
+- QQ 私聊开启进度通知后，步骤正文在下一步的工具调用到来时就作为进度发出，不再拖到回合结束与最终答案一起到；步骤正文与工具通知各自独立节流，互不挤占。（#769）
+  QQ private chats with progress notices on now send a step's text as soon as the next step calls a tool, instead of holding it until the turn ends; step text and tool notices pace on independent intervals. (#769)
+
 - 多个聊天共用一个 Session 时，飞书提问和可追溯的后台任务结果只回复发起话题。无法确定唯一收件人时跳过按绑定投递。`/session` 绑定共享会话后会提示历史记录共享及如何用 `/new` 单独开始。（#727）
   Feishu replies and background results with a known origin stay in the initiating chat or topic. Automatic delivery skips ambiguous Session bindings. The `/session` confirmation explains shared history and how to start separately with `/new`. (#727)
 - 飞书富文本消息及其引用现在会保留附件栏中的文件。正文和附件栏重复出现的同一文件只下载一次，以文件形式添加的图片也会保留。（#777）

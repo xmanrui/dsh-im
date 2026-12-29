@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
 
 import { trackOutboundArtifactProviderPromise } from '../shared/semantic/artifact.mjs';
 import { createDeliveryReceipt } from '../shared/semantic/delivery.mjs';
@@ -126,6 +127,22 @@ export function waitForFeishuOperation(operation, { signal, timeoutMs, stage = '
 
 function waitForFileOperation(operation, { stage, ...options }) {
   return waitForFeishuOperation(operation, { ...options, stage: `file ${stage}` });
+}
+
+// The SDK sends a bare Buffer as a multipart field without a filename.
+// Feishu rejects that form around 26 MiB (#719). Stream the verified bytes
+// with a name so the multipart encoder sends a file part.
+function fileUploadBody({ bytes, fileName }) {
+  if (bytes.length < 25 * 1024 * 1024) return bytes;
+  function* chunks() {
+    const size = 64 * 1024;
+    for (let offset = 0; offset < bytes.length; offset += size) {
+      yield bytes.subarray(offset, offset + size);
+    }
+  }
+  const stream = Readable.from(chunks(), { objectMode: false });
+  stream.name = fileName;
+  return stream;
 }
 
 function artifactContent(messageType, resourceKey, fileName) {
@@ -484,7 +501,7 @@ export class VerifiedFeishuChannel {
                 file_type: messageType === 'post' ? 'mp4' : 'stream',
                 file_name: file.fileName,
                 ...(duration === undefined ? {} : { duration }),
-                file: file.bytes,
+                file: fileUploadBody(file),
               },
             });
         trackOutboundArtifactProviderPromise(file, pending);

@@ -347,6 +347,8 @@ export class WeixinHarnessBridge {
   #interactionKeys = new Map();
   // Keep the accepted configuration through the existing queue/reply lifecycle.
   #acceptedMessageIds = new Map();
+  #inboundOrder = 0;
+  #inboundContexts = new WeakMap();
   #approvalTasks = new Set();
   #commandTasks = new Set();
   #approvals;
@@ -457,13 +459,18 @@ export class WeixinHarnessBridge {
       rememberConnectionTestTarget(this.#state, { toUserId: sender });
     }
     const key = conversationKey(sender);
-    const contextToken = nonEmptyString(message?.context_token) ?? undefined;
+    let contextToken = nonEmptyString(message?.context_token) ?? undefined;
     void this.#state.rememberContextToken?.({
       userId: sender,
       contextToken,
       seq: message.seq,
       messageTimeMs: message.create_time_ms ?? weixinMessageTimestampMs(messageId),
     }).catch((error) => this.#logger.warn?.('[dsh-weixin] failed to persist conversation context:', error));
+    // The state store rejects an older provider sequence. Preserve that choice
+    // and tag this accepted message so delayed processing cannot roll it back.
+    if (contextToken) contextToken = this.#state.contextTokenFor?.(sender) ?? contextToken;
+    const inboundOrder = ++this.#inboundOrder;
+    this.#inboundContexts.set(message, { contextToken, inboundOrder });
     const runId = nonEmptyString(message?.run_id) ?? undefined;
     const pending = this.#pendingInteractions.get(key);
     const batchCommand = isBatchInputCommand(commandText);
@@ -480,11 +487,14 @@ export class WeixinHarnessBridge {
           });
       if (result.handled) {
         if (result.kind === 'submit') {
-          return this.#enqueueMessage({
+          const batchMessage = {
             ...message,
             item_list: [{ type: 1, text_item: { text: result.prompt } }],
-          }, messageId, key, { batchSubmission: result });
+          };
+          this.#inboundContexts.set(batchMessage, { contextToken, inboundOrder });
+          return this.#enqueueMessage(batchMessage, messageId, key, { batchSubmission: result });
         }
+        this.#replyOutbox.refresh(sender, contextToken, inboundOrder);
         return this.#finishBatchResult(
           message,
           messageId,
@@ -505,6 +515,7 @@ export class WeixinHarnessBridge {
           ? runModelCommand
           : (isPresetCommand(commandText) ? runPresetCommand : null));
     if (commandRunner) {
+      this.#replyOutbox.refresh(sender, contextToken, inboundOrder);
       let task;
       task = this.#processFastCommand(
         message,
@@ -548,6 +559,7 @@ export class WeixinHarnessBridge {
       send: (text) => this.#send(sender, text, contextToken, runId),
     });
     if (approval) {
+      this.#replyOutbox.refresh(sender, contextToken, inboundOrder);
       let task;
       task = approval.process(async () => {
           if (this.#state.hasSeen(messageId)) return false;
@@ -567,6 +579,7 @@ export class WeixinHarnessBridge {
       return this.#enqueueMessage(message, messageId, key);
     }
     if (pending) {
+      this.#replyOutbox.refresh(sender, contextToken, inboundOrder);
       if (canClaimInteractionReply(message, pending)) {
         pending.claimedReplyMessageId = messageId;
       }
@@ -827,7 +840,7 @@ export class WeixinHarnessBridge {
       this.#status.messagesReceived += 1;
       this.#status.lastMessageAt = new Date().toISOString();
     }
-    const contextToken = typeof message.context_token === 'string' ? message.context_token : undefined;
+    const { contextToken, inboundOrder } = this.#inboundContexts.get(message) ?? {};
     const runId = typeof message.run_id === 'string' ? message.run_id : undefined;
     let batchSettled = batchSubmission === null;
     let promptRecorded = false;
@@ -837,7 +850,7 @@ export class WeixinHarnessBridge {
       const hasImages = hasInboundImages(promptMessage);
       const hasFiles = hasInboundFiles(promptMessage);
       const hasReply = hasReplyReference(promptMessage);
-      const resumed = this.#replyOutbox.resume(sender, contextToken);
+      const resumed = this.#replyOutbox.resume(sender, contextToken, inboundOrder);
       if (resumed) {
         try {
           await resumed.sending;
@@ -1233,7 +1246,9 @@ export class WeixinHarnessBridge {
       return this.#approvals.handleRequested(interaction, {
         key,
         actor,
-        send: (text) => this.#send(actor, text, contextToken, runId),
+        send: (text) => this.#send(
+          actor, text, this.#replyOutbox.contextToken(actor) ?? contextToken, runId,
+        ),
       });
     }
     if (interaction?.kind !== 'question') return;
@@ -1330,7 +1345,7 @@ export class WeixinHarnessBridge {
     const presentation = this.#send(
       pending.actor,
       harnessQuestionText(question, pending.index, pending.questions.length),
-      pending.contextToken,
+      this.#replyOutbox.contextToken(pending.actor) ?? pending.contextToken,
       pending.runId,
     ).then(() => {
       pending.needsPresentation = false;
@@ -1411,7 +1426,7 @@ export class WeixinHarnessBridge {
     diagnostic,
   } = {}) {
     if (stopTyping) await this.#stopTyping();
-    contextToken ??= this.#state.contextTokenFor?.(toUserId);
+    contextToken = this.#replyOutbox.contextToken(toUserId) ?? contextToken ?? this.#state.contextTokenFor?.(toUserId);
     const providerMessageIds = [];
     const chunks = splitWeixinText(text, this.#maxMessageChars);
     for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
