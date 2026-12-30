@@ -22,6 +22,8 @@ This file records the notable changes in each dsh-im release. Its format follows
   Feishu rich text messages and quoted replies now retain files from the attachment list, including pictures attached as files. A file also listed inline is downloaded only once. (#777)
 - Agent Mail 现在能识别不带尖括号的 Message-ID，避免漏投邮件和反复读取同一封邮件。发出的回复也使用统一格式，方便后续来信接续原会话。（#773）
   Agent Mail now accepts Message-IDs without angle brackets, preventing skipped deliveries and repeated downloads. Sent replies use the same ID format so follow-ups can rejoin the original thread. (#773)
+- 飞书会话已绑定的聊天在回复完成后不再重复收到「任务完成」推送卡；其他关注该会话的聊天仍会收到通知。
+  Feishu chats bound to a watched session no longer receive a duplicate completion card after their own turn; other watching chats still receive the notification.
 
 ## [5.16.2] - 2026-12-29
 

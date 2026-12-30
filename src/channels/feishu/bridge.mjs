@@ -4457,12 +4457,18 @@ export class FeishuHarnessBridge {
     );
   }
 
+  /** Conversation keys whose in-flight IM ask owns this session. */
+  #imTurnKeysFor(sessionId) {
+    const keys = new Set();
+    for (const key of this.#imTurnKeys) {
+      if (this.#state.sessionFor?.(key) === sessionId) keys.add(key);
+    }
+    return keys;
+  }
+
   /** True while this bridge owns the IM ask; capture before queuing events. */
   #isImTurn(sessionId) {
-    for (const key of this.#imTurnKeys) {
-      if (this.#state.sessionFor?.(key) === sessionId) return true;
-    }
-    return false;
+    return this.#imTurnKeysFor(sessionId).size > 0;
   }
 
   #beginImTurn(key) { this.#imTurnKeys.add(key); }
@@ -5002,6 +5008,12 @@ export class FeishuHarnessBridge {
       ? this.#harness.imInputOrigin?.(sessionId, source.rpcId) : null;
     const origin = this.#imOrigins.observe(sessionId, event, input);
     const imOwned = Boolean(origin) || this.#isImTurn(sessionId);
+    const imOwnedKeys = this.#imTurnKeysFor(sessionId);
+    // A registered background job carries its own verified IM route, which
+    // can outlive the ask that started it. Treat that route as owned by the
+    // turn too, so the watch completion card does not duplicate the delivered
+    // job result.
+    if (origin?.route?.key) imOwnedKeys.add(origin.route.key);
     if (this.#sessionSyncTargetsFor) {
       void this.#queueEventTask(sessionId, () => this.#feedSessionSyncTurn(sessionId, event, imOwned));
     }
@@ -5023,12 +5035,12 @@ export class FeishuHarnessBridge {
       const hasFailedDelivery = keys
         .some((key) => this.#failedWatchSeqs.has(`${key}\0${sessionId}`));
       if (needsBaseline || hasFailedDelivery) await this.#compensateSession(sessionId);
-      await this.#deliverCompletion(sessionId, event);
+      await this.#deliverCompletion(sessionId, event, { imOwnedKeys });
       await this.#deferred.onEvent({ sessionId, event });
     });
   }
 
-  async #deliverCompletion(sessionId, event, { keys: targetKeys = null } = {}) {
+  async #deliverCompletion(sessionId, event, { keys: targetKeys = null, imOwnedKeys = null } = {}) {
     if (this.#signal?.aborted || typeof this.#state?.keysWatching !== 'function') return;
     const reason = event?.data?.reason?.kind ?? event?.data?.reason ?? null;
     const keys = targetKeys ?? this.#state.keysWatching(sessionId);
@@ -5047,6 +5059,27 @@ export class FeishuHarnessBridge {
         || watchNeedsBaseline(entry)
         || (validLastSeq(entry.lastSeq) && entry.lastSeq >= event.seq)
         || (validEventSeq(failedSeq) && event.seq > failedSeq)) continue;
+      if (imOwnedKeys?.has(key)) {
+        // The conversation that started this IM turn already receives the
+        // turn's reply and step cards through its ask. Pushing a completion
+        // card back into the same chat duplicates the result, and the card's
+        // "bind this session to continue" hint would be wrong because the
+        // conversation is bound. Keep the watermark moving so reconnect
+        // compensation cannot deliver this turn later.
+        try {
+          const current = this.#state.watchEntry?.(key, sessionId);
+          if (current
+            && current.chatId === entry.chatId
+            && !watchNeedsBaseline(current)
+            && !(validLastSeq(current.lastSeq) && current.lastSeq >= event.seq)) {
+            await this.#state.setWatch(key, { ...current, lastSeq: event.seq });
+            if (failedSeq === event.seq) this.#failedWatchSeqs.delete(deliveryKey);
+          }
+        } catch (error) {
+          this.#logger.warn?.('[dsh-feishu] completion watermark update failed:', error.message);
+        }
+        continue;
+      }
       try {
         // Re-derive topic intent at delivery time: the push may outlive the
         // bounded in-memory anchor cache, but the conversation key still tells
