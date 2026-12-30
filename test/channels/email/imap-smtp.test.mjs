@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { ImapFlow } from 'imapflow';
 
-import { EmailRuntime } from '../../../src/channels/email/email-runtime.mjs';
+import { EmailRuntime, normalizeEmail } from '../../../src/channels/email/email-runtime.mjs';
 import { EmailStateStore } from '../../../src/channels/email/state-store.mjs';
 import { ImapSmtpTransport } from '../../../src/channels/email/transports/imap-smtp.mjs';
 
@@ -18,7 +18,7 @@ const disconnected = () => Object.assign(new Error('Connection closed'), { code:
 // Replace network commands only; use ImapFlow's real close(), usable flag and
 // events so the transport exercises the same lifecycle as a dropped socket.
 function mockMailbox(t) {
-  const mailbox = { clients: [], uids: [], connectError: null, openError: null, bodyError: null };
+  const mailbox = { clients: [], uids: [], connectError: null, openError: null, bodyError: null, noMessageId: false };
   function requireConnection(client) {
     if (!client.usable) throw disconnected();
   }
@@ -52,7 +52,7 @@ function mockMailbox(t) {
     }
     return { source: Buffer.from([
       'From: user@example.com', 'To: bot@example.com',
-      `Message-ID: <mail-${uid}@example.com>`, `Subject: Mail ${uid}`,
+      ...(mailbox.noMessageId ? [] : [`Message-ID: <mail-${uid}@example.com>`]), `Subject: Mail ${uid}`,
       '', `body ${uid}`,
     ].join('\r\n')) };
   });
@@ -112,6 +112,77 @@ test('IMAP propagates body-fetch failures so polling cannot skip an unread messa
   mailbox.bodyError = null;
   const messages = await transport.listMessages({ afterUid: 239 });
   assert.deepEqual(messages.map((message) => message.uid), [240, 241]);
+});
+
+test('IMAP gives mail without a Message-ID a stable UID-based id and keeps real ones', async (t) => {
+  const mailbox = mockMailbox(t);
+  const transport = new ImapSmtpTransport({ config });
+  t.after(() => transport.disconnect());
+  mailbox.uids.push(240);
+
+  mailbox.noMessageId = true;
+  const first = await transport.listMessages({ afterUid: 239 });
+  const again = await transport.listMessages({ afterUid: 239 });
+  assert.equal(first[0].messageId, '<imap-uid-240@dsh-im.local>', 'a missing Message-ID is synthesized');
+  assert.equal(again[0].messageId, first[0].messageId, 'the synthesized id is stable');
+  assert.ok(normalizeEmail(first[0], { address: config.address }), 'the mail survives normalization');
+
+  mailbox.noMessageId = false;
+  const [real] = await transport.listMessages({ afterUid: 239 });
+  assert.equal(real.messageId, '<mail-240@example.com>');
+});
+
+test('IMAP keeps synthesized ids of different UIDVALIDITY generations apart', async (t) => {
+  const mailbox = mockMailbox(t);
+  const transport = new ImapSmtpTransport({ config });
+  t.after(() => transport.disconnect());
+  mailbox.uids.push(240);
+  mailbox.noMessageId = true;
+  await transport.connect();
+  // Real ImapFlow exposes the selected mailbox with a BigInt uidValidity.
+  mailbox.clients[0].mailbox = { uidValidity: 7n };
+
+  const [mail] = await transport.listMessages({ afterUid: 239 });
+  assert.equal(mail.messageId, '<imap-uid-7-240@dsh-im.local>');
+});
+
+test('email polling delivers mail without a Message-ID once and moves the cursor past it', async (t) => {
+  const mailbox = mockMailbox(t);
+  mailbox.noMessageId = true;
+  mailbox.uids.push(239);
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-email-no-message-id-'));
+  const state = await new EmailStateStore(join(dir, 'state.json')).load();
+  const transport = new ImapSmtpTransport({ config });
+  const asks = [];
+  t.mock.method(transport, 'sendReply', async () => {});
+  const runtime = new EmailRuntime({
+    config: { platformId: config.address, transport: 'imap-smtp', allowedSenders: ['user@example.com'] },
+    state,
+    harness: {
+      ensureRunning: async () => {},
+      sessionExists: async (sessionId) => Boolean(sessionId),
+      createSession: async () => 'email-test-session',
+      ask: async (_sessionId, text) => { asks.push(text); return { answer: 'done', artifacts: [] }; },
+    },
+    logger: { warn() {}, info() {}, error() {}, log() {} },
+    pollIntervalMs: 20,
+    createApi: () => transport,
+  });
+  t.after(async () => {
+    await runtime.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  await runtime.start();
+  mailbox.uids.push(240);
+  await waitFor(() => state.cursor() === 240 && asks.length === 2, 'the mail without a Message-ID was not delivered');
+  assert.match(asks[0], /body 239/);
+  assert.match(asks[1], /body 240/);
+  assert.ok(state.hasSeen('<imap-uid-240@dsh-im.local>'));
+
+  const checked = runtime.status.lastCheckedAt;
+  await waitFor(() => runtime.status.lastCheckedAt > checked, 'polling stopped');
+  assert.equal(asks.length, 2, 'a later poll must not deliver the mail again');
 });
 
 async function waitFor(predicate, message) {

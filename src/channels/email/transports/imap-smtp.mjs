@@ -121,6 +121,13 @@ export class ImapSmtpTransport {
       // Carry the UID alongside the parsed mail: it is the polling cursor and
       // is not part of the RFC822 source.
       parsed.uid = uid;
+      // Forwarded mail may omit Message-ID; without one it would be dropped
+      // and the cursor never move past it, so synthesize a stable UID-based id.
+      // A UID is only unique within one UIDVALIDITY, so that is part of the id.
+      if (!parsed.messageId) {
+        const validity = this.#imap.mailbox?.uidValidity;
+        parsed.messageId = `<imap-uid-${validity ? `${validity}-` : ''}${uid}@dsh-im.local>`;
+      }
       found.push(parsed);
     }
     await this.#imap.mailboxOpen(mailbox, { readOnly: false }).catch(() => {});

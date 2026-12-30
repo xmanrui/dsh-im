@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- IMAP/SMTP 邮箱现在能接收缺少 Message-ID 的邮件（例如企业邮箱自动转发的邮件），并按 IMAP UID 生成稳定的编号，避免邮件被静默丢弃、轮询游标卡住。（#783）
+  The IMAP/SMTP mailbox now accepts mail without a Message-ID, such as auto-forwarded mail, using a stable ID derived from the IMAP UID, so it is no longer dropped silently with the polling cursor stuck. (#783)
+
 ## [5.16.3] - 2026-12-30
 
 ### Fixed / 修复
