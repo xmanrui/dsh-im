@@ -665,14 +665,14 @@ export class QqHarnessBridge {
       .then(() => { message.groupHistory = normalized.groupHistory; return this.#accept(message); });
   }
 
-  #accept(message) {
+  async #accept(message) {
     if (this.#signal?.aborted) return Promise.resolve();
     const messageId = nonEmptyString(message?.messageId);
     const sender = nonEmptyString(message?.senderId);
     if (!messageId || !sender || message?.senderIsBot === true
-      || !['c2c', 'group'].includes(message?.kind)
-      || this.#state.hasSeen(messageId)
-      || this.#acceptedMessageIds.has(messageId)) return Promise.resolve();
+      || !['c2c', 'group'].includes(message?.kind)) return;
+    if (this.#contextEnhancement?.refresh) await this.#contextEnhancement.refresh();
+    if (this.#signal?.aborted || this.#state.hasSeen(messageId) || this.#acceptedMessageIds.has(messageId)) return;
     message = normalizeQqMentions(message, new Set([this.#bot.appId]));
     const key = conversationKey(message);
     const addressed = isQqMessageAddressed(message);

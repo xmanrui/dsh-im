@@ -155,7 +155,11 @@ export async function createProductionController(ctx, config = {}, internals = {
         harness: workspaceScope.harness,
         state: workspaceScope.state,
         groupHistory: internals.groupHistory ?? getGroupHistoryStore(ctx, config),
-        contextEnhancement: { botId, getSettings: () => workspaces.contextEnhancementFor(botId) },
+        contextEnhancement: {
+          botId,
+          refresh: () => workspaces.refreshContextEnhancement(botId),
+          getSettings: () => workspaces.contextEnhancementFor(botId),
+        },
         accessPolicy: accessPolicyProvider(workspaces, botId, {
           channel: 'qq', config: botConfig,
         }),
