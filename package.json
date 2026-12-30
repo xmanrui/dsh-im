@@ -77,6 +77,261 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "dsh": {
+      "dataDirsVersion": 2,
+      "dataDirs": [
+        {
+          "id": "dsh-im-sidebar",
+          "root": "dshHome",
+          "path": "integrations/dsh-im",
+          "role": "config",
+          "label": {
+            "zh": "IM 侧边栏设置",
+            "en": "IM sidebar settings"
+          },
+          "exclude": [
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-feishu",
+          "root": "dshHome",
+          "path": "integrations/dsh-feishu",
+          "role": "config",
+          "label": {
+            "zh": "飞书通道数据与群聊历史",
+            "en": "Feishu channel data & history"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-qq",
+          "root": "dshHome",
+          "path": "integrations/dsh-qq",
+          "role": "config",
+          "label": {
+            "zh": "QQ 通道数据与群聊历史",
+            "en": "QQ channel data & history"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-wecom",
+          "root": "dshHome",
+          "path": "integrations/dsh-wecom",
+          "role": "config",
+          "label": {
+            "zh": "企业微信通道数据",
+            "en": "WeCom channel data"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-wecom-app",
+          "root": "dshHome",
+          "path": "integrations/dsh-wecom-app",
+          "role": "config",
+          "label": {
+            "zh": "企业微信自建应用数据",
+            "en": "WeCom App channel data"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-dingtalk",
+          "root": "dshHome",
+          "path": "integrations/dsh-dingtalk",
+          "role": "config",
+          "label": {
+            "zh": "钉钉通道数据",
+            "en": "DingTalk channel data"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-weixin",
+          "root": "dshHome",
+          "path": "integrations/dsh-weixin",
+          "role": "config",
+          "label": {
+            "zh": "微信通道数据",
+            "en": "WeChat channel data"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-telegram",
+          "root": "dshHome",
+          "path": "integrations/dsh-telegram",
+          "role": "config",
+          "label": {
+            "zh": "Telegram 通道数据",
+            "en": "Telegram channel data"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-discord",
+          "root": "dshHome",
+          "path": "integrations/dsh-discord",
+          "role": "config",
+          "label": {
+            "zh": "Discord 通道数据",
+            "en": "Discord channel data"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-slack",
+          "root": "dshHome",
+          "path": "integrations/dsh-slack",
+          "role": "config",
+          "label": {
+            "zh": "Slack 通道数据",
+            "en": "Slack channel data"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-matrix",
+          "root": "dshHome",
+          "path": "integrations/dsh-matrix",
+          "role": "config",
+          "label": {
+            "zh": "Matrix 通道数据",
+            "en": "Matrix channel data"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-office",
+          "root": "dshHome",
+          "path": "integrations/dsh-office",
+          "role": "config",
+          "label": {
+            "zh": "Office 通道数据",
+            "en": "Office channel data"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-email",
+          "root": "dshHome",
+          "path": "integrations/dsh-email",
+          "role": "config",
+          "label": {
+            "zh": "Email 通道数据",
+            "en": "Email channel data"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-whatsapp",
+          "root": "dshHome",
+          "path": "integrations/dsh-whatsapp",
+          "role": "config",
+          "label": {
+            "zh": "WhatsApp 通道数据",
+            "en": "WhatsApp channel data"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        },
+        {
+          "id": "dsh-im-imessage",
+          "root": "dshHome",
+          "path": "integrations/dsh-imessage",
+          "role": "config",
+          "label": {
+            "zh": "iMessage 通道数据",
+            "en": "iMessage channel data"
+          },
+          "exclude": [
+            "*credential*",
+            "*secret*",
+            "*token*",
+            "*.lock",
+            "*.tmp*"
+          ]
+        }
+      ],
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
