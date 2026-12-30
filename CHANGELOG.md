@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- DSH 0.4.1-alpha.1 起 PTC（智能体模式）成为默认会话模式：`run_code` 内分发的工具现在以真实工具名（如 `bash`、`read`）推送进度，不再只显示外层的 `run_code`；外层包装调用不再单独占一条进度通知。
+  DSH 0.4.1-alpha.1 makes PTC (Agent Mode) the default session mode: tools dispatched inside `run_code` now report their real tool names (e.g. `bash`, `read`) in progress updates instead of only the outer `run_code`, and the wrapper no longer consumes a progress notice.
+
 ## [5.16.3] - 2026-12-30
 
 ### Fixed / 修复
