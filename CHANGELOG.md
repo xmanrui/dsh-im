@@ -6,20 +6,20 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+## [5.16.3] - 2026-12-30
+
 ### Fixed / 修复
 
-- 飞书上传较大的普通文件和 MP4 时使用保留原文件名的流，避免 multipart 文件字段缺少名称导致上传失败。（#719、#763）
-  Large Feishu files and MP4 uploads use named streams to avoid missing multipart filenames. (#719, #763)
-
-- 微信审批、交互问答和快捷命令及时更新有效回复额度，避免连续审批后提示丢失；重复、缺失和过时的上下文不会重新增加额度。（#772、#774）
-  Weixin renews the reply budget for valid interactive replies and commands, preventing missing approval prompts without crediting repeated, missing or stale contexts. (#772, #774)
-- QQ 私聊开启进度通知后，步骤正文在下一步的工具调用到来时就作为进度发出，不再拖到回合结束与最终答案一起到；步骤正文与工具通知各自独立节流，互不挤占。（#769）
-  QQ private chats with progress notices on now send a step's text as soon as the next step calls a tool, instead of holding it until the turn ends; step text and tool notices pace on independent intervals. (#769)
-
-- 多个聊天共用一个 Session 时，飞书提问和可追溯的后台任务结果只回复发起话题。无法确定唯一收件人时跳过按绑定投递。`/session` 绑定共享会话后会提示历史记录共享及如何用 `/new` 单独开始。（#727）
+- 飞书上传 25 MiB 及以上的普通文件和 MP4 时会保留原文件名，避免因上传请求缺少文件名而失败。（#719、#763）
+  Feishu preserves the filename when uploading files and MP4 videos of 25 MiB or more, preventing errors caused by missing filenames. (#719, #763)
+- 飞书富文本消息及其引用会保留附件栏中的文件，包括以文件形式添加的图片。正文和附件栏中重复出现的同一文件只下载一次。（#777）
+  Feishu rich text messages and quoted replies retain attachments, including pictures sent as files. A file listed both inline and as an attachment downloads only once. (#777)
+- 多个聊天共用一个 Session 时，飞书提问的回复和可追溯的后台任务结果只发回原话题。无法确定唯一收件人时，插件会跳过按绑定投递。用 `/session` 绑定共享会话时会提示历史记录共享，并说明如何用 `/new` 单独开始。（#727）
   Feishu replies and background results with a known origin stay in the initiating chat or topic. Automatic delivery skips ambiguous Session bindings. The `/session` confirmation explains shared history and how to start separately with `/new`. (#727)
-- 飞书富文本消息及其引用现在会保留附件栏中的文件。正文和附件栏重复出现的同一文件只下载一次，以文件形式添加的图片也会保留。（#777）
-  Feishu rich text messages and quoted replies now retain files from the attachment list, including pictures attached as files. A file also listed inline is downloaded only once. (#777)
+- 微信会在收到有效的审批回复、问题回答和快捷命令后更新回复额度，避免连续审批时漏发提示。重复、缺失或过时的上下文不会增加额度。（#772、#774）
+  Weixin renews the reply budget for valid approval responses, answers and quick commands so prompts keep arriving during consecutive approvals. Repeated, missing or stale contexts do not increase the budget. (#772, #774)
+- QQ 私聊开启进度通知后，下一步调用工具时就会发出上一步的正文。步骤正文和工具通知分别控制发送间隔，互不影响。（#769）
+  QQ private chats with progress notices enabled now send the previous step’s text when the next tool call starts. Step text and tool notices have separate rate limits. (#769)
 - Agent Mail 现在能识别不带尖括号的 Message-ID，避免漏投邮件和反复读取同一封邮件。发出的回复也使用统一格式，方便后续来信接续原会话。（#773）
   Agent Mail now accepts Message-IDs without angle brackets, preventing skipped deliveries and repeated downloads. Sent replies use the same ID format so follow-ups can rejoin the original thread. (#773)
 
@@ -2496,7 +2496,8 @@ Thanks to [@Dong09](https://github.com/Dong09) for the Matrix conversation-conte
 - 改进 npm 发布包结构，保留 CLI 入口并避免安装脚本拦截。
   Improved npm package contents to preserve the CLI entry point and avoid install-script blocking.
 
-[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.16.2...HEAD
+[Unreleased]: https://github.com/xmanrui/dsh-im/compare/v5.16.3...HEAD
+[5.16.3]: https://github.com/xmanrui/dsh-im/compare/v5.16.2...v5.16.3
 [5.16.2]: https://github.com/xmanrui/dsh-im/compare/v5.16.1...v5.16.2
 [5.16.1]: https://github.com/xmanrui/dsh-im/compare/v5.16.0...v5.16.1
 [5.16.0]: https://github.com/xmanrui/dsh-im/compare/v5.15.0...v5.16.0
