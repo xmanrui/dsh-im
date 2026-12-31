@@ -131,6 +131,17 @@ test('owned non-archive blocking retains TURN_BLOCKED and successful replies bea
   assert.equal(await success.ask(), '正常回复');
 });
 
+test('a blocked end after a federated harness answer resolves with that answer', async () => {
+  const f = fixture();
+  // dsh-harness-together logs every settled external turn as blocked.
+  f.onPrompt = () => f.events.push(event(1, 'turn/start', { turn: 1 }),
+    event(2, 'user/message', { turn: 1, source: { rpcId: f.prompt } }),
+    event(3, 'assistant/message', { turn: 1, step: 1, message: { role: 'assistant',
+      source: { kind: 'model', provider: 'federated/zcode' }, content: [{ type: 'text', text: '外部引擎的回答' }] } }),
+    event(4, 'turn/end', { turn: 1, reason: { kind: 'blocked' } }));
+  assert.equal(await f.ask(), '外部引擎的回答');
+});
+
 test('unowned blocked events only trigger one recheck and never claim another request', async () => {
   const f = fixture();
   f.events.push(event(8, 'turn/end', { turn: 1, reason: 'blocked' }));

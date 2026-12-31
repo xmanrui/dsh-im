@@ -24,14 +24,14 @@ function textDelta(seq, { turn = 1, step = 0, index = 0, text }) {
   };
 }
 
-function assistantMessage(seq, { turn = 1, step, text }) {
+function assistantMessage(seq, { turn = 1, step, text, source } = {}) {
   return {
     type: 'assistant/message',
     seq,
     data: {
       turn,
       ...(step === undefined ? {} : { step }),
-      message: { content: [{ type: 'text', text }] },
+      message: { ...(source === undefined ? {} : { source }), content: [{ type: 'text', text }] },
     },
   };
 }
@@ -268,3 +268,60 @@ for (const reason of [{ kind: 'error' }, { kind: 'cancelled' }, { kind: 'complet
     assert.equal(tracker.answer, '');
   });
 }
+
+// dsh-harness-together closes every settled external turn with a pre-step
+// reject, which the Harness logs as `blocked` after the engine has answered.
+const FEDERATED_SOURCE = { kind: 'model', provider: 'federated/zcode' };
+const turnEnd = (seq, { turn = 1, reason = { kind: 'blocked' } } = {}) => (
+  { type: 'turn/end', seq, data: { turn, reason } });
+
+test('a blocked end after a federated harness answer completes the turn', () => {
+  const tracker = new HarnessReplyTracker({ promptRpcId: PROMPT_RPC_ID, finalAnswerOnly: true });
+  tracker.consumeAll(turnPrefix());
+  const updates = tracker.consumeAll([
+    assistantMessage(3, { step: 1, text: '外部引擎的回答', source: FEDERATED_SOURCE }),
+    turnEnd(4),
+  ], { live: true });
+  assert.equal(tracker.finished, true);
+  assert.deepEqual(tracker.reason, { kind: 'completed' });
+  assert.equal(tracker.finalAnswer, '外部引擎的回答');
+  assert.deepEqual(updates.filter((update) => update.type === 'turn-end')
+    .map((update) => update.reason), [{ kind: 'completed' }]);
+});
+
+test('a block without a federated answer on the tracked turn stays blocked', () => {
+  const native = new HarnessReplyTracker({ promptRpcId: PROMPT_RPC_ID });
+  native.consumeAll([...turnPrefix(),
+    assistantMessage(3, { step: 1, text: '本机模型的回答', source: { kind: 'model', provider: 'deepseek-api' } }),
+    turnEnd(4)]);
+  assert.deepEqual(native.reason, { kind: 'blocked' });
+
+  const unanswered = new HarnessReplyTracker({ promptRpcId: PROMPT_RPC_ID });
+  unanswered.consumeAll([...turnPrefix(), turnEnd(3)]);
+  assert.deepEqual(unanswered.reason, { kind: 'blocked' });
+});
+
+test('a federated answer from an earlier turn does not settle a later block', () => {
+  const tracker = new HarnessReplyTracker({ promptRpcId: PROMPT_RPC_ID });
+  tracker.consumeAll([
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { turn: 1, source: { rpcId: 'web-request' } } },
+    assistantMessage(3, { turn: 1, step: 1, text: '上一轮的回答', source: FEDERATED_SOURCE }),
+    turnEnd(4, { reason: { kind: 'completed' } }),
+    { type: 'turn/start', seq: 5, data: { turn: 2 } },
+    { type: 'user/message', seq: 6, data: { turn: 2, source: { rpcId: PROMPT_RPC_ID } } },
+    turnEnd(7, { turn: 2 }),
+  ]);
+  assert.equal(tracker.turn, 2);
+  assert.deepEqual(tracker.reason, { kind: 'blocked' });
+});
+
+test('a federated answer leaves other end reasons unchanged', () => {
+  for (const reason of [{ kind: 'error' }, { kind: 'aborted' }, { kind: 'max-tokens' }, 'blocked']) {
+    const tracker = new HarnessReplyTracker({ promptRpcId: PROMPT_RPC_ID });
+    tracker.consumeAll([...turnPrefix(),
+      assistantMessage(3, { step: 1, text: '外部引擎的回答', source: FEDERATED_SOURCE }),
+      { type: 'turn/end', seq: 4, data: { turn: 1, reason } }]);
+    assert.deepEqual(tracker.reason, reason === 'blocked' ? 'completed' : reason);
+  }
+});
