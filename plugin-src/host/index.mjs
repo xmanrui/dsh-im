@@ -232,7 +232,7 @@ export function createImHostPlugin(internals = {}) {
       await registerChannel(ctx);
     }
     if (typeof ctx?.inject === 'function') {
-      ctx.inject(['tools', 'systemPrompt'], (artifactCtx) => {
+      ctx.inject(['tools', 'systemPrompt', 'agents'], (artifactCtx) => {
         installImAgentTools(artifactCtx, deliveryService);
       });
     } else {
