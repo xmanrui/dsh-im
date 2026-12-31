@@ -1566,6 +1566,15 @@ export class QqHarnessBridge {
       // The newest per-step assistant text, held back from #pushProgress; see
       // the assistant-message branch of onUpdate below.
       let heldStepText = null;
+      // Progress lines go out one at a time and the final answer waits for
+      // them, so a later reply can never overtake an earlier progress line.
+      let progressTail = null;
+      const pushProgress = (text, kind = 'tool') => {
+        const run = () => this.#pushProgress(target, key, text, kind);
+        progressTail = (progressTail === null ? run() : progressTail.then(run, run))
+          .catch(() => undefined);
+        return progressTail;
+      };
       let answer;
       let artifacts = [];
       try {
@@ -1637,19 +1646,29 @@ export class QqHarnessBridge {
                 // (a step that only calls tools would leave it held until the
                 // final answer, which arrives at turn end).
                 if (heldStepText !== null) {
-                  void this.#pushProgress(target, key, heldStepText, 'step');
+                  pushProgress(heldStepText, 'step');
                   heldStepText = null;
                 }
                 const label = nonEmptyString(update.name) ?? t('工具');
-                void this.#pushProgress(target, key, t('🔧 正在执行：{name}', { name: label }));
+                pushProgress(t('🔧 正在执行：{name}', { name: label }));
               }
-              // Another step confirms that the previous message was intermediate.
-              // Hold the newest one so the final Markdown answer is sent only once.
               if (update.type === 'assistant-message') {
+                // Another step confirms that the previous message was intermediate.
                 if (heldStepText !== null) {
-                  void this.#pushProgress(target, key, heldStepText, 'step');
+                  pushProgress(heldStepText, 'step');
+                  heldStepText = null;
                 }
-                heldStepText = nonEmptyString(update.text) ?? null;
+                const text = nonEmptyString(update.text) ?? null;
+                // A step that also calls tools cannot be the final answer, so
+                // its prose is progress and goes out right away. Holding it
+                // until the next update would delay it for the whole tool call
+                // whenever tool notices are hidden and no tool update arrives.
+                if (text !== null && update.intermediate === true) {
+                  pushProgress(text, 'step');
+                } else {
+                  // Hold the newest one so the final Markdown answer is sent only once.
+                  heldStepText = text;
+                }
               }
             },
             onInteraction: (interaction) => this.#handleInteraction(interaction, {
@@ -1665,7 +1684,8 @@ export class QqHarnessBridge {
         }));
         // Only release the last step if there is no final text to deliver.
         if (!nonEmptyString(answer) && heldStepText !== null) {
-          void this.#pushProgress(target, key, heldStepText, 'step');
+          pushProgress(heldStepText, 'step');
+          heldStepText = null;
         }
         if (batchSubmission) {
           this.#batchInputs.complete(key, batchSubmission.token);
@@ -1677,6 +1697,8 @@ export class QqHarnessBridge {
           this.#approvals.closeRoute(key),
         ]);
       }
+      // The final answer must not overtake a progress line still being sent.
+      await progressTail;
       this.#signal?.throwIfAborted();
       const answerText = answerTextForDelivery(answer, artifacts);
       const displayAnswer = toolErrors.length > 0 && this.#state.includesToolProgressNotices?.()

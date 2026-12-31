@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- QQ 私聊开启进度通知后，带有工具调用的步骤正文会立即作为进度发出，不再因为关闭「工具步骤」推送而攒到回合结束；进度消息逐条排队发送，最终答案不会抢在它们前面。
+  QQ private chats with progress notices on send a step's prose right away once it is known to be intermediate, even with tool-step updates hidden; progress lines are sent in order and the final answer waits for them.
+
 ## [5.16.3] - 2026-12-30
 
 ### Fixed / 修复
