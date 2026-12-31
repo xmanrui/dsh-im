@@ -1771,6 +1771,7 @@ test('QQ releases a step text as soon as the next step only calls tools', async 
         assert.deepEqual(sent, []);
         // 下一步只有工具调用、没有正文：正文在这里就要放出，不能攒到回合结束。
         await onUpdate({ type: 'tool', name: 'bash' });
+        await new Promise((resolve) => setImmediate(resolve));
         assert.deepEqual(sent, ['我先看看配置文件在哪。', '🔧 正在执行：bash']);
         await onUpdate({ type: 'tool', name: 'read' });
         return '最终答案';
@@ -1782,6 +1783,80 @@ test('QQ releases a step text as soon as the next step only calls tools', async 
   await bridge.accept(message({ messageId: 'qq-progress-release' }));
 
   assert.deepEqual(sent, ['我先看看配置文件在哪。', '🔧 正在执行：bash']);
+  assert.equal(markdown.length, 1);
+  assert.equal(markdown[0].markdown.content, '最终答案');
+});
+
+test('QQ releases an intermediate step text even when no tool update arrives', async () => {
+  const fixture = stateFixture([['c2c:owner-openid', 'session-progress-intermediate']]);
+  await fixture.state.setToolProgressNotices(true);
+  const sent = [];
+  const markdown = [];
+  const bridge = new QqHarnessBridge({
+    bot: {
+      sendText: async (_target, text) => sent.push(text),
+      send: async (options) => {
+        markdown.push(options);
+        return { message: { id: 'qq-intermediate-markdown' } };
+      },
+    },
+    ownerUserOpenid: 'owner-openid',
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, { onUpdate }) => {
+        // 工具通知关闭时，onUpdate 收不到任何 tool 更新，只有过程正文本身。
+        await onUpdate({ type: 'assistant-message', step: 0, text: '我先看看配置文件在哪。', intermediate: true });
+        assert.deepEqual(sent, ['我先看看配置文件在哪。']);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return '最终答案';
+      },
+    },
+    state: fixture.state,
+  });
+
+  await bridge.accept(message({ messageId: 'qq-progress-intermediate' }));
+
+  assert.deepEqual(sent, ['我先看看配置文件在哪。']);
+  assert.equal(markdown.length, 1);
+  assert.equal(markdown[0].markdown.content, '最终答案');
+});
+
+test('QQ final answer waits for an in-flight step progress line', async () => {
+  const fixture = stateFixture([['c2c:owner-openid', 'session-progress-order']]);
+  await fixture.state.setToolProgressNotices(true);
+  const sent = [];
+  const markdown = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const bridge = new QqHarnessBridge({
+    bot: {
+      sendText: async (_target, text) => {
+        await gate;
+        sent.push(text);
+      },
+      send: async (options) => {
+        markdown.push(options);
+        return { message: { id: 'qq-order-markdown' } };
+      },
+    },
+    ownerUserOpenid: 'owner-openid',
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_session, _text, { onUpdate }) => {
+        await onUpdate({ type: 'assistant-message', step: 0, text: '我先看看。', intermediate: true });
+        return '最终答案';
+      },
+    },
+    state: fixture.state,
+  });
+
+  const turn = bridge.accept(message({ messageId: 'qq-progress-order' }));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  // 过程正文还在发送途中，最终答案不能抢在它前面。
+  assert.equal(markdown.length, 0);
+  release();
+  await turn;
+  assert.deepEqual(sent, ['我先看看。']);
   assert.equal(markdown.length, 1);
   assert.equal(markdown[0].markdown.content, '最终答案');
 });

@@ -438,6 +438,12 @@ function assistantReasoningText(event) {
   return reasoningFromHarnessContent(event?.data?.message?.content);
 }
 
+/** Whether a canonical assistant message also issues tool calls in its step. */
+function assistantMessageCallsTools(event) {
+  const content = event?.data?.message?.content;
+  return Array.isArray(content) && content.some((part) => part?.type === 'tool-call');
+}
+
 /** Aggregate assistant text in stable step/index order for one Harness Turn. */
 export class AssistantTextAccumulator {
   #steps = new Map();
@@ -903,6 +909,10 @@ export class HarnessReplyTracker {
             type: 'assistant-message',
             step,
             text: guardAssistantText(text),
+            // A step that also calls tools is never the final answer; consumers
+            // that show step prose can release it without waiting for the next
+            // update (none arrives while a long tool runs and tool notices are off).
+            ...(assistantMessageCallsTools(event) ? { intermediate: true } : {}),
             ...(live ? { turn: this.#targetTurn } : {}),
           });
         }

@@ -52,6 +52,33 @@ test('split tool tags cannot leak through live previews, canonical steps or fina
   assert.equal(tracker.finalAnswer, '已处理');
 });
 
+test('assistant-message updates flag a step that also calls tools as intermediate', () => {
+  const tracker = new HarnessReplyTracker({ promptRpcId: PROMPT_RPC_ID });
+  const updates = tracker.consumeAll([
+    ...turnPrefix(),
+    {
+      type: 'assistant/message',
+      seq: 3,
+      data: {
+        turn: 1,
+        step: 0,
+        message: {
+          content: [
+            { type: 'text', text: '我先看看配置文件。' },
+            { type: 'tool-call', callId: 'call-1', name: 'bash' },
+          ],
+        },
+      },
+    },
+    assistantMessage(4, { step: 1, text: '最终答案' }),
+  ]);
+  const messages = updates.filter((entry) => entry.type === 'assistant-message');
+  assert.equal(messages[0].text, '我先看看配置文件。');
+  assert.equal(messages[0].intermediate, true);
+  assert.equal(messages[1].text, '最终答案');
+  assert.equal('intermediate' in messages[1], false);
+});
+
 test('HarnessReplyTracker accumulates text deltas across steps', () => {
   const tracker = new HarnessReplyTracker({ promptRpcId: PROMPT_RPC_ID });
 
