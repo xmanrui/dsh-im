@@ -224,6 +224,16 @@ export function createImHostPlugin(internals = {}) {
     } catch (error) {
       logger.error?.('[dsh-im] failed to activate injected-context pairing; prompts keep the inline prefix', error);
     }
+    const { startStorage } = await import('./storage-rpc.mjs');
+    const starting = startStorage(ctx, config, internals);
+    let documentStorage;
+    const guarded = async (method, ...args) => {
+      if (!documentStorage) throw Error('STORAGE_UNAVAILABLE');
+      return documentStorage[method](...args);
+    };
+    const storageConfig = { ...config, documentStorage: {
+      read: key => guarded('read', key), list: prefix => guarded('list', prefix),
+    } };
     if (ctx?.connection?.fetch) {
       if (hostLanguage) {
         try {
@@ -238,7 +248,7 @@ export function createImHostPlugin(internals = {}) {
         logger.error?.('[dsh-im] failed to activate update management; continuing with channels', error);
       }
       try {
-        startSidebarSettings(ctx, { config });
+        startSidebarSettings(ctx, { config: storageConfig });
       } catch (error) {
         logger.error?.('[dsh-im] failed to activate sidebar settings; continuing with channels', error);
       }
@@ -254,17 +264,21 @@ export function createImHostPlugin(internals = {}) {
         logger.error?.('[dsh-im] failed to activate delivery management; continuing with channels', error);
       }
       try {
-        installChannelListRpc(ctx, config.rpcAuthority, { dshHome: config.dshHome });
+        installChannelListRpc(ctx, config.rpcAuthority, storageConfig);
       } catch (error) {
         logger.error?.('[dsh-im] failed to activate channel list; continuing with channels', error);
       }
     }
+    documentStorage = await starting;
+    if (!documentStorage) return;
     const failures = [];
     // Each channel mounts its management RPC before awaiting initialization.
     // Start them together so a slow channel cannot leave later routes absent.
     await Promise.all(channels.map(async ([channel, start]) => {
       try {
-        await start(ctx, channelConfig(config, channel, deliveryService));
+        const options = channelConfig(config, channel, deliveryService);
+        Object.defineProperty(options, 'documentStorage', { value: documentStorage });
+        await start(ctx, options);
       } catch (error) {
         failures.push(error);
         logger.error?.(`[dsh-im] failed to activate ${channel}; continuing with the remaining channels`, error);

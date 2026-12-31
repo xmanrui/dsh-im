@@ -33,19 +33,33 @@ export class StateStore {
   #writeQueue = Promise.resolve();
   #deferred = deferredStateAccess(() => this.#state, () => this.#persist());
 
-  constructor(path) {
+  #document;
+
+  constructor(path, options) {
+    this.#document = channelDocument(options);
     this.#path = path;
-    // The navigation ring is a view over this store's state, shared with the
-    // channels that inherit `ConversationStateStore`.
     Object.assign(this, createSessionRingSupport({
       state: () => this.#state,
       persist: () => this.#persist(),
     }));
   }
 
+  drain() { return this.#writeQueue; }
+
+  async remove() {
+    await this.drain();
+    if (this.#document) return this.#document.delete();
+    await rm(this.#path, { force: true });
+  }
+
   async load() {
+    const remote = await this.#document?.read();
+    if (remote === null) {
+      await this.#persist();
+      return this;
+    }
     try {
-      const parsed = JSON.parse(await readFile(this.#path, 'utf8'));
+      const parsed = remote ?? JSON.parse(await readFile(this.#path, 'utf8'));
       this.#state = {
         version: 1,
         sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
@@ -121,11 +135,7 @@ export class StateStore {
 
   async markSeen(messageId) {
     if (this.hasSeen(messageId)) return;
-    this.#state.seenMessageIds.push(messageId);
-    if (this.#state.seenMessageIds.length > 1000) {
-      this.#state.seenMessageIds.splice(0, this.#state.seenMessageIds.length - 1000);
-    }
-    await this.#persist();
+    await this.#persist(messageId);
   }
 
   snapshot() {
@@ -232,15 +242,26 @@ export class StateStore {
     await this.#persist();
   }
 
-  async #persist() {
-    const snapshot = JSON.stringify(this.#state, null, 2) + '\n';
+  async #persist(messageId) {
+    const draft = structuredClone(this.#state);
     const operation = this.#writeQueue.then(async () => {
-      await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
-      const temporary = `${this.#path}.tmp`;
-      await writeFile(temporary, snapshot, { encoding: 'utf8', mode: 0o600 });
-      await rename(temporary, this.#path);
+      const seen = this.#state.seenMessageIds;
+      if (messageId !== undefined && seen.includes(messageId)) return;
+      draft.seenMessageIds = messageId === undefined ? seen : [...seen, messageId].slice(-1000);
+      const snapshot = JSON.stringify(draft, null, 2) + '\n';
+      if (this.#document) await this.#document.write(snapshot);
+      else {
+        await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
+        const temporary = `${this.#path}.tmp`;
+        await writeFile(temporary, snapshot, { encoding: 'utf8', mode: 0o600 });
+        await rename(temporary, this.#path);
+      }
+      this.#state.seenMessageIds = draft.seenMessageIds;
     });
     this.#writeQueue = operation.then(() => undefined, () => undefined);
     await operation;
   }
 }
+
+import { channelDocument } from '../shared/channel-document.mjs';
+import { rm } from 'node:fs/promises';

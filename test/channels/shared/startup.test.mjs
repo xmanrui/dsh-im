@@ -214,11 +214,10 @@ test('the composed host serves other real channels while Feishu is loading and a
   ].map(name => [name, () => {}]));
   const fiber = f.start(createImHostPlugin(internals).apply, config);
   try {
-    // Allow Cordis to enter its activation callback; Feishu stays gated.
-    await new Promise(setImmediate);
-    assert.equal(f.routes.size, channels.length + 2);
-    assert.equal(f.routes.has('/dsh-im-sidebar'), true);
     await allLoaded.promise;
+    assert.equal(f.routes.size, channels.length + 3);
+    assert.equal(f.routes.has('/dsh-im-storage'), true);
+    assert.equal(f.routes.has('/dsh-im-sidebar'), true);
     assert.equal((await f.call('feishu')).error.code, 'feishu-initializing');
     // Let the other channels finish their local workspace reconciliation.
     for (let attempt = 0; attempt < 100; attempt += 1) {

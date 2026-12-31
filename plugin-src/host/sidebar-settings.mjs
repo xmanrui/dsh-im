@@ -1,3 +1,4 @@
+import { channelDocuments } from '../../src/channels/shared/channel-document.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -45,7 +46,8 @@ export async function hasConfiguredChannel(config = {}) {
   const results = await Promise.allSettled(CHANNEL_STORES.map(async ([key, Store, channel = key]) => {
     const options = { dshHome: dshHome(config), ...config[key] };
     const root = resolve(options.dataDir ?? join(dshHome(options), 'integrations', `dsh-${channel}`));
-    const store = await new Store(resolve(options.configPath ?? join(root, 'config.json'))).load();
+    const document = key === 'feishu' ? channelDocuments(options.documentStorage ?? config.documentStorage, channel).config : undefined;
+    const store = await new Store(resolve(options.configPath ?? join(root, 'config.json')), document).load();
     return key === 'office' ? store.get() !== null : store.list().length > 0;
   }));
   if (results.some((result) => result.status === 'fulfilled' && result.value)) return true;

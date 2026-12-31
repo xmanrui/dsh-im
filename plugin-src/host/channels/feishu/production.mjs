@@ -1,3 +1,4 @@
+import { channelDocuments } from '../../../../src/channels/shared/channel-document.mjs';
 import { getGroupHistoryStore } from '../../group-history-runtime.mjs';
 import { getImageInputSettingsStore } from '../../../../src/channels/shared/image-input-settings-store.mjs';
 import { t } from '../../../../src/channels/shared/i18n.mjs';
@@ -123,11 +124,12 @@ export async function createProductionController(ctx, config = {}, internals = {
     : (ctx.logger ?? console);
   const agentPresetCatalog = () => listAgentPresetCatalog(ctx);
   const paths = pluginPaths(config);
-  const configStore = await new ConfigStore(paths.config).load();
+  const documents = channelDocuments(internals.documentStorage ?? config.documentStorage, 'feishu');
+  const configStore = await new ConfigStore(paths.config, documents.config).load();
   const { defaultWorkspace, ungroupedWorkspace } = await prepareBotWorkspace(config);
   const WorkspaceStore = internals.WorkspaceStore ?? BotWorkspaceStore;
   const workspaces = internals.workspaces
-    ?? await new WorkspaceStore(paths.workspaces, { defaultWorkspace, ungroupedWorkspace, groupByAgentPreset: config.groupByAgentPreset }).load();
+    ?? await new WorkspaceStore(paths.workspaces, { ...documents.workspaces, defaultWorkspace, ungroupedWorkspace, groupByAgentPreset: config.groupByAgentPreset }).load();
   const canListConfiguredBots = typeof configStore.list === 'function';
   const listConfiguredBots = () => canListConfiguredBots ? configStore.list() : [];
   const configuredBots = listConfiguredBots();
@@ -176,6 +178,7 @@ export async function createProductionController(ctx, config = {}, internals = {
     announcer,
     StateStore: SessionStateStore,
     statePath: statePathFor,
+    storeOptions: bot => documents.state(statePathFor(bot) === paths.legacyState ? null : bot.id),
     keyOf: (subject) => {
       const id = typeof subject === 'string' ? subject : subject?.id;
       if (typeof id !== 'string' || id === '') {
@@ -306,6 +309,12 @@ export async function createProductionController(ctx, config = {}, internals = {
       });
     },
     deleteState: async ({ botId, config: botConfig }) => {
+      if (internals.documentStorage ?? config.documentStorage) {
+        const state = await stateFor(botConfig);
+        await state.remove();
+        forget(botId);
+        return;
+      }
       forget(botId);
       try {
         await unlink(statePathFor(botConfig));

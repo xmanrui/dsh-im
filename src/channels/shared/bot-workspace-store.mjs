@@ -1,3 +1,4 @@
+import { channelDocument } from './channel-document.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ensurePresetWorkspace } from './preset-workspaces.mjs';
 import { AMBIGUOUS_SESSION, sessionConversationKey } from './conversation/describe.mjs';
@@ -535,7 +536,10 @@ export class BotWorkspaceStore {
   #writeQueue = Promise.resolve();
   #botQueues = new Map();
 
-  constructor(path, { defaultWorkspace = defaultImWorkspace(), ungroupedWorkspace, groupByAgentPreset = false } = {}) {
+  #document;
+
+  constructor(path, { defaultWorkspace = defaultImWorkspace(), ungroupedWorkspace, groupByAgentPreset = false, storage, key } = {}) {
+    this.#document = channelDocument({ storage, key });
     if (typeof path !== 'string' || !path) throw new TypeError('workspace store path is required');
     this.#path = path;
     this.#defaultWorkspace = resolve(defaultWorkspace);
@@ -544,8 +548,11 @@ export class BotWorkspaceStore {
   }
 
   async load() {
+    const missing = Symbol();
     try {
-      const normalized = normalizeDocument(JSON.parse(await readFile(this.#path, 'utf8')));
+      const raw = this.#document ? await this.#document.read() : JSON.parse(await readFile(this.#path, 'utf8'));
+      if (this.#document && raw === null) throw missing;
+      const normalized = normalizeDocument(raw);
       this.#version = normalized.version;
       this.#workspaces = normalized.workspaces;
       this.#agentPresets = normalized.agentPresets;
@@ -562,7 +569,7 @@ export class BotWorkspaceStore {
       this.#conversationDirectories = normalized.conversationDirectories;
       this.#sessionDirectories = normalized.sessionDirectories;
     } catch (error) {
-      if (error?.code !== 'ENOENT') throw withConfigResource(error, 'workspace-config');
+      if (this.#document ? error !== missing : error?.code !== 'ENOENT') throw withConfigResource(error, 'workspace-config');
       this.#version = 1;
       this.#workspaces = {};
       this.#agentPresets = {};
@@ -1753,7 +1760,7 @@ export class BotWorkspaceStore {
     sessionDirectories = this.#sessionDirectories,
     replyContents = this.#replyContents,
   ) {
-    await writeStoredDocument(this.#path, storedDocument({
+    const document = storedDocument({
       version,
       workspaces: this.#workspaces,
       conversationWorkspaces,
@@ -1769,7 +1776,9 @@ export class BotWorkspaceStore {
       conversationDirectory,
       conversationDirectories,
       sessionDirectories,
-    }));
+    });
+    if (this.#document) await this.#document.write(`${JSON.stringify(document, null, 2)}\n`);
+    else await writeStoredDocument(this.#path, document);
     this.#dirtyRemovals.clear();
   }
 
@@ -1786,6 +1795,12 @@ export class BotWorkspaceStore {
       || Object.keys(this.#accessPolicies).length > 0
       || Object.keys(this.#conversationWorkspaces).length > 0) {
       await this.#persist();
+      return;
+    }
+    if (this.#document) {
+      await this.#document.delete();
+      await this.#document.read();
+      this.#dirtyRemovals.clear();
       return;
     }
     try {

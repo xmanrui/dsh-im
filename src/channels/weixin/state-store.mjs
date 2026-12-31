@@ -123,16 +123,33 @@ export class WeixinStateStore {
   #writeQueue = Promise.resolve();
   #deferred = deferredStateAccess(() => this.#state, () => this.#persist());
 
-  constructor(path) {
-    this.#path = path;
-    // The navigation ring is a view over this store's state, shared with the
-    // channels that inherit `ConversationStateStore`.
+  #document;
+  #readyHandle;
+  #ready = false;
+
+  constructor(path, document) {
+    this.#document = document;
+    this.#path = document?.storage ? `${path}.private` : path;
     Object.assign(this, createSessionRingSupport({
       state: () => this.#state,
       persist: () => this.#persist(),
     }));
   }
   async load() {
+    this.#ready = false;
+    if (this.#document?.storage) {
+      const { channelDocument } = await import('../shared/channel-document.mjs');
+      const shared = await (this.#readyHandle ??= channelDocument(this.#document)).read();
+      const local = await readFile(this.#path, 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return '{}';
+      });
+      const { contextTokens, recentOutboundMessages, getUpdatesBuf, deferred } = JSON.parse(local);
+      this.#state = normalizeState({ ...shared, contextTokens, recentOutboundMessages, getUpdatesBuf, deferred });
+      this.#ready = true;
+      if (shared === null) await this.#persist();
+      return this;
+    }
     try {
       this.#state = normalizeState(JSON.parse(await readFile(this.#path, 'utf8')));
     } catch (error) {
@@ -281,6 +298,12 @@ export class WeixinStateStore {
   }
 
   async remove() {
+    if (this.#document?.storage) {
+      this.#ready = false;
+      await this.#writeQueue;
+      const { channelDocument } = await import('../shared/channel-document.mjs');
+      await (this.#readyHandle ??= channelDocument(this.#document)).delete();
+    }
     try {
       await unlink(this.#path);
     } catch (error) {
@@ -290,8 +313,16 @@ export class WeixinStateStore {
   }
 
   async #persist() {
-    const snapshot = `${JSON.stringify(this.#state, null, 2)}\n`;
+    const remote = this.#document?.storage;
+    if (remote && !this.#ready) throw new Error('Weixin account state not loaded');
+    const { version, sessions, seenMessageIds, rings, pendingTitles, ...privateState } = this.#state;
+    const shared = remote && JSON.stringify({ version, sessions, seenMessageIds, rings, pendingTitles });
+    const snapshot = `${JSON.stringify(remote ? privateState : this.#state, null, 2)}\n`;
     const operation = this.#writeQueue.then(async () => {
+      if (remote) {
+        const { channelDocument } = await import('../shared/channel-document.mjs');
+        await (this.#readyHandle ??= channelDocument(this.#document)).write(shared);
+      }
       await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
       const temporary = `${this.#path}.tmp`;
       await writeFile(temporary, snapshot, { encoding: 'utf8', mode: 0o600 });
