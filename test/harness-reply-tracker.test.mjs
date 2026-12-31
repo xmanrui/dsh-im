@@ -268,3 +268,67 @@ for (const reason of [{ kind: 'error' }, { kind: 'cancelled' }, { kind: 'complet
     assert.equal(tracker.answer, '');
   });
 }
+
+test('PTC dispatch progress names inner tools and hides the run_code wrapper', () => {
+  const tracker = new HarnessReplyTracker({ promptRpcId: PROMPT_RPC_ID });
+  const updates = tracker.consumeAll([
+    ...turnPrefix(),
+    {
+      type: 'tool/call',
+      seq: 3,
+      data: { turn: 1, step: 0, callId: 'root', name: 'run_code', arguments: '{"code":"tools.bash()"}' },
+    },
+    {
+      type: 'tool/ptc-dispatch-start',
+      seq: 4,
+      data: {
+        rootCallId: 'root',
+        parentCallId: 'root',
+        subCallId: 'root:ptc:1',
+        name: 'bash',
+        arguments: { command: 'pwd' },
+      },
+    },
+    {
+      type: 'tool/code-dispatch-start',
+      seq: 5,
+      data: {
+        rootCallId: 'root',
+        parentCallId: 'root',
+        subCallId: 'root:code:2',
+        name: 'read',
+        arguments: { file_path: 'README.md' },
+      },
+    },
+    { type: 'tool/result', seq: 6, data: { turn: 1, callId: 'root' } },
+    { type: 'turn/end', seq: 7, data: { turn: 1, reason: { kind: 'completed' } } },
+  ], { live: true });
+
+  const tools = updates.filter((update) => update.type === 'tool');
+  assert.deepEqual(tools.map((update) => update.name), ['bash', 'read']);
+  assert.deepEqual(tools.map((update) => update.callId), ['root:ptc:1', 'root:code:2']);
+  assert.equal(tools[0].arguments, '{"command":"pwd"}');
+  assert.equal(tracker.hasToolActivity, true);
+});
+
+test('PTC dispatch with an unknown parent stays out of progress', () => {
+  const tracker = new HarnessReplyTracker({ promptRpcId: PROMPT_RPC_ID });
+  const updates = tracker.consumeAll([
+    ...turnPrefix(),
+    {
+      type: 'tool/ptc-dispatch-start',
+      seq: 3,
+      data: {
+        rootCallId: 'other',
+        parentCallId: 'other',
+        subCallId: 'other:ptc:1',
+        name: 'bash',
+        arguments: {},
+      },
+    },
+    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+  ], { live: true });
+
+  assert.deepEqual(updates.filter((update) => update.type === 'tool'), []);
+  assert.equal(tracker.hasToolActivity, false);
+});

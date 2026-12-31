@@ -662,6 +662,14 @@ export function harnessToolCallFromEvent(event) {
   return null;
 }
 
+/** The parent tool-call ids that own a PTC/code sub-dispatch, or [] for other events. */
+function toolDispatchOwners(event) {
+  if (event?.type !== 'tool/ptc-dispatch-start' && event?.type !== 'tool/code-dispatch-start') return [];
+  return [event.data?.rootCallId, event.data?.parentCallId]
+    .map(nonEmptyText)
+    .filter(Boolean);
+}
+
 // A prompt inserted into an existing turn can lack its own turn number.
 // Only search beyond the baseline when this exact input needs a boundary.
 function needsEarlierTurnBoundary(entries, afterSeq, promptRpcId) {
@@ -871,7 +879,13 @@ export class HarnessReplyTracker {
         }
         continue;
       }
-      if (event.data?.turn !== this.#targetTurn) continue;
+      // PTC/code sub-dispatch records carry no turn. Accept one only after its
+      // parent call was seen in this turn, so a replay from another turn cannot
+      // surface as progress for this reply.
+      const dispatchOwners = toolDispatchOwners(event);
+      const ownedDispatch = event.data?.turn == null
+        && dispatchOwners.some((owner) => this.#toolNames.has(owner));
+      if (event.data?.turn !== this.#targetTurn && !ownedDispatch) continue;
 
       // Record work before progress filters can hide it. Some histories retain
       // just the canonical call, its dispatch, or its result.
@@ -924,6 +938,11 @@ export class HarnessReplyTracker {
           ?? nonEmptyText(event.data?.subCallId);
         if (callId) this.#toolNames.set(callId, name);
         this.#lastToolName = name;
+        // DSH 0.4.1-alpha.1 makes PTC (Agent Mode) the default: the outer
+        // program run is a `run_code` tool call and its real tool names come
+        // from the dispatch events below. Skip the wrapper notice so it does
+        // not consume the channel's progress window.
+        if (name === 'run_code') continue;
         let argsText = null;
         if (event.data?.arguments !== undefined && event.data?.arguments !== null) {
           if (typeof event.data.arguments === 'string') {
@@ -940,6 +959,20 @@ export class HarnessReplyTracker {
           type: 'tool',
           name,
           ...(argsText ? { arguments: argsText } : {}),
+          ...(callId ? { callId } : {}),
+          ...(live ? { turn: this.#targetTurn } : {}),
+        });
+      } else if (dispatchOwners.length > 0) {
+        const dispatch = harnessToolCallFromEvent(event);
+        if (!dispatch) continue;
+        const name = nonEmptyText(dispatch.name) ?? t('工具');
+        const callId = nonEmptyText(dispatch.callId);
+        if (callId) this.#toolNames.set(callId, name);
+        this.#lastToolName = name;
+        pushUpdate({
+          type: 'tool',
+          name,
+          ...(nonEmptyText(dispatch.arguments) ? { arguments: dispatch.arguments } : {}),
           ...(callId ? { callId } : {}),
           ...(live ? { turn: this.#targetTurn } : {}),
         });
