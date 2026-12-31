@@ -64,6 +64,26 @@ test('ten media plus text reserves the last slot for a deferred notice', async (
   assert.match(log.at(-1).text, /还有 2 条/);
 });
 
+test('refresh only renews a distinct nonempty context and never resumes an older admitted message', async () => {
+  const { api, budget, log, outbox } = fixture({ quota: 2 });
+  outbox.refresh('user', 'first', 1);
+  assert.equal(budget.consume('user'), true);
+  assert.equal(budget.consume('user'), true);
+  outbox.refresh('user', undefined, 2);
+  assert.equal(budget.remaining('user'), 0);
+  outbox.refresh('user', 'first', 3);
+  assert.equal(budget.remaining('user'), 0);
+  outbox.refresh('user', 'newer', 5);
+  assert.equal(budget.remaining('user'), 2);
+  assert.equal(budget.consume('user'), true);
+  outbox.resume('user', 'older-queued', 4);
+  assert.equal(outbox.contextToken('user'), 'newer');
+  assert.equal(budget.remaining('user'), 1);
+  outbox.refresh('user', 'fresh', 6);
+  await outbox.send('user', 'reply', [], api);
+  assert.deepEqual(log, [{ type: 'text', text: 'reply', token: 'fresh' }]);
+});
+
 test('resume starts a new budget and flushes pending media before the new reply', async () => {
   const { api, log, outbox } = fixture();
   const files = Array.from({ length: 10 }, (_, i) => media(`m${i}`));

@@ -129,6 +129,7 @@ export default {
     'The current message lacks a conversation context to bind to.',
   '当前聊天已绑定会话：': 'This chat is now bound to the Session:',
   '发送 /history 查看最近对话。': 'Send /history to preview recent conversation messages.',
+  '此会话与其他聊天共享历史记录。要单独开始，请在当前聊天发送 /new，其他聊天不受影响。': 'This session shares its history with other chats. Send /new here to start a separate session. Other chats will be unaffected.',
   '标题：{title}': 'Title: {title}',
   '归档：{archived}': 'Archived: {archived}',
   '是': 'Yes',

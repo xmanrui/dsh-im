@@ -939,6 +939,12 @@ test('Weixin defers overflow media and a 继续 reply flushes it without a new A
   assert.equal(sent.at(-1).type, 'text');
   assert.match(sent.at(-1).text, /还有 2 条/);
 
+  fixture.sessions.clear();
+  await bridge.accept(message('overflow-stop', '/stop'));
+  assert.equal(sent.length, 11, 'the command replies without flushing pending media');
+  assert.match(sent.at(-1).text, /没有正在运行的任务/);
+  assert.equal(sent.at(-1).contextToken, 'context-overflow-stop');
+
   await bridge.accept(message('weixin-overflow-continue', '继续', {
     context_token: 'context-overflow-continue',
   }));
@@ -1739,7 +1745,90 @@ test('Weixin answers a multi-question interaction before the original turn queue
   await first;
   assert.deepEqual(asked, ['请分步提问']);
   assert.equal(sent.at(-1).text, '交互完成');
+  assert.equal(sent.at(-1).contextToken, 'context-multi-deliverables');
   assert.equal(sent.find(({ text }) => text.includes('选择交付物')).contextToken, 'context-multi-language');
+});
+
+test('Weixin renews the reply budget and context across six sequential approvals', async () => {
+  const fixture = stateFixture();
+  fixture.sessions.set('p2p:owner-user', 'session-approval');
+  const sent = [];
+  const outcomes = [];
+  const bridge = new WeixinHarnessBridge({
+    api: { sendText: async (request) => sent.push(request) },
+    baseUrl: 'https://ilinkai.weixin.qq.com/',
+    token: 'host-token',
+    ownerUserId: 'owner-user',
+    state: fixture.state,
+    harness: {
+      sessionExists: async () => true,
+      ask: async (sessionId, text, options) => {
+        for (let i = 1; i <= 6; i += 1) {
+          const approvalId = `approval-${i}`;
+          const completed = deferred();
+          await options.onInteraction({
+            kind: 'approval', interactionId: approvalId, rpcId: approvalId, sessionId,
+            payload: {
+              type: 'approval/requested', sessionId, approvalId, toolName: 'bash',
+              callId: `call-${i}`, reason: `审批第 ${i} 项`,
+            },
+            toolCall: { callId: `call-${i}`, name: 'bash', arguments: '{"command":"pwd"}' },
+            respond: async (result) => {
+              outcomes.push(result.value.outcome);
+              completed.resolve();
+              return { accepted: true };
+            },
+          });
+          await completed.promise;
+        }
+        return '全部完成';
+      },
+    },
+  });
+
+  const turn = bridge.accept(message('step-0', '启动审批'));
+  for (let i = 1; i <= 6; i += 1) {
+    await eventually(() => sent.some(({ text }) => text.includes(`审批第 ${i} 项`)), `missing prompt ${i}`);
+    await bridge.accept(message(`step-${i}`, '批准'));
+  }
+  await turn;
+  assert.deepEqual(outcomes, Array(6).fill('allowed-once'));
+  assert.equal(sent.at(-1).text, '全部完成');
+  assert.equal(sent.length, 13);
+  assert.equal(sent[0].contextToken, 'context-step-0');
+  for (let i = 1; i <= 6; i += 1) {
+    assert.equal(sent[2 * i - 1].contextToken, `context-step-${i}`, 'receipt');
+    assert.equal(sent[2 * i].contextToken, `context-step-${i}`, 'next prompt or final reply');
+  }
+});
+
+test('Weixin keeps a newer fast-reply context when an older queued message resumes', async () => {
+  const fixture = stateFixture();
+  fixture.sessions.set('p2p:owner-user', 'session-order');
+  const sent = [];
+  const started = deferred();
+  const finish = deferred();
+  const bridge = new WeixinHarnessBridge({
+    api: { sendText: async request => sent.push(request) },
+    baseUrl: 'https://ilinkai.weixin.qq.com/', token: 'host-token',
+    ownerUserId: 'owner-user', state: fixture.state,
+    harness: {
+      sessionExists: async () => true,
+      ask: async (_sessionId, text) => {
+        if (text === 'first') { started.resolve(); await finish.promise; }
+        return `answer ${text}`;
+      },
+    },
+  });
+  const first = bridge.accept(message('old-first', 'first'));
+  await started.promise;
+  const queued = bridge.accept(message('old-queued', 'second'));
+  await bridge.accept(message('newer-fast', '/batch'));
+  assert.equal(sent.at(-1).contextToken, 'context-newer-fast');
+  finish.resolve();
+  await Promise.all([first, queued]);
+  assert.deepEqual(sent.filter(x => x.text.startsWith('answer')).map(x => x.contextToken),
+    ['context-newer-fast', 'context-newer-fast']);
 });
 
 test('Weixin consumes an exact rejection as the pending approval response', async () => {

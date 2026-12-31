@@ -130,7 +130,8 @@ export function isContinueReply(text) {
 /**
  * @typedef {object} ReplyOutbox
  * @property {(key: string, text: string, files: readonly OutboundFile[], api: OutboxApi) => Promise<void>} send
- * @property {(key: string, contextToken?: string) => ({ sending: Promise<void>, asked: boolean } | undefined)} resume
+ * @property {(key: string, contextToken?: string, inboundOrder?: number) => void} refresh
+ * @property {(key: string, contextToken?: string, inboundOrder?: number) => ({ sending: Promise<void>, asked: boolean } | undefined)} resume
  * @property {(key: string) => string | undefined} contextToken
  */
 
@@ -174,6 +175,20 @@ export function createReplyOutbox({
       queues.set(key, queue);
     }
     return queue;
+  };
+
+  // Commands and interaction replies start a fresh budget without consuming
+  // a pending "continue" or flushing deferred output ahead of their receipt.
+  const refresh = (key, contextToken, inboundOrder) => {
+    // The allowance belongs to a context token, not merely an inbound event.
+    // A queued message can be consumed after a newer fast interaction reply.
+    if (typeof contextToken !== 'string' || !contextToken.trim()) return;
+    const queue = queueOf(key);
+    if (inboundOrder != null && queue.inboundOrder != null && inboundOrder < queue.inboundOrder) return;
+    if (inboundOrder != null) queue.inboundOrder = inboundOrder;
+    if (queue.contextToken === contextToken) return;
+    queue.contextToken = contextToken;
+    budget.reset(key);
   };
 
   const drain = (key, queue) => {
@@ -239,11 +254,14 @@ export function createReplyOutbox({
       return drain(key, queue);
     },
 
-    resume(key, contextToken) {
+    refresh,
+    resume(key, contextToken, inboundOrder) {
+      refresh(key, contextToken, inboundOrder);
       const queue = queueOf(key);
-      if (contextToken) queue.contextToken = contextToken;
-      budget.reset(key);
       const asked = queue.asked || queue.noticePending;
+      if (budget.remaining(key) <= 0 && queue.pending.length > 0) {
+        return { sending: queue.done, asked };
+      }
       queue.asked = false;
       if (queue.noticePending) queue.noticeAcknowledged = true;
       if (queue.draining) {

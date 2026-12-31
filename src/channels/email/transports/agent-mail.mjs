@@ -138,6 +138,13 @@ export function normalizeRateLimits(raw) {
   return Object.keys(normalized).length > 0 ? normalized : null;
 }
 
+// agently-cli may omit the brackets that the runtime uses for deduplication
+// and threading. Only wrap a single bare id, leaving other header text alone.
+function normalizeRfcMessageId(value) {
+  const id = String(value ?? '').trim();
+  return /^[^<>@\s]+@[^<>@\s]+$/.test(id) ? `<${id}>` : id;
+}
+
 /** One message summary or full message, in this channel's shape. */
 export function normalizeAgentMailMessage(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -151,7 +158,7 @@ export function normalizeAgentMailMessage(raw) {
     // `uid` is the CLI's own id, used for every follow-up command.
     uid: id,
     // The RFC Message-ID is the thread key; it only comes with the full read.
-    messageId: String(raw.rfc_message_id ?? '').trim(),
+    messageId: normalizeRfcMessageId(raw.rfc_message_id),
     // Threading headers: normalizeEmail() resolves the conversation from the
     // References chain. Dropping these made every AgentMail reply its own
     // thread key, and therefore a brand-new Harness session.
@@ -536,7 +543,7 @@ export class AgentMailTransport {
       const { document } = await this.#call(['message', '+read', '--id', uid], {
         signal: this.#signal,
       });
-      return String(document?.data?.rfc_message_id ?? '').trim() || null;
+      return normalizeRfcMessageId(document?.data?.rfc_message_id) || null;
     } catch {
       // The mail is already queued; failing to read its Message-ID must not
       // turn a successful send into a failed one.

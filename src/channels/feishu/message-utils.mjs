@@ -242,8 +242,21 @@ function postContent(event, parsed = parsedMessageContent(event)) {
   const title = nonEmptyString(withoutMentions(parsed.title, event));
   if (title) lines.push(title);
   const imageKeys = [];
-  const files = [];
-  for (const paragraph of Array.isArray(parsed.content) ? parsed.content : []) {
+  // Feishu can list the same resource inline and in the post's attachment
+  // tray. Preserve its first position and use the first available filename.
+  const files = new Map();
+  const addFile = (file) => {
+    const key = nonEmptyString(file?.file_key);
+    if (!key || file.is_folder === true) return;
+    const name = nonEmptyString(file.file_name);
+    if (!files.has(key) || (!files.get(key).file_name && name)) {
+      files.set(key, { file_key: key, ...(name ? { file_name: name } : {}) });
+    }
+  };
+  const paragraphs = Array.isArray(parsed.content) && parsed.content.length
+    ? parsed.content
+    : parsed.content_v2;
+  for (const paragraph of Array.isArray(paragraphs) ? paragraphs : []) {
     if (!Array.isArray(paragraph)) continue;
     let visibleText = '';
     for (const element of paragraph) {
@@ -252,9 +265,7 @@ function postContent(event, parsed = parsedMessageContent(event)) {
         const key = nonEmptyString(element?.image_key);
         if (key) imageKeys.push(key);
       } else if (tag === 'file') {
-        const key = nonEmptyString(element?.file_key);
-        const name = nonEmptyString(element?.file_name);
-        if (key) files.push({ file_key: key, ...(name ? { file_name: name } : {}) });
+        addFile(element);
       } else if (tag === 'text' || tag === 'a' || tag === 'link') {
         if (typeof element?.text === 'string') visibleText += element.text;
       }
@@ -262,11 +273,12 @@ function postContent(event, parsed = parsedMessageContent(event)) {
     const line = nonEmptyString(withoutMentions(visibleText, event));
     if (line) lines.push(line);
   }
+  if (Array.isArray(parsed.files)) parsed.files.forEach(addFile);
 
   return {
     text: lines.join('\n'),
     imageKeys,
-    files,
+    files: [...files.values()],
   };
 }
 

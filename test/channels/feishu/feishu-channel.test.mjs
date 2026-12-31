@@ -370,6 +370,30 @@ test('VerifiedFeishuChannel uploads a materialized result and replies with a nat
   });
 });
 
+test('Feishu uploads large files and MP4s as named streams of the verified bytes', async () => {
+  const bytes = Buffer.alloc(26 * 1024 * 1024, 0x5a);
+  bytes[bytes.length - 1] = 0x01;
+  for (const [fileName, type] of [['report.bin', 'stream'], ['预览.mp4', 'mp4']]) {
+    const { client, calls } = fakeClient();
+    await new VerifiedFeishuChannel({ client }).sendFile('oc_chat', {
+      artifactId: 'large',
+      deliveryKey: 'large-key',
+      fileName,
+      bytes,
+    });
+    const { data } = calls.fileUploads[0];
+    assert.equal(data.file_type, type);
+    assert.equal(data.file.name, fileName);
+    let offset = 0;
+    for await (const chunk of data.file) {
+      assert.ok(chunk.length < bytes.length);
+      assert.ok(chunk.equals(bytes.subarray(offset, offset + chunk.length)));
+      offset += chunk.length;
+    }
+    assert.equal(offset, bytes.length);
+  }
+});
+
 function videoFile() {
   return {
     artifactId: 'video-1',
