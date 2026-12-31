@@ -314,6 +314,10 @@ test('Host waits for modern Harness Controllers', async () => {
     };
     await plugin.apply(ctx, {});
     assert.deepEqual(injections[0], expected);
+    // The IM-only tool visibility reads the Agent registry; without it in the
+    // injection list, Cordis refuses the property and the tools stay hidden.
+    assert.ok(injections.some((dependencies) => dependencies.includes('tools')
+      && dependencies.includes('systemPrompt') && dependencies.includes('agents')));
     assert.deepEqual(calls, CHANNELS.map(([channel]) => channel));
   }
 });

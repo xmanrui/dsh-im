@@ -882,15 +882,22 @@ export function createOutboundArtifactTool({ registry = outboundArtifactRegistry
 }
 
 /** Register the file-return tool with guidance scoped to an owned IM Turn. */
-export function installOutboundArtifactTool(ctx, { registry = outboundArtifactRegistry } = {}) {
-  if (typeof ctx?.tools?.register !== 'function'
+export function installOutboundArtifactTool(ctx, {
+  registry = outboundArtifactRegistry,
+  toolRegistry,
+  isSessionBound,
+} = {}) {
+  const registerTool = typeof toolRegistry?.register === 'function'
+    ? (tool) => toolRegistry.register(tool)
+    : typeof ctx?.tools?.register === 'function' ? (tool) => ctx.tools.register(tool) : null;
+  if (!registerTool
     || typeof ctx?.systemPrompt?.context !== 'function'
     || typeof ctx?.on !== 'function') return false;
   const logger = typeof ctx.logger === 'function'
     ? ctx.logger('dsh-im:outbound-artifact')
     : (ctx.logger ?? console);
   const tool = createOutboundArtifactTool({ registry });
-  ctx.tools.register(tool.definition);
+  registerTool(tool.definition);
   ctx.on('tools/result', tool.onResult);
   ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
     registry.observeClaimedMessage(agent?.session, message, turn);
@@ -907,9 +914,15 @@ export function installOutboundArtifactTool(ctx, { registry = outboundArtifactRe
   ctx.systemPrompt.context({
     name: 'dsh-im:return-file',
     order: 115,
-    text: (assembly) => registry.hasActiveConsumer(assembly?.agent?.session)
-      ? `When the user asks to receive a file or generated image, call ${OUTBOUND_ARTIFACT_TOOL} with its path. Existing files can be sent directly; do not recreate or rename a file solely for delivery. This tool only registers the file; the channel uploads and sends it after your turn finishes. In your reply say the file is prepared or queued, never that it has already been sent or received. The channel reports delivery failures separately.`
-      : '',
+    text: (assembly) => {
+      const session = assembly?.agent?.session;
+      // Keep the guidance and the tool's visibility on the same Session-level
+      // gate; a turn without its own IM consumer stays silent as before.
+      if (typeof isSessionBound === 'function' && !isSessionBound(session)) return '';
+      return registry.hasActiveConsumer(session)
+        ? `When the user asks to receive a file or generated image, call ${OUTBOUND_ARTIFACT_TOOL} with its path. Existing files can be sent directly; do not recreate or rename a file solely for delivery. This tool only registers the file; the channel uploads and sends it after your turn finishes. In your reply say the file is prepared or queued, never that it has already been sent or received. The channel reports delivery failures separately.`
+        : '';
+    },
   });
   return true;
 }

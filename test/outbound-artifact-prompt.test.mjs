@@ -111,3 +111,45 @@ test('ended or disposed sessions cannot restore guidance through a late claim', 
   fx.claim('im-owner', 2);
   assert.equal(fx.guidance(), '');
 });
+
+test('return-file guidance and registration follow the Session-bound gate', (t) => {
+  const registry = new OutboundArtifactRegistry();
+  t.after(() => registry.clear());
+  const registered = [];
+  const listeners = new Map();
+  let context;
+  assert.equal(installOutboundArtifactTool({
+    tools: { register() { throw new Error('a scoped tool must not use the global register'); } },
+    systemPrompt: { context(value) { context = value; } },
+    on(name, callback, options) { listeners.set(name, { callback, options }); },
+  }, {
+    registry,
+    toolRegistry: { register(tool) { registered.push(tool); return () => {}; } },
+    isSessionBound: (session) => session?.id === 'session-bound',
+  }), true);
+  assert.deepEqual(registered.map((tool) => tool.name), [OUTBOUND_ARTIFACT_TOOL]);
+
+  const append = (agent, type, data) => {
+    const event = { type, data };
+    agent.session.events.push(event);
+    listeners.get('session/event').callback(agent.session, event);
+  };
+  const claim = (agent, rpcId, turn) => listeners.get('agent/inbox/claimed').callback({
+    agent,
+    message: { source: { rpcId } },
+    turn,
+  });
+  const bound = { session: { id: 'session-bound', events: [] } };
+  const web = { session: { id: 'session-web', events: [] } };
+  registry.openConsumer(bound.session.id, 'rpc-bound');
+  registry.openConsumer(web.session.id, 'rpc-web');
+  append(bound, 'turn/start', { turn: 1 });
+  claim(bound, 'rpc-bound', 1);
+  assert.match(context.text({ agent: bound }), new RegExp(OUTBOUND_ARTIFACT_TOOL));
+
+  // A consumer alone is not enough: a Session not bound to an IM conversation
+  // keeps the guidance empty.
+  append(web, 'turn/start', { turn: 1 });
+  claim(web, 'rpc-web', 1);
+  assert.equal(context.text({ agent: web }), '');
+});
