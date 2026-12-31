@@ -14,6 +14,7 @@ import { apply as applyIMessage } from './channels/imessage/index.mjs';
 import { apply as applyEmail } from './channels/email/index.mjs';
 import { apply as applyMatrix } from './channels/matrix/index.mjs';
 import { installOutboundArtifactTool } from '../../src/channels/shared/semantic/artifact.mjs';
+import { AgentScopedToolRegistry, installAgentToolVisibility } from '../../src/channels/shared/agent-tool-visibility.mjs';
 import { installHostLanguage } from './host-language.mjs';
 import { installHostLanguageRpc } from './host-language-rpc.mjs';
 import { installDeliveryRpc } from './delivery-rpc.mjs';
@@ -52,6 +53,29 @@ function channelConfig(config, name, deliveryService) {
     ? channel
     : { ...channel, rpcAuthority: config.rpcAuthority };
   return name === 'office' ? withAuthority : { ...withAuthority, deliveryService };
+}
+
+/**
+ * Register the three IM-only tools so each Agent sees them only while its
+ * Session is bound to an IM conversation. Hosts without the per-Agent
+ * include view keep the historical global registration.
+ */
+function installImAgentTools(ctx, deliveryService) {
+  const isSessionBound = (session) => {
+    const sessionId = session?.id ?? session?.header?.id;
+    return typeof sessionId === 'string' && sessionId !== ''
+      && deliveryService?.describeConversationSync?.(sessionId) != null;
+  };
+  if (typeof ctx?.tools?.include !== 'function') {
+    installOutboundArtifactTool(ctx);
+    installGroupHistoryTools(ctx);
+    return;
+  }
+  const toolRegistry = new AgentScopedToolRegistry();
+  installOutboundArtifactTool(ctx, { toolRegistry, isSessionBound });
+  installGroupHistoryTools(ctx, { toolRegistry, isSessionBound });
+  ctx.tools.include(toolRegistry);
+  installAgentToolVisibility(ctx, { registry: toolRegistry, isBound: isSessionBound });
 }
 
 export function createImHostPlugin(internals = {}) {
@@ -209,12 +233,10 @@ export function createImHostPlugin(internals = {}) {
     }
     if (typeof ctx?.inject === 'function') {
       ctx.inject(['tools', 'systemPrompt'], (artifactCtx) => {
-        installOutboundArtifactTool(artifactCtx);
-        installGroupHistoryTools(artifactCtx);
+        installImAgentTools(artifactCtx, deliveryService);
       });
     } else {
-      installOutboundArtifactTool(ctx);
-      installGroupHistoryTools(ctx);
+      installImAgentTools(ctx, deliveryService);
     }
     const logger = typeof ctx?.logger === 'function'
       ? ctx.logger(name)

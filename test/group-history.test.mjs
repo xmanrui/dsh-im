@@ -401,3 +401,32 @@ test('the installed group-history listener hears Session events dispatched from 
   assert.deepEqual(plain, []);
   close();
 });
+
+test('group-history tools register into an Agent-scoped registry and guidance follows the Session-bound gate', () => {
+  const registry = new GroupHistoryAccessRegistry();
+  const registered = [];
+  const contexts = [];
+  assert.equal(installGroupHistoryTools({
+    tools: { register() { throw new Error('a scoped tool must not use the global register'); } },
+    systemPrompt: { context(value) { contexts.push(value); } },
+    on() {},
+  }, {
+    registry,
+    toolRegistry: { register(tool) { registered.push(tool.name); return () => {}; } },
+    isSessionBound: (session) => session?.id === 'group-session',
+  }), true);
+  assert.deepEqual(registered, ['dsh_im_group_history', 'dsh_im_group_file']);
+
+  const session = { id: 'group-session', events: [] };
+  const close = registry.open(session.id, 'group-rpc', { store: { query: async () => ({}) }, groupId: 'g' });
+  const turnStart = { type: 'turn/start', data: { turn: 1 } };
+  session.events.push(turnStart);
+  registry.observe(session, turnStart);
+  const claim = { type: 'user/message', data: { source: { kind: 'user', rpcId: 'group-rpc' } } };
+  session.events.push(claim);
+  registry.observe(session, claim);
+  const guidance = (sessionValue) => contexts[0].text({ agent: { session: sessionValue } });
+  assert.match(guidance(session), /shared local archive/);
+  assert.equal(guidance({ id: 'other-session' }), '');
+  close();
+});

@@ -6,6 +6,11 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ## [Unreleased]
 
+### Fixed / 修复
+
+- `dsh_im_group_history`、`dsh_im_group_file`、`dsh_im_return_file` 现在只在绑定到 IM 通道的会话中可见（IM 发起的会话和用 `/session` 绑定的会话）；`/session` 绑定后下一步即可用，`/new` 之后原会话在没有任何会话绑定它后隐藏。仍有其他聊天或通道绑定同一会话时保持可见。支持按 Agent 挂载工具的新版 DSH 才启用这一收口，旧版主机维持全局注册。工具和对应提示词共用同一套会话绑定判定。（#739）
+  `dsh_im_group_history`, `dsh_im_group_file` and `dsh_im_return_file` are now visible only in Sessions bound to an IM conversation (IM-created or bound with `/session`); a binding shows them from the next step, and after `/new` the old Session hides them once no conversation binds it anymore. A Session still bound elsewhere stays visible. Hosts with per-Agent tool mounting enable the scoping; older hosts keep the global registration. Tool visibility and prompt guidance share the same Session-bound gate. (#739)
+
 ## [5.16.3] - 2026-12-30
 
 ### Fixed / 修复
