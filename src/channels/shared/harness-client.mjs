@@ -690,6 +690,8 @@ export class HarnessReplyTracker {
   #latestText = '';
   #finished = false;
   #reason = null;
+  // Whether the turn's latest assistant message came from a federated harness.
+  #federatedAnswer = false;
   #hasToolActivity = false;
   #toolNames = new Map();
   #lastToolName = null;
@@ -860,7 +862,7 @@ export class HarnessReplyTracker {
       if (event.type === 'turn/end') {
         if (event.data?.turn !== this.#targetTurn) continue;
         this.#finished = true;
-        this.#reason = event.data?.reason ?? null;
+        this.#reason = turnEndReason(event.data?.reason, this.#federatedAnswer);
         this.#turnStart = null;
         if (live) {
           pushUpdate({
@@ -893,6 +895,7 @@ export class HarnessReplyTracker {
       }
 
       if (event.type === 'assistant/message') {
+        this.#federatedAnswer = isFederatedAnswer(event.data?.message?.source);
         const text = assistantMessageText(event);
         const step = Number.isSafeInteger(event.data?.step) ? event.data.step : null;
         this.#assistantText.setCanonical(step, text);
@@ -1080,6 +1083,23 @@ function harnessTurnError(reason) {
 function harnessTurnSucceeded(reason) {
   if (reason === null || reason === undefined) return true;
   return (nonEmptyText(reason?.kind) ?? nonEmptyText(reason)) === 'completed';
+}
+
+// A federated-harness plugin (dsh-harness-together) runs the external engine
+// inside a pre-step listener and closes every settled turn with a reject so the
+// native loop starts no step. The Harness logs that reject as `blocked` although
+// the engine answered. Only a `blocked` end that follows an answer from a
+// `federated/<harness>` provider is such a settle; any other block rejected the
+// claimed input before a step ran.
+function isFederatedAnswer(source) {
+  return source?.kind === 'model' && typeof source.provider === 'string'
+    && source.provider.startsWith('federated/');
+}
+
+function turnEndReason(reason, federatedAnswer) {
+  if (reason === null || reason === undefined) return reason;
+  if (!federatedAnswer || (nonEmptyText(reason?.kind) ?? nonEmptyText(reason)) !== 'blocked') return reason;
+  return typeof reason === 'string' ? 'completed' : { kind: 'completed' };
 }
 
 function sessionArchivedError(sessionId, cause) {
