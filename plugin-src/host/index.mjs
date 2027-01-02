@@ -117,9 +117,10 @@ export function createImHostPlugin(internals = {}) {
         unavailableSessionSyncChannels: unavailableSessionSyncChannels.map((channel) => channel === 'wecomApp' ? 'wecom-app' : channel),
         dsBot: createDsBotClient(ctx),
         logger: typeof ctx?.logger === 'function' ? ctx.logger(name) : ctx?.logger,
-        sessionSyncDisabled: async () => {
+        sessionSyncDisabled: async ({ progress = false } = {}) => {
           try {
-            return deliverySwitchesOff(await getDeliverySyncSettingsStore(config).get());
+            const settings = await getDeliverySyncSettingsStore(config).get();
+            return progress ? !settings.deliverIntermediateProgress : deliverySwitchesOff(settings);
           } catch {
             // As before, a settings read failure must not disable delivery.
             return false;
@@ -275,11 +276,12 @@ export function createImHostPlugin(internals = {}) {
     }
     if (typeof ctx?.on === 'function') {
       try {
-        startSessionSync(ctx, deliveryService, {
+        const sync = startSessionSync(ctx, deliveryService, {
           logger,
           inputScope: rootScope(ctx),
           config,
         });
+        if (sync?.unbind) ctx.on('dsh-im/session-unbind', sync.unbind, { global: true });
         installDsBotQuestionSync(ctx, deliveryService, { logger });
         installDsBotNoticeSync(ctx, deliveryService, {
           logger,

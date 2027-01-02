@@ -17,6 +17,8 @@ export const DEFAULT_DELIVERY_SYNC_SETTINGS = Object.freeze({
   // default like the input mirror: mirroring is something the reader asks for,
   // never something a fresh or unreadable document starts on its own.
   deliverModelAnswers: false,
+  deliverIntermediateProgress: false,
+  progressIntervalMinutes: 5,
   inputIcon: '',
   modelIcon: '',
 });
@@ -48,6 +50,10 @@ function booleanOr(value, fallback) {
   return typeof value === 'boolean' ? value : fallback;
 }
 
+export function validProgressIntervalMinutes(value) {
+  return Number.isInteger(value) && value >= 1 && value <= 1440;
+}
+
 /**
  * Normalize one complete settings document body. Missing fields fall back to
  * the defaults so a document written by an older build still loads; a value
@@ -61,6 +67,12 @@ export function normalizeDeliverySyncSettings(value) {
       value.deliverModelAnswers,
       DEFAULT_DELIVERY_SYNC_SETTINGS.deliverModelAnswers,
     ),
+    deliverIntermediateProgress: booleanOr(
+      value.deliverIntermediateProgress,
+      DEFAULT_DELIVERY_SYNC_SETTINGS.deliverIntermediateProgress,
+    ),
+    progressIntervalMinutes: validProgressIntervalMinutes(value.progressIntervalMinutes)
+      ? value.progressIntervalMinutes : DEFAULT_DELIVERY_SYNC_SETTINGS.progressIntervalMinutes,
     inputIcon: normalizeDeliverySyncIcon(value.inputIcon),
     modelIcon: normalizeDeliverySyncIcon(value.modelIcon),
   });
@@ -89,11 +101,11 @@ export function applyDeliverySyncPatch(current, patch) {
   const base = normalizeDeliverySyncSettings(current) ?? DEFAULT_DELIVERY_SYNC_SETTINGS;
   if (!isRecord(patch)) return base;
   const next = { ...base };
-  if (Object.hasOwn(patch, 'mirrorUserInput') && typeof patch.mirrorUserInput === 'boolean') {
-    next.mirrorUserInput = patch.mirrorUserInput;
+  for (const field of ['mirrorUserInput', 'deliverModelAnswers', 'deliverIntermediateProgress']) {
+    if (Object.hasOwn(patch, field) && typeof patch[field] === 'boolean') next[field] = patch[field];
   }
-  if (Object.hasOwn(patch, 'deliverModelAnswers') && typeof patch.deliverModelAnswers === 'boolean') {
-    next.deliverModelAnswers = patch.deliverModelAnswers;
+  if (Object.hasOwn(patch, 'progressIntervalMinutes') && validProgressIntervalMinutes(patch.progressIntervalMinutes)) {
+    next.progressIntervalMinutes = patch.progressIntervalMinutes;
   }
   for (const field of ['inputIcon', 'modelIcon']) {
     if (Object.hasOwn(patch, field) && typeof patch[field] === 'string') {

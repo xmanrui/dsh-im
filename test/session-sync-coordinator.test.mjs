@@ -861,3 +861,190 @@ test('a mirrored user input never waits for a card receipt', async (t) => {
   assert.deepEqual(sends.map((entry) => entry.text), ['👤\n\ndesktop input']);
   assert.deepEqual(rendered.map((entry) => entry.text), ['answer']);
 });
+
+function progressFixture(t, overrides = {}, service = null) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1_000_000 });
+  const sends = [];
+  let config = { deliverIntermediateProgress: true, progressIntervalMinutes: 5, ...overrides };
+  let notify;
+  const coordinator = createSessionSyncCoordinator({
+    deliveryService: service ?? deliveryService(sends),
+    logger: { warn() {} },
+    loadSettings: () => settings(config)(),
+    subscribeSettings(listener) {
+      notify = listener;
+      return () => { notify = null; };
+    },
+  });
+  t.after(() => coordinator.close());
+  return {
+    coordinator,
+    sends,
+    async emit(id, ...events) {
+      for (const event of events) await coordinator.enqueue(id, event);
+    },
+    async advance(minutes) {
+      t.mock.timers.tick(minutes * 60_000);
+      await coordinator.whenIdle();
+    },
+    async save(patch) {
+      config = { ...config, ...patch };
+      await notify(await settings(config)());
+      await coordinator.whenIdle();
+    },
+  };
+}
+
+test('Web progress uses fixed windows, skips idle windows and folds only the remainder into the answer', async (t) => {
+  const { sends, emit, advance } = progressFixture(t);
+  await emit('web', turnStart(), userMessage('start'));
+  await advance(1);
+  await emit('web', assistantMessage(0, 'first'), toolCall());
+  await advance(2);
+  await emit('web', assistantMessage(1, 'second'), toolCall());
+  assert.deepEqual(sends, []);
+  await advance(2);
+  assert.deepEqual(sends.map(({ text }) => text), ['【中间进展】\nfirst\n\nsecond']);
+  await advance(5);
+  assert.equal(sends.length, 1);
+  await advance(1);
+  await emit('web', assistantMessage(2, 'third'), toolCall());
+  await advance(1);
+  await emit('web', assistantMessage(3, 'answer'), turnEnd());
+  assert.equal(sends.length, 2);
+  assert.equal(sends[1].text, '【中间进展】\nthird\n\nanswer');
+  await advance(5);
+  assert.equal(sends.length, 2);
+});
+
+test('progress accepts only committed public text, never reasoning, tools, streams, retries or the final answer', async (t) => {
+  const { sends, emit, advance } = progressFixture(t, { deliverModelAnswers: false });
+  const mixed = assistantMessage(0, 'public');
+  mixed.seq = 10;
+  mixed.data.message.content.push(
+    { type: 'reasoning', text: 'private' },
+    { type: 'tool-call', name: 'test', id: 'id', arguments: 'private arguments' },
+  );
+  mixed.data.stream = [{ type: 'reasoning-chunks', texts: ['private stream'] }];
+  const reasoning = assistantMessage(1, 'private');
+  reasoning.data.message.content[0].type = 'reasoning';
+  const interrupted = assistantMessage(2, 'partial');
+  interrupted.data.interrupted = true;
+  const replacement = assistantMessage(3, 'replay');
+  replacement.surfaceOp = { op: 'replace', startSeq: 1, endSeq: 3 };
+  await emit('web', turnStart(), userMessage('start'),
+    { type: 'assistant/chunk', data: { step: 0, chunk: { type: 'text-delta', text: 'draft' } } },
+    mixed, mixed, toolCall(),
+    { type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'private result' }] } } },
+    reasoning, toolCall(), interrupted, toolCall(), replacement, toolCall());
+  await advance(5);
+  assert.deepEqual(sends.map(({ text }) => text), ['【中间进展】\npublic']);
+  await emit('web', assistantMessage(4, 'not progress'));
+  await advance(5);
+  await emit('web', turnEnd());
+  assert.equal(sends.length, 1);
+});
+
+test('progress retries only the failed target and never replays acknowledged batches', async (t) => {
+  const sends = [];
+  const service = targetService(sends, ['one', 'two'].map((targetId) => ({ channel: 'telegram', botId: 'bot', targetId })));
+  const send = service.sendSessionSyncText;
+  let failed = false;
+  service.sendSessionSyncText = async (...args) => {
+    if (args[1] === 'two' && !failed) {
+      failed = true;
+      throw new Error('temporary failure');
+    }
+    return send(...args);
+  };
+  const { emit, advance } = progressFixture(t, {}, service);
+  await emit('web', turnStart(), userMessage('start'), assistantMessage(0, 'report'), toolCall());
+  await advance(5);
+  assert.deepEqual(sends.map(({ targetId }) => targetId), ['one']);
+  await advance(5);
+  assert.deepEqual(sends.map(({ targetId, text }) => [targetId, text]), [
+    ['one', '【中间进展】\nreport'], ['two', '【中间进展】\nreport'],
+  ]);
+  await emit('web', assistantMessage(1, 'answer'), turnEnd());
+  assert.deepEqual(sends.slice(2).map(({ text }) => text), ['answer', 'answer']);
+});
+
+test('scheduled and Web progress remain isolated; cancelled and disposed turns discard pending text', async (t) => {
+  const { coordinator, sends, emit, advance } = progressFixture(t, { deliverModelAnswers: false });
+  await emit('web', turnStart(), userMessage('start'), assistantMessage(0, 'cancelled'), toolCall());
+  await emit('schedule', turnStart(), userMessage('notice', { kind: 'schedule' }), assistantMessage(0, 'scheduled'), toolCall());
+  await emit('web', turnEnd({ kind: 'aborted' }), turnStart(2), userMessage('again'),
+    assistantMessage(0, 'current', 2), toolCall('bash', 2), assistantMessage(1, 'answer', 2), turnEnd('completed', 2));
+  assert.deepEqual(sends.map(({ sessionId, text }) => [sessionId, text]), [['web', '【中间进展】\ncurrent']]);
+  await advance(5);
+  assert.equal(sends.length, 2);
+  assert.equal(sends[1].sessionId, 'schedule');
+  assert.equal(sends[1].text, '【中间进展】\nscheduled');
+  await emit('schedule', assistantMessage(1, 'discarded'), toolCall());
+  coordinator.close();
+  await advance(5);
+  assert.equal(sends.length, 2);
+});
+
+test('live progress settings discard disabled history and restart timing on interval change', async (t) => {
+  const { sends, emit, advance, save } = progressFixture(t);
+  await emit('web', turnStart(), userMessage('start'), assistantMessage(0, 'pending'), toolCall());
+  await save({ deliverIntermediateProgress: false });
+  await emit('web', assistantMessage(1, 'while off'), toolCall());
+  await advance(5);
+  await save({ deliverIntermediateProgress: true });
+  await emit('web', assistantMessage(2, 'fresh'), toolCall());
+  await advance(4);
+  await save({ progressIntervalMinutes: 2 });
+  await advance(1);
+  assert.deepEqual(sends, []);
+  await advance(1);
+  assert.deepEqual(sends.map(({ text }) => text), ['【中间进展】\nfresh']);
+});
+
+test('only a later step confirms a standalone message as progress, without duplicating it in the answer', async (t) => {
+  const { sends, emit, advance } = progressFixture(t);
+  await emit('web', turnStart(), userMessage('start'), assistantMessage(0, 'checking'));
+  await advance(5);
+  assert.deepEqual(sends, []);
+  await emit('web', { type: 'step/start', data: { turn: 1, step: 1 } });
+  await advance(5);
+  await emit('web', assistantMessage(1, 'done'), turnEnd());
+  assert.deepEqual(sends.map(({ text }) => text), ['【中间进展】\nchecking', 'done']);
+});
+
+test('a disabled sync target receives no queued progress through either delivery path', async (t) => {
+  const sends = [];
+  const service = targetService(sends, [{ channel: 'telegram', botId: 'bot', targetId: 'chat' }]);
+  service.deliverSessionText = async () => { sends.push('binding'); return { sent: true }; };
+  const { emit, advance } = progressFixture(t, {}, service);
+  await emit('web', turnStart(), userMessage('start'), assistantMessage(0, 'must not send'), toolCall());
+  service.listSessionSyncTargets = async () => [];
+  await advance(5);
+  await emit('web', assistantMessage(1, 'answer'), turnEnd());
+  assert.deepEqual(sends, []);
+});
+
+test('only the unconfirmed suffix of a long progress report is retried', async (t) => {
+  const sends = [];
+  let attempts = 0;
+  const service = deliveryService(sends, { failOn: () => ++attempts === 2 });
+  const { emit, advance } = progressFixture(t, {}, service);
+  await emit('long', turnStart(), userMessage('start'), assistantMessage(0, `begin${'a'.repeat(5000)}end`), toolCall());
+  await advance(5);
+  await advance(5);
+  const joined = sends.map(({ text }) => text).join('');
+  assert.equal(joined.match(/begin/g)?.length, 1);
+  assert.equal(joined.match(/a/g)?.length, 5000);
+  assert.ok(joined.endsWith('end'));
+  assert.ok(sends.every(({ text }) => text.length <= 3500));
+});
+
+test('unbind discards progress before a replacement chat can receive it', async (t) => {
+  const { coordinator, emit, advance, sends } = progressFixture(t);
+  await emit('bound', turnStart(), userMessage('start'), assistantMessage(0, 'before'), toolCall());
+  coordinator.unbind({ sessionId: 'bound' });
+  await emit('bound', assistantMessage(1, 'after'), toolCall());
+  await advance(5);
+  assert.deepEqual(sends, []);
+});

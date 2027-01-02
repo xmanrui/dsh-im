@@ -1034,13 +1034,14 @@ test('enabling Session sync links directly to global Delivery without enabling e
   assert.equal(tab.props['aria-selected'], true);
   const panel = renderer.root.findByProps({ id: tab.props['aria-controls'] });
   assert.deepEqual(panel.findAllByType('input').filter((i) => i.props.type === 'checkbox')
-    .map((i) => i.props.checked), [false, false]);
+    .map((i) => i.props.checked), [false, false, false]);
   assert.ok(button(panel, '保存投递设置'));
   assert.deepEqual(syncCalls, ['settings.delivery-sync.get', 'settings.delivery-sync.get']);
 });
 
 test('saved QQ targets share one settings read and name only the missing switches (#554)', async (t) => {
-  for (const [input, answer, expected] of [
+  for (const [input, answer, expected, progress = false] of [
+    [false, false, '当前仅同步中间结果', true],
     [false, true, '镜像 Web 中输入的消息'],
     [true, false, '投递模型回答'],
     [true, true, null],
@@ -1055,7 +1056,7 @@ test('saved QQ targets share one settings read and name only the missing switche
       rpcCall: async () => ({ ok: true, value: { targets } }),
       deliverySyncRpcCall: async () => {
         reads++;
-        return { ok: true, value: { mirrorUserInput: input, deliverModelAnswers: answer } };
+        return { ok: true, value: { mirrorUserInput: input, deliverModelAnswers: answer, deliverIntermediateProgress: progress } };
       },
     });
     assert.equal(reads, 1);
@@ -1067,7 +1068,7 @@ test('saved QQ targets share one settings read and name only the missing switche
       } else {
         assert.equal(notices.length, 1);
         assert.ok(textOf(notices[0]).includes(expected));
-        assert.ok(!textOf(notices[0]).includes(input ? '镜像 Web 中输入的消息' : '投递模型回答'));
+        assert.ok(!textOf(notices[0]).includes(input || progress ? '镜像 Web 中输入的消息' : '投递模型回答'));
       }
     }
   }

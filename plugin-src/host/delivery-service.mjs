@@ -365,13 +365,13 @@ export class DeliveryService {
     }
   }
 
-  async listSessionSyncTargets(sessionId, { question = false } = {}) {
+  async listSessionSyncTargets(sessionId, { question = false, progress = false } = {}) {
     if (typeof sessionId !== 'string' || !sessionId) {
       throw deliveryError('bad-request', 'Invalid Session id');
     }
     // Keep the global opt-in for both approvals and questions. Distinguish a
     // disabled master switch from an enabled but unbound private destination.
-    if (await this.#sessionSyncDisabled?.()) {
+    if (await this.#sessionSyncDisabled?.({ progress: progress && !question })) {
       if (question) this.#logger.info?.('[dsh-im] synced question skipped [sync-disabled]');
       return [];
     }

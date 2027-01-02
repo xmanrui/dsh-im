@@ -43,7 +43,7 @@ function fixture({ stored = {}, snapshot = LANGUAGE_SNAPSHOT, failSet = false } 
   return { calls, rpcCall, languageRpcCall };
 }
 
-test('the Delivery tab loads, edits, and saves both switches, icons, and the language', async (t) => {
+test('the Delivery tab loads, edits, and saves switches, progress interval, icons, and language', async (t) => {
   t.after(() => setImTranslator((key) => key));
   const { calls, rpcCall, languageRpcCall } = fixture({
     stored: { deliverModelAnswers: true, inputIcon: '👤' },
@@ -68,7 +68,17 @@ test('the Delivery tab loads, edits, and saves both switches, icons, and the lan
   const checkboxes = () => renderer.root.findAllByType('input').filter((input) => input.props.type === 'checkbox');
   const iconFields = () => renderer.root.findAllByType('input').filter((input) => input.props.type === 'text');
   const select = () => renderer.root.findByType('select');
-  assert.deepEqual(checkboxes().map((input) => input.props.checked), [false, true]);
+  assert.deepEqual(checkboxes().map((input) => input.props.checked), [false, true, false]);
+  const interval = () => renderer.root.findByProps({ type: 'number' });
+  assert.equal(interval().props.disabled, true);
+  assert.equal(interval().props.value, 5);
+  await act(async () => checkboxes()[2].props.onChange({ target: { checked: true } }));
+  assert.equal(interval().props.disabled, false);
+  await act(async () => interval().props.onChange({ target: { value: '0' } }));
+  await act(async () => renderer.root.findByType('form').props.onSubmit({ preventDefault() {} }));
+  assert.match(renderer.root.findByProps({ role: 'alert' }).children.join(''), /1–1440/);
+  assert.equal(calls.some(({ endpoint }) => endpoint.endsWith('.set')), false);
+  await act(async () => interval().props.onChange({ target: { value: '12' } }));
   assert.deepEqual(iconFields().map((input) => input.props.value), ['👤', '']);
   assert.equal(select().props.value, 'auto');
   assert.deepEqual(
@@ -88,6 +98,8 @@ test('the Delivery tab loads, edits, and saves both switches, icons, and the lan
     payload: {
       mirrorUserInput: true,
       deliverModelAnswers: true,
+      deliverIntermediateProgress: true,
+      progressIntervalMinutes: 12,
       inputIcon: '🔔',
       modelIcon: '🤖',
     },

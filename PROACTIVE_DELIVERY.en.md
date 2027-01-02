@@ -127,6 +127,8 @@ Use `/status` to check the current state, the number of queued messages and how 
   "deliverySync": {
     "mirrorUserInput": false,
     "deliverModelAnswers": false,
+    "deliverIntermediateProgress": false,
+    "progressIntervalMinutes": 5,
     "inputIcon": "",
     "modelIcon": ""
   }
@@ -134,10 +136,12 @@ Use `/status` to check the current state, the number of queued messages and how 
 ```
 
 - `mirrorUserInput` mirrors text from the web or desktop app to the chat. It defaults to off. You can leave it off and enable `deliverModelAnswers` to receive only model answers.
-- `deliverModelAnswers`: deliver model answers of turns that did not start in this chat; off by default, like the input mirror. Both switches are off in a fresh install, and an unreadable document is treated as both off: the coordinator logs a warning and delivers nothing rather than starting to mirror on its own.
+- `deliverModelAnswers`: deliver final answers for turns that did not start in this chat. All three switches are off on a fresh install or if the settings cannot be read.
+- `deliverIntermediateProgress`: enable **Progress reports** under **General settings → Delivery → Session sync** and save. This switch is independent of final answers and defaults to off. Reports contain only user-facing updates, not internal reasoning or tool logs. Web and scheduled tasks report to targets with Session sync enabled; tasks started in IM report only to the original chat, even without Session sync.
+- `progressIntervalMinutes`: a whole number from 1 to 1440, default 5. Each turn batches unsent updates and skips empty intervals. Remaining updates go out when the turn completes; final answers do not wait for the next interval.
 - `inputIcon` / `modelIcon`: prefix icons for the mirrored input and for the model answer. Trimmed, at most 32 characters, no line breaks or control characters; an invalid value becomes the empty string, and an empty icon means no prefix. A non-empty icon renders as "icon, blank line, text".
 
-The settings page reads and writes this document through `settings.delivery-sync.get` / `settings.delivery-sync.set` (`set` applies only the fields it carries, and all four are optional). `settings.language.set` switches the message language between "same as the DSH interface" and `zh`/`en`/`ru`: the explicit choice outranks the DSH interface language, and the plugin `language` option still outranks both.
+The settings page reads and writes this document through `settings.delivery-sync.get` / `settings.delivery-sync.set` (`set` applies only the fields it carries). `settings.language.set` switches the message language between "same as the DSH interface" and `zh`/`en`/`ru`: the explicit choice outranks the DSH interface language, and the plugin `language` option still outranks both.
 
 ## Native fields for all nine channels
 
