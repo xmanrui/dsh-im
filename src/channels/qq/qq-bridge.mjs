@@ -1616,6 +1616,10 @@ export class QqHarnessBridge {
             control: { owner: this, key },
             progressMode: 'all',
             finalAnswerOnly: true,
+            // Do not spend the limited passive reply slots reserved for the answer.
+            onIntermediateProgress: (report) => sendMarkdownReply(this.#bot,
+              { scope: target.scope, targetId: target.targetId }, report,
+              { logger: this.#logger, signal: this.#signal, requireComplete: true }),
             onUpdate: (update) => {
               if (!this.#state.includesToolProgressNotices?.()) {
                 heldStepText = null;

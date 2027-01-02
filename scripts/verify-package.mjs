@@ -225,10 +225,11 @@ if (/role:\s*["']switch|type:\s*["']checkbox/.test(otherClientSources)
   || (botGeneralSettingsSource.match(/role:\s*["']switch["']/g) ?? []).length !== 3
   || (conversationDirectorySettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
   || (conversationDirectorySettingsSource.match(/role:\s*["']switch["']/g) ?? []).length !== 1
-  || (deliverySyncSettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
+  || (deliverySyncSettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 2
+  || !deliverySyncSettingsSource.includes('deliverIntermediateProgress')
   || /role:\s*["']switch["']/u.test(deliverySyncSettingsSource)
   || (client.match(/role:\s*["']switch["']/g) ?? []).length !== 5
-  || (client.match(/type:\s*["']checkbox["']/g) ?? []).length !== 13) {
+  || (client.match(/type:\s*["']checkbox["']/g) ?? []).length !== 14) {
   throw new Error('checkable inputs must be limited to context enhancement, Session sync, email settings, Telegram thinking traces and group triggers, Feishu panel settings, QQ voice, reply content, conversation-directory settings, the delivery-target picker, and the Delivery tab');
 }
 if (!host.includes('bot.voice.set') || !client.includes('bot.voice.set')

@@ -127,6 +127,8 @@ QQ 私聊发起的任务可以直接用文字回答 `ask_user_question`，无需
   "deliverySync": {
     "mirrorUserInput": false,
     "deliverModelAnswers": false,
+    "deliverIntermediateProgress": false,
+    "progressIntervalMinutes": 5,
     "inputIcon": "",
     "modelIcon": ""
   }
@@ -134,10 +136,12 @@ QQ 私聊发起的任务可以直接用文字回答 `ask_user_question`，无需
 ```
 
 - `mirrorUserInput` 控制是否将 Web 或桌面端输入的文字同步到聊天，默认关闭。关闭后仍可单独开启 `deliverModelAnswers` 接收模型回答。
-- `deliverModelAnswers`：投递「非本聊天发起」的 Turn 的模型回答；默认关闭，与输入镜像一致。全新安装两项都是关闭的；设置文件无法读取时同样按两项关闭处理——协调器只记录一条警告，不会自行开始镜像。
+- `deliverModelAnswers`：投递「非本聊天发起」的回合的最终回答。全新安装或设置无法读取时，三个投递开关均关闭。
+- `deliverIntermediateProgress`：在「通用设置 → 投递 → 会话同步」勾选「中间结果汇报」后保存。该开关独立于最终回答，默认关闭。仅发送模型写给用户的进展正文，不包含思维链或工具日志。Web 和定时任务发往已开启会话同步的目标；IM 发起的任务只回原聊天，无需开启会话同步。
+- `progressIntervalMinutes`：汇报间隔，取 1–1440 之间的整数，默认 5 分钟。按回合合并尚未发送的进展，没有新内容时不发；回合完成时立即发送剩余进展，最终回答无需等待下个间隔。
 - `inputIcon` / `modelIcon`：镜像输入与模型回答的前缀图标。去除首尾空白，最长 32 个字符，不允许多行或控制字符；无效值按空字符串处理，空字符串表示不加前缀。非空时消息格式为「图标 + 空行 + 文字」。
 
-同机设置页通过 `settings.delivery-sync.get` / `settings.delivery-sync.set` 读写这份设置（`set` 只应用传入的字段，四个字段都可选）。消息语言通过 `settings.language.set` 在「跟随 DSH 界面语言」与 `zh`／`en`／`ru` 之间切换：显式选择优先于 DSH 界面语言，插件 `language` 选项仍然优先于两者。
+同机设置页通过 `settings.delivery-sync.get` / `settings.delivery-sync.set` 读写这份设置（`set` 只应用传入的字段）。消息语言通过 `settings.language.set` 在「跟随 DSH 界面语言」与 `zh`／`en`／`ru` 之间切换：显式选择优先于 DSH 界面语言，插件 `language` 选项仍然优先于两者。
 
 ## 九渠道手动填写字段
 

@@ -349,8 +349,9 @@ export default {
     'Additional instruction submitted; the Agent will read it at the next step.',
   // delivery-sync-rpc.mjs
   '请求已取消。': 'The request was cancelled.',
-  '无效的会话同步设置：开关必须是布尔值，图标是不超过 32 个字符的文本。':
-    'Invalid Session sync settings: each switch must be a boolean and an icon is text of at most 32 characters.',
+  '【中间进展】': '[Progress]',
+  '无效的会话同步设置：开关必须是布尔值，图标不超过 32 个字符，汇报间隔为 1–1440 分钟的整数。':
+    'Invalid settings: switches must be booleans, icons up to 32 characters, and the report interval a whole number from 1 to 1440 minutes.',
   '无法读取或保存会话同步设置，请稍后重试。':
     'Could not read or save Session sync settings. Try again later.',
 

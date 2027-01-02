@@ -4,6 +4,7 @@ import {
   DEFAULT_DELIVERY_SYNC_SETTINGS,
   normalizeDeliverySyncIcon,
   normalizeDeliverySyncSettings,
+  validProgressIntervalMinutes,
 } from '../../src/channels/shared/delivery-sync-settings.mjs';
 import { h } from './i18n.js';
 import {
@@ -90,6 +91,11 @@ export function DeliverySyncSettings({ rpcCall, languageRpcCall = null }) {
   const save = async (event) => {
     event.preventDefault();
     if (busy.current || phase !== 'ready') return;
+    const progressIntervalMinutes = Number(values.progressIntervalMinutes);
+    if (!validProgressIntervalMinutes(progressIntervalMinutes)) {
+      setError('请输入 1–1440 之间的整数。');
+      return;
+    }
     busy.current = true;
     setPhase('saving');
     setError(null);
@@ -108,6 +114,7 @@ export function DeliverySyncSettings({ rpcCall, languageRpcCall = null }) {
         DELIVERY_SYNC_SETTINGS_ENDPOINTS.set,
         {
           ...values,
+          progressIntervalMinutes,
           inputIcon: normalizeDeliverySyncIcon(values.inputIcon),
           modelIcon: normalizeDeliverySyncIcon(values.modelIcon),
         },
@@ -159,7 +166,7 @@ export function DeliverySyncSettings({ rpcCall, languageRpcCall = null }) {
           id: helpId,
           className: 'dim-globalTtlTooltip dim-deliverySyncTooltip',
           role: 'tooltip',
-        }, '只对已开启会话同步的目标生效：在 Web GUI 里输入的回合、定时提醒、子代理通知等“不是本聊天发起”的回合，其回答会转发到这些目标。消息语言同时影响机器人发送的命令菜单文本。'))));
+        }, 'Web 输入、定时提醒等回合按所选内容投递到已开启会话同步的目标。IM 发起的任务只向原聊天汇报进展，无需开启会话同步。消息语言也用于机器人命令菜单。'))));
 
   const languageField = h('div', { className: 'dim-deliverySyncField' },
     h('div', { className: 'dim-deliverySyncLabel' },
@@ -209,6 +216,32 @@ export function DeliverySyncSettings({ rpcCall, languageRpcCall = null }) {
       }),
       h('p', { className: 'dim-deliverySyncHelp', id: `${id}-${row.icon}-help` }, iconHint))));
 
+  const progressField = h('div', { className: 'dim-deliverySyncField' },
+    h('div', { className: 'dim-deliverySyncLabel' },
+      h('label', { className: 'dim-deliverySyncCheckLabel', htmlFor: `${id}-progress` },
+        h('input', {
+          id: `${id}-progress`, type: 'checkbox', checked: values.deliverIntermediateProgress, disabled,
+          'aria-describedby': `${id}-progress-help`,
+          onChange: (event) => edit({
+            deliverIntermediateProgress: event.target.checked,
+            progressIntervalMinutes: validProgressIntervalMinutes(Number(values.progressIntervalMinutes))
+              ? values.progressIntervalMinutes : DEFAULT_DELIVERY_SYNC_SETTINGS.progressIntervalMinutes,
+          }),
+        }),
+        h('span', null, '中间结果汇报')),
+      h('p', { className: 'dim-deliverySyncHelp', id: `${id}-progress-help` },
+        '定时合并发送模型在任务过程中写给你看的进展，不包含思维链或工具日志。')),
+    h('div', { className: 'dim-deliverySyncIcon' },
+      h('label', { htmlFor: `${id}-interval` }, '汇报频率（每隔几分钟）'),
+      h('input', {
+        id: `${id}-interval`, type: 'number', min: 1, max: 1440, step: 1, required: true,
+        className: 'dim-globalTtlInput dim-deliverySyncIconInput',
+        value: values.progressIntervalMinutes, disabled: disabled || !values.deliverIntermediateProgress,
+        'aria-describedby': `${id}-interval-help`,
+        onChange: (event) => edit({ progressIntervalMinutes: event.target.value }),
+      }),
+      h('p', { className: 'dim-deliverySyncHelp', id: `${id}-interval-help` }, '请输入 1–1440 之间的整数。')));
+
   const actions = h('div', { className: 'dim-imageSettingsActions' },
     h('button', {
       type: 'submit',
@@ -232,7 +265,7 @@ export function DeliverySyncSettings({ rpcCall, languageRpcCall = null }) {
   head,
   h('p', { className: 'dim-deliverySyncHelp' }, '以下投递开关对所有机器人生效。勾选需要同步的内容后，请保存投递设置。'),
   h('form', { onSubmit: save },
-    h('div', { className: 'dim-deliverySyncFields' }, languageField, ...iconFields),
+    h('div', { className: 'dim-deliverySyncFields' }, languageField, ...iconFields, progressField),
     actions),
   error
     ? h('p', {

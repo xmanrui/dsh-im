@@ -593,8 +593,9 @@ function canCheckSync(target) {
   return target.sessionSync?.enabled === true && target.sessionSync.state !== 'unavailable';
 }
 
-function syncNoticeFor({ mirrorUserInput, deliverModelAnswers }) {
+function syncNoticeFor({ mirrorUserInput, deliverModelAnswers, deliverIntermediateProgress }) {
   if (!mirrorUserInput && !deliverModelAnswers) {
+    if (deliverIntermediateProgress) return '当前仅同步中间结果。如需同步最终回答，请开启「投递模型回答」。';
     return '全局投递已关闭，Web 和桌面端的提问与回答都不会同步。请开启「镜像 Web 中输入的消息」和「投递模型回答」。';
   }
   if (!mirrorUserInput) return '如需同步 Web 和桌面端的提问，请开启「镜像 Web 中输入的消息」。';

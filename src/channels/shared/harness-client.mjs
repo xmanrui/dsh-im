@@ -7,6 +7,7 @@ import { performance } from 'node:perf_hooks';
 
 import { adoptRegisteredWorkspaceSession } from './harness-session-binding.mjs';
 import { guardAssistantText } from './assistant-text-guard.mjs';
+import { imIntermediateProgress } from './im-intermediate-progress.mjs';
 import { sameWorkspacePath } from './default-workspace.mjs';
 import {
   appendInboundFilesToPrompt,
@@ -777,7 +778,7 @@ export class HarnessReplyTracker {
     pushUpdate({ type: 'reasoning', turn: this.#targetTurn, text });
   }
 
-  consumeAll(entries, { live = false, fromMux = false } = {}) {
+  consumeAll(entries, { live = false, fromMux = false, reports = null } = {}) {
     const updates = [];
     // 同一批轮询内的 text 帧只保留最新累积，其余事件逐帧透出，
     // 让消费方能按顺序看到每个工具调用与结果。
@@ -830,6 +831,7 @@ export class HarnessReplyTracker {
             this.#takePendingReasoning();
           }
           this.#lastSeq = seq;
+          reports?.observe(event);
           if (live) {
             pushUpdate({ type: 'turn-start', turn: this.#targetTurn });
             // Only earlier fragments flush here. Later steps remain in the
@@ -859,6 +861,7 @@ export class HarnessReplyTracker {
 
       if (event.type === 'turn/end') {
         if (event.data?.turn !== this.#targetTurn) continue;
+        reports?.end();
         this.#finished = true;
         this.#reason = event.data?.reason ?? null;
         this.#turnStart = null;
@@ -872,6 +875,14 @@ export class HarnessReplyTracker {
         continue;
       }
       if (event.data?.turn !== this.#targetTurn) continue;
+
+      if (event.type === 'assistant/message' || event.type === 'step/start' || event.type === 'tool/call') {
+        reports?.observe(event);
+        if (reports?.managed) {
+          this.#finalAssistantText ??= new AssistantTextAccumulator();
+          if (event.type === 'step/start' || event.type === 'assistant/message') this.#finalAssistantText.clear();
+        }
+      }
 
       // Record work before progress filters can hide it. Some histories retain
       // just the canonical call, its dispatch, or its result.
@@ -1108,6 +1119,7 @@ export class HarnessClient {
   #sessionMaintenanceExecutor;
   #fileIngressExecutor;
   #imageInputPolicy;
+  #deliverySyncStore;
   #managedProcess = null;
   #interactionRegistry;
   #interactionOwnerships;
@@ -1135,6 +1147,7 @@ export class HarnessClient {
     sessionMaintenanceExecutor,
     fileIngressExecutor,
     imageInputPolicy = () => undefined,
+    deliverySyncStore,
   }) {
     if (typeof createWebSocket !== 'function') {
       throw new TypeError('createWebSocket must be a function');
@@ -1188,6 +1201,7 @@ export class HarnessClient {
     this.#sessionMaintenanceExecutor = sessionMaintenanceExecutor;
     this.#fileIngressExecutor = fileIngressExecutor;
     this.#imageInputPolicy = imageInputPolicy;
+    this.#deliverySyncStore = deliverySyncStore;
     this.#interactionRegistry = interactionRegistry(this.#baseUrl?.origin ?? interactionScope);
     this.#interactionOwnerships = this.#interactionRegistry.ownerships;
     this.#interactionClaims = this.#interactionRegistry.claims;
@@ -2173,10 +2187,12 @@ export class HarnessClient {
     let lastProgressAt = Date.now();
     let lastPollSeq = tracker.lastSeq;
     let progressTail = Promise.resolve();
+    let reports;
     const consumeProgress = (entries, { fromMux = false } = {}) => {
       const updates = tracker.consumeAll(entries, {
         live: progressMode === 'live',
         fromMux,
+        reports,
       });
       const seqAdvanced = tracker.lastSeq > lastPollSeq;
       lastPollSeq = tracker.lastSeq;
@@ -2184,7 +2200,9 @@ export class HarnessClient {
       if (!onUpdate) return progressTail;
       const visibleUpdates = selectProgressUpdates(updates, {
         mode: progressMode,
-        replyContent,
+        // The original channel still receives its status/interaction events,
+        // but cumulative previews would duplicate already batched prose.
+        replyContent: reports?.managed ? { ...replyContent, narration: false } : replyContent,
       });
       for (const update of visibleUpdates) {
         progressTail = progressTail
@@ -2411,6 +2429,16 @@ export class HarnessClient {
       diagnostic.submissionState = 'accepted';
       diagnostic.stage = 'reply.wait';
 
+      if (replyContent.narration) {
+        reports = await imIntermediateProgress({
+          store: this.#deliverySyncStore,
+          send: options.onIntermediateProgress,
+          bound: () => options.progressBound?.(sessionId) ?? true,
+          signal,
+          stopped: () => Boolean(ownership?.stopRequested),
+        });
+      }
+
       try {
         // Treat timeoutMs as a stall window rather than a hard runtime limit.
         // Durable events are direct progress. Once a full quiet window elapses,
@@ -2456,7 +2484,10 @@ export class HarnessClient {
             const artifactCount = ownership?.stopRequested
               ? 0
               : await deliverArtifacts();
-            const answer = ownership?.stopRequested ? tracker.answer : tracker.finalAnswer;
+            let answer = ownership?.stopRequested && !reports?.managed ? tracker.answer : tracker.finalAnswer;
+            if (reports?.managed && !ownership?.stopRequested && tracker.reason != null) {
+              answer = await reports.finish(answer);
+            }
             if (answer) return answer;
             if (artifactCount > 0) return '';
             if (ownership?.stopRequested) throw turnStoppedError();
@@ -2525,13 +2556,14 @@ export class HarnessClient {
         // Once cancellation was accepted, transport/poll failures and timeouts
         // describe the convergence of that stop, not an unrelated ask failure.
         if (!ownership?.stopRequested) throw error;
-        if (tracker.answer) {
+        if (tracker.answer && !reports?.managed) {
           return tracker.answer;
         }
         if (error?.code === 'turn-stopped') throw error;
         throw turnStoppedError();
       }
     } finally {
+      reports?.close();
       // An accepted prompt can remain queued after our wait times out. The
       // bounded registry must still identify it when the durable input lands.
       if (!promptAccepted) releasePromptInputOrigin();

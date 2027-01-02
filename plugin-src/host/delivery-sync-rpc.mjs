@@ -1,5 +1,5 @@
 import { registerManagementRpc } from '../management-rpc.mjs';
-import { deliverySyncPatchKeys } from '../../src/channels/shared/delivery-sync-settings.mjs';
+import { deliverySyncPatchKeys, validProgressIntervalMinutes } from '../../src/channels/shared/delivery-sync-settings.mjs';
 import { getDeliverySyncSettingsStore } from '../../src/channels/shared/delivery-sync-settings-store.mjs';
 import { t } from '../../src/channels/shared/i18n.mjs';
 
@@ -19,12 +19,12 @@ export const DELIVERY_SYNC_ENDPOINTS = Object.freeze({
 
 const ENDPOINTS = new Set(Object.values(DELIVERY_SYNC_ENDPOINTS));
 
-const BOOLEAN_FIELDS = new Set(['mirrorUserInput', 'deliverModelAnswers']);
+const BOOLEAN_FIELDS = new Set(['mirrorUserInput', 'deliverModelAnswers', 'deliverIntermediateProgress']);
 const ICON_FIELDS = new Set(['inputIcon', 'modelIcon']);
 
 /**
  * Validate one delivery-sync request. `get` takes an empty object; `set` takes
- * one or more of the four known fields, each with the type it is stored as.
+ * one or more known fields, each with the type it is stored as.
  * An icon that is a string but unusable is accepted here and normalized to the
  * empty prefix by the store, so a reader never loses a save over a pasted
  * emoji sequence.
@@ -36,9 +36,11 @@ export function validDeliverySyncPayload(endpoint, payload) {
   if (keys === null) return false;
   if (endpoint === DELIVERY_SYNC_ENDPOINTS.get) return keys.length === 0;
   if (keys.length === 0) return false;
-  return keys.every((key) => (BOOLEAN_FIELDS.has(key)
-    ? typeof payload[key] === 'boolean'
-    : ICON_FIELDS.has(key) && typeof payload[key] === 'string'));
+  return keys.every((key) => {
+    if (key === 'progressIntervalMinutes') return validProgressIntervalMinutes(payload[key]);
+    if (BOOLEAN_FIELDS.has(key)) return typeof payload[key] === 'boolean';
+    return ICON_FIELDS.has(key) && typeof payload[key] === 'string';
+  });
 }
 
 export function createDeliverySyncRpcHandler(store, { logger = console } = {}) {
@@ -51,7 +53,7 @@ export function createDeliverySyncRpcHandler(store, { logger = console } = {}) {
         ok: false,
         error: {
           code: 'bad-request',
-          message: t('无效的会话同步设置：开关必须是布尔值，图标是不超过 32 个字符的文本。'),
+          message: t('无效的会话同步设置：开关必须是布尔值，图标不超过 32 个字符，汇报间隔为 1–1440 分钟的整数。'),
         },
       };
     }

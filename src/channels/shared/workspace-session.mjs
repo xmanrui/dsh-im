@@ -232,6 +232,14 @@ export async function askInWorkspaceSession({
         && replyContentFinalAnswerOnly(replyContent);
       if (replyContent !== null) artifactOptions.replyContent = replyContent;
       if (finalAnswerOnly) artifactOptions.finalAnswerOnly = true;
+      // The notice callback is already addressed to this specific chat/thread.
+      // Never resolve an IM progress report through the Session's mirror list.
+      if (typeof onNotice === 'function' && !finalAnswerOnly) {
+        artifactOptions.onIntermediateProgress ??= onNotice;
+        artifactOptions.progressBound = async (sessionId) => dsBotSession
+          ? await harness.resolveDsBotSession(key) === sessionId
+          : state.sessionFor(key) === sessionId;
+      }
       // The guidance the channel's captured settings applied, carried out of
       // band so the Host never has to read configuration out of the prompt.
       artifactOptions.sourceGuidance = sourceGuidance;

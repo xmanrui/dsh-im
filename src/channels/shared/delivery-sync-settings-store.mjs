@@ -23,12 +23,19 @@ export class DeliverySyncSettingsStore {
   #settings = DEFAULT_DELIVERY_SYNC_SETTINGS;
   #ready;
   #writes = Promise.resolve();
+  #listeners = new Set();
 
   constructor(path) {
     if (typeof path !== 'string' || !path) {
       throw new TypeError('delivery sync settings store path is required');
     }
     this.#path = path;
+  }
+
+  subscribe(listener) {
+    if (typeof listener !== 'function') throw new TypeError('a settings listener is required');
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
   }
 
   async get() {
@@ -65,6 +72,10 @@ export class DeliverySyncSettingsStore {
         await rename(temporary, this.#path);
         this.#settings = settings;
       } finally { await rm(temporary, { force: true }); }
+      // A subscriber failure cannot undo a committed write or block other listeners.
+      for (const listener of [...this.#listeners]) {
+        try { Promise.resolve(listener(settings)).catch(() => {}); } catch {}
+      }
       return { ...settings };
     });
     this.#writes = operation;

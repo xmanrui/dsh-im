@@ -32,7 +32,7 @@ test('an explicit Harness URL preserves HTTP transport and never reads the Host 
   const ctx = { get apiProxy() { throw new Error('must not read local apiProxy'); } };
   const connection = harnessConnection(ctx, { harnessBaseUrl: 'https://harness.example/base/' });
   assert.equal(connection.baseUrl.href, 'https://harness.example/base/');
-  assert.deepEqual(Object.keys(connection), ['baseUrl']);
+  assert.deepEqual(Object.keys(connection), ['baseUrl', 'deliverySyncStore']);
   assert.throws(() => harnessConnection(ctx, { harnessBaseUrl: 'not a URL' }), TypeError);
 });
 

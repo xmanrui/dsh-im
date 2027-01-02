@@ -11,6 +11,8 @@ import {
   withDeliverySyncIcon,
 } from '../../src/channels/shared/delivery-sync-settings.mjs';
 import { getDeliverySyncSettingsStore } from '../../src/channels/shared/delivery-sync-settings-store.mjs';
+import { createIntermediateProgress, formatProgress } from '../../src/channels/shared/intermediate-progress.mjs';
+import { chunkMarkdownText } from '../../src/channels/shared/markdown-chunks.mjs';
 import { deliverSessionSyncMirror } from '../../src/channels/shared/session-sync-registry.mjs';
 import { rootScope } from './root-scope.mjs';
 import { parseFeishuTopicKey } from '../../src/channels/feishu/topic-key.mjs';
@@ -88,6 +90,7 @@ export function createSessionSyncCoordinator({
   deliveryService,
   logger = console,
   loadSettings = null,
+  subscribeSettings = null,
 } = {}) {
   if (typeof deliveryService?.deliverSessionText !== 'function') {
     throw new TypeError('Session sync requires a delivery service that can follow a Session binding');
@@ -137,10 +140,10 @@ export function createSessionSyncCoordinator({
       // unrelated target on this bot must not suppress a bound topic reply.
       if (described.channel === 'feishu' && parseFeishuTopicKey(described.conversationKey)) {
         const { botId, conversationKey } = described;
-        return { expectedTopic: { botId, conversationKey } };
+        return { described, expectedTopic: { botId, conversationKey } };
       }
       const listed = await deliveryService.listTargets(described.botId);
-      return { hasSavedTargets: Array.isArray(listed?.targets) && listed.targets.length > 0 };
+      return { described, hasSavedTargets: Array.isArray(listed?.targets) && listed.targets.length > 0 };
     } catch {
       return {};
     }
@@ -249,7 +252,11 @@ export function createSessionSyncCoordinator({
     } else {
       state.sawInternal = true;
     }
-    if (state.origin === TURN_INPUT_ORIGINS.im) return;
+    if (state.origin === TURN_INPUT_ORIGINS.im) {
+      state.progress.close();
+      state.retries.clear();
+      return;
+    }
     // Every message decides its own echo from its own origin: Host framing that
     // appears inside a Web turn never reaches the chat.
     if (origin !== TURN_INPUT_ORIGINS.web) return;
@@ -266,6 +273,65 @@ export function createSessionSyncCoordinator({
     }
   };
 
+  // Resolve again before each send, never forwarding a failed recipient's
+  // backlog to a different address. The adapter also rechecks the binding.
+  const routesFor = async (sessionId) => {
+    const targets = await deliveryService.listSessionSyncTargets?.(sessionId, { progress: true }) ?? [];
+    if (targets.length) return targets.map((target) => ({
+      key: JSON.stringify([target.channel, target.botId, target.targetId]), target, channel: target.channel,
+    }));
+    const { hasSavedTargets, described, expectedTopic } = await bindingPolicy(sessionId);
+    if (hasSavedTargets) return [];
+    return [{ key: JSON.stringify(['binding', described?.botId, described?.conversationKey]),
+      channel: described?.channel, expectedTopic }];
+  };
+
+  const flushProgress = async (sessionId, state, answer = '') => {
+    if (!state.progress.pending && !state.retries.size) return false;
+    const routes = await routesFor(sessionId);
+    if (closed || !state.settings.deliverIntermediateProgress) return false;
+    const batch = state.progress.take();
+    const previous = state.retries;
+    state.retries = new Map();
+    const finalText = answer && withDeliverySyncIcon(state.settings.modelIcon, answer);
+    await Promise.all(routes.map(async ({ key, target, channel, expectedTopic }) => {
+      const retry = previous.get(key) ?? [];
+      const report = [...retry, formatProgress(batch)].filter(Boolean).join('\n\n');
+      if (!report && !answer) return;
+      const combine = (end) => [report, end].filter(Boolean).join('\n\n');
+      const format = channel === 'feishu' ? 'plain' : 'markdown';
+      if (target && answer && (await renderFinalAnswer([target], sessionId, state.turn, combine(answer)))[0]) return;
+      // Keep receipts per part too: a failed second part must not replay the first.
+      const limit = channel === 'discord' ? 1900 : channel === 'wecom' || channel === 'wecom-app' ? 600 : 3500;
+      const parts = chunkMarkdownText(combine(finalText), limit);
+      let index = 0;
+      try {
+        for (; index < parts.length && !closed; index += 1) {
+          const result = target
+            ? await deliveryService.sendSessionSyncText(target.botId, target.targetId, sessionId, parts[index], { format })
+            : await deliveryService.deliverSessionText(sessionId, parts[index], {
+              format, ...(expectedTopic ? { expectedTopic } : {}),
+            });
+          if (['ambiguous', 'unbound', 'unroutable'].includes(result?.reason)) return;
+          if (result === false || result?.sent === false) throw new Error('unconfirmed delivery');
+        }
+      } catch (error) {
+        logFailure('progress', error);
+        if (closed || ['send-result-unknown', 'cancelled'].includes(error?.code)) return;
+        if (!answer) state.retries.set(key, parts.slice(index));
+        else if (index > 0) {
+          for (const part of parts.slice(index)) {
+            if (target) await deliverToTargets(sessionId, [target], part, 'assistant delivery', 'plain');
+            else await deliverToBinding(sessionId, part, 'assistant delivery', 'plain', expectedTopic);
+          }
+        }
+        else if (target) await deliverToTargets(sessionId, [target], finalText, 'assistant delivery', format);
+        else await deliverToBinding(sessionId, finalText, 'assistant delivery', format, expectedTopic);
+      }
+    }));
+    return true;
+  };
+
   const onTurnEnd = async (sessionId, state, event) => {
     // A Web turn is mirrored because the reader was there; a turn that locked no
     // meaningful origin is a service turn only when at least one service
@@ -274,11 +340,16 @@ export function createSessionSyncCoordinator({
     const mirroredTurn = state.origin === TURN_INPUT_ORIGINS.web;
     if (!mirroredTurn && !serviceTurn) return;
     const settings = await readSettings(state);
-    if (!settings.deliverModelAnswers || !completedTurn(event.data?.reason)) return;
+    if (!completedTurn(event.data?.reason)) return;
     // An answer the reader cannot connect to their own input is worse than no
     // answer at all: a turn whose input mirror failed stays silent.
     if (state.echoFailed) return;
-    const text = state.assistant.text;
+    const text = settings.deliverModelAnswers ? state.assistant.text : '';
+    try {
+      if (await flushProgress(sessionId, state, text)) return;
+    } catch (error) {
+      logFailure('progress lookup', error);
+    }
     if (!text) return;
     // The card carries the answer itself, so it gets the text without the icon
     // label that marks a delivered message.
@@ -297,7 +368,8 @@ export function createSessionSyncCoordinator({
     if (event.type === 'turn/start') {
       const turn = event.data?.turn;
       if (!Number.isSafeInteger(turn)) return;
-      turns.set(sessionId, {
+      turns.get(sessionId)?.progress.close();
+      const state = {
         turn,
         origin: null,
         sawInternal: false,
@@ -305,12 +377,35 @@ export function createSessionSyncCoordinator({
         echoed: new Set(),
         echoFailed: false,
         assistant: new AssistantTextAccumulator(),
-      });
+        retries: new Map(),
+        progress: createIntermediateProgress({
+          onTick: () => enqueue(sessionId, { type: 'progress/tick', state }),
+        }),
+      };
+      turns.set(sessionId, state);
+      state.progress.configure(await readSettings(state));
       return;
     }
 
     const state = turns.get(sessionId);
     if (!state) return;
+
+    if (event.type === 'progress/tick') {
+      if (event.state === state && !state.echoFailed && state.origin !== 'im'
+        && (state.origin === 'web' || state.sawInternal)) await flushProgress(sessionId, state);
+      return;
+    }
+    if (event.type === 'progress/settings') {
+      state.settings = event.settings;
+      state.progress.configure(state.settings);
+      if (!state.settings.deliverIntermediateProgress) state.retries.clear();
+      return;
+    }
+    if (event.type === 'progress/unbind') {
+      state.progress.close();
+      state.retries.clear();
+      return;
+    }
 
     if (event.type === 'user/message') {
       await onUserMessage(sessionId, state, event, origin);
@@ -320,20 +415,27 @@ export function createSessionSyncCoordinator({
     // The chat gets the final answer of the turn, not a transcript of it: the
     // accumulator keeps only what arrived after the last tool call.
     if (event.type === 'assistant/message' || event.type === 'assistant/chunk'
-      || event.type === 'tool/call') {
+      || event.type === 'tool/call' || event.type === 'step/start') {
       // An IM-owned turn is answered by the chat itself; every other turn keeps
       // its final text, since `turn/end` decides whether it may be delivered.
       if (state.origin === TURN_INPUT_ORIGINS.im) return;
       if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return;
       if (event.data?.interrupted === true) return;
       if (event.data?.turn !== undefined && event.data.turn !== state.turn) return;
+      if (state.settings.deliverIntermediateProgress) {
+        state.progress.observe(event);
+        if (event.type === 'step/start' || event.type === 'assistant/message') {
+          state.assistant.clear();
+        }
+      }
       accumulateFinalAssistantText(state.assistant, event);
       return;
     }
 
     if (event.type !== 'turn/end' || event.data?.turn !== state.turn) return;
     turns.delete(sessionId);
-    await onTurnEnd(sessionId, state, event);
+    try { await onTurnEnd(sessionId, state, event); }
+    finally { state.progress.close(); }
   };
 
   const enqueue = (sessionId, event, origin = 'other') => {
@@ -350,13 +452,20 @@ export function createSessionSyncCoordinator({
     return tail;
   };
 
+  const unsubscribe = subscribeSettings?.((value) => {
+    const settings = normalizeDeliverySyncSettings(value) ?? UNREADABLE_SETTINGS;
+    for (const id of turns.keys()) void enqueue(id, { type: 'progress/settings', settings });
+  });
   return Object.freeze({
     enqueue,
+    unbind({ sessionId }) { void enqueue(sessionId, { type: 'progress/unbind' }); },
     async whenIdle() {
       while (tails.size > 0) await Promise.allSettled([...tails.values()]);
     },
     close() {
       closed = true;
+      unsubscribe?.();
+      for (const state of turns.values()) state.progress.close();
       turns.clear();
     },
   });
@@ -396,11 +505,14 @@ export function installSessionSyncCoordinator(ctx, deliveryService, {
     deliveryService,
     logger,
     loadSettings: readSettings,
+    subscribeSettings: loadSettings ? null : (listener) => getDeliverySyncSettingsStore(config).subscribe(listener),
   });
   const origins = new ImTurnOrigins();
   const disposeEvent = ctx.on('session/event', (session, event) => {
     const sessionId = sessionIdOf(session);
     if (!sessionId || !event) return;
+    if (session.header?.origin === 'subagent' || session.header?.origin === 'side'
+      || session.header?.delegationDepth > 0) return;
     // Capture ownership before asynchronous delivery. A job that wakes up
     // later inherits the original registered route, even after other asks.
     const input = event.type === 'user/message' ? imInputOwnership(inputScope, event, sessionId) : null;

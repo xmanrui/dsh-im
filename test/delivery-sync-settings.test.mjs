@@ -31,11 +31,13 @@ async function home(t) {
 }
 
 test('the shipped defaults mirror nothing at all', () => {
-  // Both switches ship off: a fresh install, and a document that cannot be
+  // All switches ship off: a fresh install, and a document that cannot be
   // read, must never start mirroring a chat on its own.
   assert.deepEqual({ ...DEFAULT_DELIVERY_SYNC_SETTINGS }, {
     mirrorUserInput: false,
     deliverModelAnswers: false,
+    deliverIntermediateProgress: false,
+    progressIntervalMinutes: 5,
     inputIcon: '',
     modelIcon: '',
   });
@@ -70,7 +72,7 @@ test('a settings body keeps known fields and fills the rest from the defaults', 
 });
 
 test('a partial patch applies only the fields it carries', () => {
-  const current = { mirrorUserInput: true, deliverModelAnswers: false, inputIcon: '👤', modelIcon: '🤖' };
+  const current = { ...DEFAULT_DELIVERY_SYNC_SETTINGS, mirrorUserInput: true, inputIcon: '👤', modelIcon: '🤖' };
   assert.deepEqual({ ...applyDeliverySyncPatch(current, { modelIcon: '' }) }, {
     ...current,
     modelIcon: '',
@@ -107,6 +109,8 @@ test('the store writes the document atomically and reads it back', async (t) => 
     deliverySync: {
       mirrorUserInput: true,
       deliverModelAnswers: false,
+      deliverIntermediateProgress: false,
+      progressIntervalMinutes: 5,
       inputIcon: '👤',
       modelIcon: '',
     },
@@ -119,6 +123,39 @@ test('the store writes the document atomically and reads it back', async (t) => 
   assert.equal(reloaded.mirrorUserInput, true);
   assert.equal(reloaded.inputIcon, '👤');
   assert.equal(reloaded.modelIcon, '🤖');
+});
+
+test('progress reports are independent, persisted, and notify subscribers only after a save', async (t) => {
+  const path = deliverySyncSettingsPath({ dshHome: await home(t) });
+  const store = new DeliverySyncSettingsStore(path);
+  const updates = [];
+  store.subscribe(() => { throw new Error('subscriber failed'); });
+  const unsubscribe = store.subscribe((settings) => updates.push(settings));
+  await store.get();
+  assert.deepEqual(updates, []);
+  const patch = { deliverIntermediateProgress: true, progressIntervalMinutes: 12 };
+  await store.set(patch);
+  assert.deepEqual(updates, [{ ...DEFAULT_DELIVERY_SYNC_SETTINGS, ...patch }]);
+  unsubscribe();
+  await store.set({ inputIcon: '👤' });
+  assert.equal(updates.length, 1);
+  assert.deepEqual(await new DeliverySyncSettingsStore(path).get(), { ...updates[0], inputIcon: '👤' });
+});
+
+test('progress interval accepts only 1–1440 whole minutes and ignores malformed patches', () => {
+  const current = { ...DEFAULT_DELIVERY_SYNC_SETTINGS, progressIntervalMinutes: 12 };
+  for (const progressIntervalMinutes of [1, 1440]) {
+    assert.equal(validDeliverySyncPayload(DELIVERY_SYNC_ENDPOINTS.set, { progressIntervalMinutes }), true);
+    assert.equal(applyDeliverySyncPatch(current, { progressIntervalMinutes }).progressIntervalMinutes, progressIntervalMinutes);
+  }
+  for (const progressIntervalMinutes of [0, -1, 3.5, 1441, null, '5', Infinity]) {
+    const patch = { progressIntervalMinutes };
+    assert.equal(validDeliverySyncPayload(DELIVERY_SYNC_ENDPOINTS.set, patch), false);
+    assert.deepEqual(applyDeliverySyncPatch(current, patch), current);
+    assert.deepEqual(normalizeDeliverySyncSettings(patch), DEFAULT_DELIVERY_SYNC_SETTINGS);
+  }
+  assert.equal(validDeliverySyncPayload(DELIVERY_SYNC_ENDPOINTS.set, { deliverIntermediateProgress: true }), true);
+  assert.equal(validDeliverySyncPayload(DELIVERY_SYNC_ENDPOINTS.set, { deliverIntermediateProgress: 'true' }), false);
 });
 
 test('a damaged document falls back to the defaults instead of failing', async (t) => {
